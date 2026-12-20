@@ -34,7 +34,7 @@ export const APP_KEY = 'local-app'
 export const RELAY_KEY = 'local-relay'
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
-const COMMANDS = ['group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing']
+const COMMANDS = ['pairing_code', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
 const norm = (s) => {
   s = String(s || '').trim()
@@ -331,6 +331,9 @@ async function handle(req, res, url, raw) {
       c.status = 'failed'; c.error = c.error || 'The account is offline'; save()
     }
     const result = c.result ? JSON.parse(JSON.stringify(c.result)) : null
+    if (c.kind === 'pairing_code' && (c.status === 'done' || c.status === 'failed')) {
+      c.result = null; c.payload = {}; save() // code is shown once, never kept
+    }
     if (c.kind === 'group_info' && result?.participants) {
       for (const pt of result.participants) {
         pt.name = db.chat_meta.find((x) => x.account_id === c.account_id && x.number === pt.number)?.name ||
@@ -460,9 +463,16 @@ async function handle(req, res, url, raw) {
       actions = pa.map((a) => { const m = db.messages.find((x) => x.id === a.target_id) || {}
         return { id: a.id, account_id: a.account_id, number: a.number, kind: a.kind, text: a.text, wa_id: m.wa_id || null, direction: m.direction || null, sender: m.sender || null } })
       for (const c of db.commands) if (c.status === 'sending' && c.created_at < now - 120000) { c.status = 'failed'; c.error = 'The relay did not answer' }
-      const pc = db.commands.filter((c) => c.status === 'pending' && online.includes(c.account_id)).sort((a, b) => a.id - b.id).slice(0, 10)
+      const pc = db.commands.filter((c) => c.status === 'pending' && c.kind !== 'pairing_code' && online.includes(c.account_id)).sort((a, b) => a.id - b.id).slice(0, 10)
       for (const c of pc) c.status = 'sending'
       commands = pc.map((c) => ({ id: c.id, account_id: c.account_id, kind: c.kind, payload: c.payload || {} }))
+    }
+    // Pairing-code login must run while unlinked (qr/connecting), not online.
+    const linkable = Object.keys(states).map(Number).filter((id) => ['qr', 'connecting'].includes(states[id].status))
+    for (const c of db.commands) {
+      if (c.kind !== 'pairing_code' || c.status !== 'pending' || !linkable.includes(c.account_id)) continue
+      c.status = 'sending'
+      commands.push({ id: c.id, account_id: c.account_id, kind: c.kind, payload: c.payload || {} })
     }
     db.presence_watch = db.presence_watch.filter((w) => w.until >= now)
     if (now - (db.last_cleanup || 0) > 3600000) {
@@ -532,7 +542,9 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/relay/command-done') {
     const c = db.commands.find((x) => x.id === Number(body.id))
     if (c) { c.status = body.ok ? 'done' : 'failed'; c.result = body.result || null
-      c.error = body.error ? String(body.error).slice(0, 300) : null; save() }
+      c.error = body.error ? String(body.error).slice(0, 300) : null
+      if (c.kind === 'pairing_code') c.payload = {} // never keep the number stored
+      save() }
     return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/action-done') {

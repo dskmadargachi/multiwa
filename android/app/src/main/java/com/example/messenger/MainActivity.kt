@@ -879,12 +879,27 @@ fun qrBitmap(text: String, size: Int = 640): Bitmap {
 }
 
 @Composable
+fun BrandMark(size: Dp = 24.dp) {
+    // MultiWA mark: simple rounded "M" - white stems, mint centre stroke.
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.width; val h = this.size.height
+        val sw = w * 0.20f
+        val cap = androidx.compose.ui.graphics.StrokeCap.Round
+        fun pt(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(w * x, h * y)
+        drawLine(Color.White, pt(0.22f, 0.82f), pt(0.22f, 0.20f), sw, cap)
+        drawLine(Color.White, pt(0.78f, 0.82f), pt(0.78f, 0.20f), sw, cap)
+        drawLine(Color(0xFF5EEABE), pt(0.22f, 0.20f), pt(0.50f, 0.56f), sw, cap)
+        drawLine(Color(0xFF5EEABE), pt(0.50f, 0.56f), pt(0.78f, 0.20f), sw, cap)
+    }
+}
+
+@Composable
 fun LogDialog(statusText: String, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var refresh by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v1.5\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    val logText = remember(refresh) { "MultiWA v1.7\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -960,9 +975,9 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
         icon = { Icon(Icons.Filled.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Settings") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Server backup (optional). When on, accounts set up on your server automatically and EVERYTHING backs up automatically: your account login, messages (including deleted and view-once), and photos/videos/files - all encrypted on your own server. After reinstall or a new phone, enter the same key and everything comes back without scanning QR again. The button below forces a backup right now. When off, everything stays only on this phone.",
+                    "Optional. When on, your account login, messages (including deleted and view-once) and photos/videos/files back up automatically to your own server, encrypted. After reinstall, enter the same key to restore without QR. When off, everything stays only on this phone.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1006,16 +1021,15 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     }
                 }
                 Text(
-                    "Remember this key: after reinstall you must enter the same key to restore your account without QR. If you lose it, login restore is impossible and QR scan is needed again. Never send the key to anyone in chat.",
+                    "Keep this key safe: losing it means QR login again after reinstall. Never send it to anyone in chat.",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-              Row {
-                TextButton(enabled = !busy, onClick = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp), onClick = {
                     busy = true
                     scope.launch {
                         try {
@@ -1031,53 +1045,186 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     }
                 }) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Save")
+                    Spacer(Modifier.width(8.dp)); Text("Save", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(enabled = !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled))
-                            }
-                            keyText = ""
-                            val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
-                            status = if (j.optBoolean("ok"))
-                                "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
-                            else "Backup failed: " + j.optString("error", "unknown") + " (it retries by itself)"
-                            refresh()
-                        } catch (e: Exception) { status = e.message ?: "Backup failed" }
-                        busy = false
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(enabled = !busy, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp), onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
+                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled))
+                                }
+                                keyText = ""
+                                val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
+                                status = if (j.optBoolean("ok"))
+                                    "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
+                                else "Backup failed: " + j.optString("error", "unknown") + " (it retries by itself)"
+                                refresh()
+                            } catch (e: Exception) { status = e.message ?: "Backup failed" }
+                            busy = false
+                        }
+                    }) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Back up now", maxLines = 1, softWrap = false)
                     }
-                }) {
-                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Back up now")
+                    FilledTonalButton(enabled = !busy, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp), onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
+                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true))
+                                }
+                                keyText = ""; enabled = true
+                                val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
+                                status = if (j.optBoolean("ok")) "Restore done: ${j.optInt("pulled")} restored" +
+                                    if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
+                                else "Restore failed: " + j.optString("error", "unknown")
+                                refresh()
+                            } catch (e: Exception) { status = e.message ?: "Restore failed" }
+                            busy = false
+                        }
+                    }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Restore", maxLines = 1, softWrap = false)
+                    }
                 }
-                TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") }
-              }
-              TextButton(enabled = !busy, onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true))
-                            }
-                            keyText = ""; enabled = true
-                            val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
-                            status = if (j.optBoolean("ok")) "Restore done: ${j.optInt("pulled")} restored" +
-                                if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
-                            else "Restore failed: " + j.optString("error", "unknown")
-                            refresh()
-                        } catch (e: Exception) { status = e.message ?: "Restore failed" }
-                        busy = false
-                    }
-                }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Restore from server")
+                TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
+                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text("Close", maxLines = 1, softWrap = false)
                 }
             }
         }
     )
+}
+
+@Composable
+fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
+    var mode by remember(a.id) { mutableIntStateOf(0) } // 0 = QR, 1 = phone number
+    var phone by remember(a.id) { mutableStateOf("") }
+    var code by remember(a.id) { mutableStateOf("") }
+    var busy by remember(a.id) { mutableStateOf(false) }
+    var err by remember(a.id) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("QR code", "Phone number").forEachIndexed { i, label ->
+                val sel = mode == i
+                Box(
+                    Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
+                        .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .clickable { mode = i }.padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (i == 0) Icons.Filled.QrCode2 else Icons.Filled.Smartphone,
+                            contentDescription = null, modifier = Modifier.size(18.dp),
+                            tint = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(label, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold,
+                            color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        if (mode == 0) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (a.state == "qr" && a.qr.isNotEmpty()) {
+                    val bmp = remember(a.qr) { qrBitmap(a.qr) }
+                    Surface(
+                        color = Color.White, shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 3.dp
+                    ) {
+                        Image(
+                            bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
+                            modifier = Modifier.size(248.dp).padding(14.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "On the phone with WhatsApp: Settings > Linked devices > Link a device, then scan this code from another screen or phone.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    CircularProgressIndicator(Modifier.size(28.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("Connecting to WhatsApp… QR coming. Or use Phone number login.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
+            Text("Login with mobile number", fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text("Type the WhatsApp number. 10-digit numbers get India code +91 automatically.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                phone, { phone = it.filter { ch -> ch.isDigit() || ch == '+' }.take(16) },
+                singleLine = true, label = { Text("Mobile number") },
+                placeholder = { Text("9876543210") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                leadingIcon = { Icon(Icons.Filled.Smartphone, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+                enabled = !busy && phone.count { it.isDigit() } >= 10,
+                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp),
+                onClick = {
+                    busy = true; err = ""; code = ""
+                    scope.launch {
+                        try { code = onPairing(a.id, phone) }
+                        catch (e: Exception) { err = e.message ?: "Could not get a code. Try again." }
+                        busy = false
+                    }
+                }
+            ) {
+                Icon(Icons.Filled.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (busy) "Getting code..." else if (code.isEmpty()) "Get login code" else "Get new code",
+                    maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+            }
+            if (err.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (code.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Your login code", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text(
+                            if (code.length == 8) code.take(4) + " - " + code.drop(4) else code,
+                            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp)); Text("Copy code", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "On the phone with WhatsApp:\n1. Settings > Linked devices > Link a device\n2. Tap \"Link with phone number instead\"\n3. Type this code. It expires in a few minutes - tap Get new code if it fails.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1086,7 +1233,8 @@ fun AccountManager(
     accounts: List<Acc>, selected: Int,
     onSelect: (Int) -> Unit, onAdd: (String) -> Unit, onRename: (Int, String) -> Unit,
     onToggle: (Int, String, Boolean) -> Unit,
-    onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onProfile: (Int) -> Unit, onClose: () -> Unit
+    onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onProfile: (Int) -> Unit, onClose: () -> Unit,
+    onPairing: suspend (Int, String) -> String
 ) {
     var adding by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -1105,9 +1253,9 @@ fun AccountManager(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069)))),
+                        .background(Color(0xFF063E36)),
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Forum, contentDescription = null, tint = Color.White, modifier = Modifier.size(23.dp)) }
+                ) { BrandMark(24.dp) }
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -1212,25 +1360,8 @@ fun AccountManager(
                             }
                             Switch(checked = a.hideDoubleTick, onCheckedChange = { onToggle(a.id, "hide_double_tick", it) })
                         }
-                        if (a.id !in hidQr && a.state == "qr" && a.qr.isNotEmpty()) {
-                            val bmp = remember(a.qr) { qrBitmap(a.qr) }
-                            Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Surface(
-                                    color = Color.White, shape = RoundedCornerShape(20.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    shadowElevation = 3.dp
-                                ) {
-                                    Image(
-                                        bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
-                                        modifier = Modifier.size(248.dp).padding(14.dp)
-                                    )
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    "On the phone with WhatsApp: Settings > Linked devices > Link a device, then scan this code from another screen or phone.",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        if (a.id !in hidQr && a.state != "online") {
+                            LinkSection(a, onPairing)
                         }
                     }
                     }
@@ -1625,8 +1756,7 @@ fun MessengerScreen() {
                                         .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(12.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Filled.Forum, contentDescription = null,
-                                        tint = topBarText(), modifier = Modifier.size(22.dp))
+                                    BrandMark(22.dp)
                                 }
                                 Spacer(Modifier.width(11.dp))
                                 Text(cur?.name ?: "MultiWA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
@@ -1935,9 +2065,9 @@ fun MessengerScreen() {
             ) {
                 Box(
                     Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF00695C)))),
+                        .background(Color(0xFF063E36)),
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Forum, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp)) }
+                ) { BrandMark(44.dp) }
                 Spacer(Modifier.height(22.dp))
                 Text("MultiWA", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface)
@@ -2126,7 +2256,11 @@ fun MessengerScreen() {
                 }
             },
             onProfile = { id -> showAccounts = false; profileFor = id },
-            onClose = { showAccounts = false }
+            onClose = { showAccounts = false },
+            onPairing = { id, number ->
+                val r = runCommand(url, key, id, "pairing_code", JSONObject().put("number", number))
+                r.optString("code").ifEmpty { throw Exception("WhatsApp did not give a code. Try again.") }
+            }
         )
     }
 

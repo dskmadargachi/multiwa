@@ -50,19 +50,18 @@
     <circle cx="686" cy="234" r="6" fill="#25d366" class="pulse"/>
   </g>
   <path class="dash" d="M600 160 H640" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity="0.8"/>
-  <!-- logo mark: two bubbles -->
+  <!-- logo mark: rounded M -->
   <g>
-    <rect x="70" y="62" width="92" height="92" rx="26" fill="#ffffff" opacity="0.18"/>
-    <path d="M92 92 a24 24 0 1 1 8 17 l-14 5 l4 -13 a24 24 0 0 1 2 -9z" fill="#ffffff"/>
-    <circle cx="104" cy="112" r="4.5" fill="#008069"/>
-    <circle cx="118" cy="112" r="4.5" fill="#008069"/>
-    <circle cx="132" cy="112" r="4.5" fill="#008069"/>
+    <rect x="70" y="62" width="92" height="92" rx="26" fill="#063E36"/>
+    <path d="M96 132 V88" stroke="#ffffff" stroke-width="13" stroke-linecap="round"/>
+    <path d="M136 132 V88" stroke="#ffffff" stroke-width="13" stroke-linecap="round"/>
+    <path d="M96 88 L116 112 L136 88" stroke="#5EEABE" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
   </g>
   <text x="186" y="128" font-size="72" font-weight="800" fill="#ffffff">MultiWA</text>
   <text x="190" y="172" font-size="27" font-weight="600" fill="#e7f8e3">Multiple WhatsApp accounts, one phone app</text>
   <text x="190" y="212" font-size="21" fill="#ffffff" opacity="0.92">Baileys inside the APK · no computer · no server needed</text>
   <g class="fade">
     <rect x="190" y="236" width="118" height="36" rx="18" fill="#06301b" opacity="0.35"/>
-    <text x="249" y="260" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle">v1.5</text>
+    <text x="249" y="260" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle">v1.7</text>
   </g>
 </svg>

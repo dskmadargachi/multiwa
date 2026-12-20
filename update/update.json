@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/1585185526961914/ccrgtj926ox0x8aeceimwqc4/multiwa.apk",
-  "notes": "MultiWA v1.6: startup crash fix (app no longer closes on open), Settings with server backup + API key, hide double-tick option.",
-  "sha256": "528b8bdcc7b4e841742ad677a4bd87610882e72953caa2be01c1c300ca779fa3",
-  "versionCode": 12,
-  "versionName": "1.6"
+  "apkUrl": "https://muse.ai/files/1494821673714907/1709550824027715/qfk58suuj5zxsym55b5etxrd/multiwa.apk",
+  "notes": "MultiWA v1.7: new simple M icon, hide last-seen fixed, login with mobile number (pairing code) or QR, tidy Settings dialog.",
+  "sha256": "d199336b3e627048139a6156e2ac90e4c08fe18a32724d062730b17f4f2130df",
+  "versionCode": 13,
+  "versionName": "1.7"
 }

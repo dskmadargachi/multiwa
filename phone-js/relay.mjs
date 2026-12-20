@@ -152,8 +152,18 @@ async function applyPresence(id, s) {
   // every reconnect is needless account churn (and overrides a last-seen
   // choice the owner made in WhatsApp itself).
   if (s.appliedHide !== s.hideOnline) {
-    s.appliedHide = s.hideOnline
-    try { if (s.sock.updatePrivacySettings) await s.sock.updatePrivacySettings({ lastSeen: s.hideOnline ? 'none' : 'all' }) } catch {}
+    // Baileys 7.2.2 has NO updatePrivacySettings() - the old call was
+    // silently skipped by its own guard, so last-seen never hid. The real
+    // API is updateLastSeenPrivacy(value) / updateOnlinePrivacy(value).
+    try {
+      await s.sock.updateLastSeenPrivacy(s.hideOnline ? 'none' : 'all')
+      await s.sock.updateOnlinePrivacy(s.hideOnline ? 'match_last_seen' : 'all')
+      s.appliedHide = s.hideOnline
+      console.log(`[${id}] last-seen privacy -> ${s.hideOnline ? 'none (hidden)' : 'all'}`)
+    } catch (e) {
+      // Leave appliedHide unset so the next reconnect/toggle retries.
+      console.log(`[${id}] last-seen privacy failed: ${e.message}`)
+    }
   }
 }
 let versionCache = { at: 0, version: undefined }
@@ -441,6 +451,24 @@ async function stopSession(id) {
 
 async function doCommand(c) {
   const s = sessions.get(String(c.account_id))
+  if (c.kind === 'pairing_code') {
+    // Pairing-code login runs while the account is still unlinked
+    // (status qr/connecting), so it must not require 'online'.
+    if (!s?.sock) throw new Error('Account is still starting. Wait a few seconds and try again.')
+    if (s.status === 'online' || s.sock.authState?.creds?.registered) throw new Error('This account is already linked.')
+    let num = String(c.payload?.number || '').replace(/\D/g, '')
+    if (num.length === 10) num = '91' + num // default India country code
+    if (num.length < 11 || num.length > 15) throw new Error('Enter the full mobile number with country code.')
+    try {
+      const code = await s.sock.requestPairingCode(num)
+      console.log(`[${c.account_id}] pairing code requested`)
+      return { code: String(code) }
+    } catch (e) {
+      const m = String(e?.message || e)
+      if (/rate|overlimit|too many/i.test(m)) throw new Error('WhatsApp refused: too many tries. Wait a few minutes, then request a new code.')
+      throw new Error('WhatsApp refused the pairing code. Check the number is on WhatsApp and try again.')
+    }
+  }
   if (!s || s.status !== 'online') throw new Error('account offline')
   const sock = s.sock, p = c.payload || {}
   const meNum = (sock.user?.id || '').split(':')[0].split('@')[0]
