@@ -96,6 +96,14 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.TimerOff
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material3.*
@@ -865,9 +873,10 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var refresh by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v1.4\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    val logText = remember(refresh) { "MultiWA v1.5\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
     AlertDialog(
         onDismissRequest = onClose,
+        icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Log") },
         text = {
             Column {
@@ -885,13 +894,13 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = { clipboard.setText(AnnotatedString(logText)); copied = true }) {
-                Text(if (copied) "Copied" else "Copy Log")
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (copied) "Copied" else "Copy Log")
             }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { refresh++; copied = false }) { Text("Refresh") }
-                TextButton(onClick = onClose) { Text("Close") }
+                TextButton(onClick = { refresh++; copied = false }) { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Refresh") }
+                TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") }
             }
         }
     )
@@ -982,7 +991,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
                     Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Save + back up now")
                 }
-                TextButton(onClick = onClose) { Text("Close") }
+                TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") }
             }
         }
     )
@@ -1006,6 +1015,7 @@ fun AccountManager(
     var openQr by remember { mutableStateOf<Int?>(null) }
     var hidQr by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showLog by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
@@ -1084,6 +1094,7 @@ fun AccountManager(
                                     DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") }, leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Log") }, onClick = { menuFor = null; showLog = true }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Check for update") }, onClick = { menuFor = null; showUpdate = true }, leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
                                     DropdownMenuItem(
                                         text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
                                         onClick = { menuFor = null; confirmDelete = a },
@@ -1140,10 +1151,10 @@ fun AccountManager(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { adding = false; newName = "" }) { Text("Cancel") }
+                    TextButton(onClick = { adding = false; newName = "" }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") }
                     TextButton(onClick = {
                         onAdd(newName.trim().ifEmpty { "MultiWA " + (accounts.size + 1) }); adding = false; newName = ""
-                    }) { Text("Add") }
+                    }) { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add") }
                 }
             } else {
                 FilledTonalButton(
@@ -1158,6 +1169,7 @@ fun AccountManager(
         }
     }
 
+    if (showUpdate) UpdateDialog { showUpdate = false }
     if (showLog) LogDialog(
         statusText = if (accounts.isEmpty()) "No accounts" else accounts.joinToString("\n") { it.name + ": " + it.state + if (it.error.isNotEmpty()) " (" + it.error + ")" else "" },
         onClose = { showLog = false }
@@ -1165,28 +1177,31 @@ fun AccountManager(
     renaming?.let { a ->
         AlertDialog(
             onDismissRequest = { renaming = null },
+            icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Rename account") },
             text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = { TextButton(onClick = { if (renameText.isNotBlank()) onRename(a.id, renameText.trim()); renaming = null }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { if (renameText.isNotBlank()) onRename(a.id, renameText.trim()); renaming = null }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
     confirmLogout?.let { a ->
         AlertDialog(
             onDismissRequest = { confirmLogout = null },
+            icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Log out ${a.name}?") },
             text = { Text("The account is unlinked from WhatsApp and a new QR code appears here to link it again.") },
-            confirmButton = { TextButton(onClick = { onCommand(a.id, "logout"); confirmLogout = null }) { Text("Log out") } },
-            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { onCommand(a.id, "logout"); confirmLogout = null }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Log out") } },
+            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
     confirmDelete?.let { a ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Delete ${a.name}?") },
             text = { Text("The account and all its chats and files are removed from the app. This cannot be undone.") },
-            confirmButton = { TextButton(onClick = { onDelete(a.id); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
+            confirmButton = { TextButton(onClick = { onDelete(a.id); confirmDelete = null }) { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
 }
@@ -1213,6 +1228,7 @@ fun MessengerScreen() {
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var listMenu by remember { mutableStateOf(false) }
@@ -1563,7 +1579,7 @@ fun MessengerScreen() {
                                             catch (e: CancellationException) { throw e }
                                             catch (e: Exception) { error = e.message ?: "Could not block" }
                                         }
-                                    })
+                                    }, leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
                                         menuOpen = false
                                         val num = openNumber!!
@@ -1572,16 +1588,16 @@ fun MessengerScreen() {
                                             catch (e: CancellationException) { throw e }
                                             catch (e: Exception) { error = e.message ?: "Could not unblock" }
                                         }
-                                    })
+                                    }, leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) })
                                 }
                                 DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber!!; val curP = convs.find { it.number == num }?.pinned ?: false
-                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber!!; val curA = convs.find { it.number == num }?.archived ?: false
-                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber!!
-                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
-                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
@@ -1601,11 +1617,13 @@ fun MessengerScreen() {
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Server backup") }, onClick = { listMenu = false; showBackup = true },
                                     leadingIcon = { Icon(Icons.Filled.Backup, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" })
-                                DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" })
-                                DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" })
+                                DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") }, onClick = { listMenu = false; showUpdate = true },
+                                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" }, leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" }, leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" }, leadingIcon = { Icon(Icons.Filled.Podcasts, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Runs on this phone") }, onClick = { listMenu = false },
-                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
+                                    leadingIcon = { Icon(Icons.Filled.Smartphone, contentDescription = null) })
                             }
                         }
                     }
@@ -1795,6 +1813,7 @@ fun MessengerScreen() {
     if (attachMenu) {
         AlertDialog(
             onDismissRequest = { attachMenu = false },
+            icon = { Icon(Icons.Filled.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Attach") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1829,7 +1848,7 @@ fun MessengerScreen() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { attachMenu = false }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { attachMenu = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") } }
         )
     }
     if (tool == "location") {
@@ -1887,6 +1906,8 @@ fun MessengerScreen() {
 
     if (showBackup) BackupDialog(url, key) { showBackup = false }
 
+    if (showUpdate) UpdateDialog { showUpdate = false }
+
     if (showAccounts) {
         AccountManager(
             accounts = accounts, selected = sel,
@@ -1937,6 +1958,7 @@ fun MessengerScreen() {
     chatToDelete?.let { num ->
         AlertDialog(
             onDismissRequest = { chatToDelete = null },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Delete chat?") },
             text = { Text("All messages and files with +$num on this account will be removed from the app. Your WhatsApp itself is not changed.") },
             confirmButton = {
@@ -1952,9 +1974,9 @@ fun MessengerScreen() {
                             tick++
                         } catch (e: Exception) { error = e.message ?: "Could not delete" }
                     }
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { chatToDelete = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { chatToDelete = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
 
@@ -1963,6 +1985,7 @@ fun MessengerScreen() {
         val sentOk = m.status in listOf("sent", "delivered", "read")
         AlertDialog(
             onDismissRequest = { actionMsg = null },
+            icon = { Icon(Icons.Filled.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Message") },
             text = {
                 Column {
@@ -2007,21 +2030,23 @@ fun MessengerScreen() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { actionMsg = null }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { actionMsg = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") } }
         )
     }
 
     forwardMsg?.let { m ->
-        AlertDialog(onDismissRequest = { forwardMsg = null }, title = { Text("Forward to") },
+        AlertDialog(onDismissRequest = { forwardMsg = null }, icon = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Forward to") },
             text = { OutlinedTextField(forwardNumber, { forwardNumber = it }, label = { Text("Phone number") }, singleLine = true) },
             confirmButton = { TextButton(enabled = forwardNumber.isNotBlank(), onClick = {
                 val num = forwardNumber; forwardMsg = null; forwardNumber = ""
                 scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/forward", JSONObject().put("id", m.id).put("number", num)) }; tick++; snack.showSnackbar("Forwarded") } catch (ex: Exception) { error = ex.message ?: "Could not forward" } }
-            }) { Text("Forward") } },
-            dismissButton = { TextButton(onClick = { forwardMsg = null }) { Text("Cancel") } })
+            }) { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Forward") } },
+            dismissButton = { TextButton(onClick = { forwardMsg = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
     }
     if (promptKind.isNotEmpty()) {
         AlertDialog(onDismissRequest = { promptKind = "" },
+            icon = { Icon(when (promptKind) { "broadcast" -> Icons.Filled.Campaign; "community" -> Icons.Filled.Groups; else -> Icons.Filled.Podcasts }, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text(when (promptKind) { "broadcast" -> "Broadcast message"; "community" -> "New community"; "channel" -> "New channel"; else -> promptKind }) },
             text = { Column {
                 OutlinedTextField(promptText, { promptText = it }, label = { Text(if (promptKind == "broadcast") "Numbers (comma separated)" else "Name") }, modifier = Modifier.fillMaxWidth())
@@ -2041,12 +2066,13 @@ fun MessengerScreen() {
                     }
                     tick++
                 } catch (ex: Exception) { error = ex.message ?: "Failed" } }
-            }) { Text("Done") } },
-            dismissButton = { TextButton(onClick = { promptKind = "" }) { Text("Cancel") } })
+            }) { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Done") } },
+            dismissButton = { TextButton(onClick = { promptKind = "" }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
     }
     msgToDelete?.let { m ->
         AlertDialog(
             onDismissRequest = { msgToDelete = null },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Delete for me?") },
             text = { Text("It is removed from this app only. If it was already sent, the other person still has it.") },
             confirmButton = {
@@ -2058,9 +2084,9 @@ fun MessengerScreen() {
                             msgs = msgs.filter { it.id != m.id }
                         } catch (e: Exception) { error = e.message ?: "Could not delete" }
                     }
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { msgToDelete = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { msgToDelete = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
 
