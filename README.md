@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.7-00a884?style=for-the-badge" alt="Version v1.7">
+  <img src="https://img.shields.io/badge/version-v1.8-00a884?style=for-the-badge" alt="Version v1.8">
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-optional%20%26%20encrypted-128c7e?style=for-the-badge" alt="Optional encrypted backup">
@@ -157,7 +157,7 @@ assets/      README banner / diagram SVGs
 
 ## Version
 
-Current release: **MultiWA v1.7** (versionCode 13) — new simple M icon,
+Current release: **MultiWA v1.8** (versionCode 14) — updater signature-check fix,
 working hide last-seen, login with mobile number (pairing code) or QR,
 tidy Settings dialog, startup fix, in-app updater with signature
 verification, and optional encrypted auto-backup of account login +

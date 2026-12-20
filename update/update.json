@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/1709550824027715/qfk58suuj5zxsym55b5etxrd/multiwa.apk",
-  "notes": "MultiWA v1.7: new simple M icon, hide last-seen fixed, login with mobile number (pairing code) or QR, tidy Settings dialog.",
-  "sha256": "d199336b3e627048139a6156e2ac90e4c08fe18a32724d062730b17f4f2130df",
-  "versionCode": 13,
-  "versionName": "1.7"
+  "apkUrl": "https://muse.ai/files/1494821673714907/3402604369930357/wfayqlofghb23yill4w7saa1/multiwa.apk",
+  "notes": "MultiWA v1.8: updater signature-check fix (same-signed updates no longer wrongly rejected).",
+  "sha256": "cadcb2ae899cfcd443456a38b8a88a7f40c848124ffa46f4c96e49ad9459080b",
+  "versionCode": 14,
+  "versionName": "1.8"
 }

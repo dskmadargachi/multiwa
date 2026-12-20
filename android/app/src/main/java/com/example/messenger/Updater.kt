@@ -141,8 +141,14 @@ private fun openInstallPrompt(ctx: Context, apk: File) {
  */
 fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     val pm = ctx.packageManager
-    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
-    else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+    // Both flags together: on Android 13 getPackageArchiveInfo() returns a
+    // null signingInfo unless GET_SIGNATURES is also passed (issue 243324820),
+    // and some OEM parsers return non-DER signer bytes for v2/v3-only APKs.
+    // That made v1.6 reject the correctly same-signed v1.7 update. The
+    // downloaded APK's certs are therefore read directly from its signing
+    // block (apkSignerCertHashes), with PackageManager only as a fallback.
+    @Suppress("DEPRECATION")
+    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
     val info = pm.getPackageArchiveInfo(apk.absolutePath, flags)
         ?: return "The downloaded file is not a valid app package. Please download again."
     if (info.packageName != ctx.packageName)
@@ -152,9 +158,12 @@ fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     if (code <= curCode)
         return "This download (v${info.versionName}) is not newer than your app. Nothing to install."
     fun certHashes(pi: android.content.pm.PackageInfo): Set<String> {
-        val sigs = if (Build.VERSION.SDK_INT >= 28)
-            pi.signingInfo?.apkContentsSigners?.toList() ?: emptyList()
-        else @Suppress("DEPRECATION") (pi.signatures?.toList() ?: emptyList())
+        val sigs = mutableListOf<android.content.pm.Signature>()
+        if (Build.VERSION.SDK_INT >= 28) {
+            pi.signingInfo?.apkContentsSigners?.let { sigs += it }
+            pi.signingInfo?.signingCertificateHistory?.let { sigs += it }
+        }
+        @Suppress("DEPRECATION") pi.signatures?.let { sigs += it }
         return sigs.map { sig ->
             MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
                 .joinToString("") { "%02x".format(it) }
@@ -163,11 +172,13 @@ fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     val installed = try { pm.getPackageInfo(ctx.packageName, flags) } catch (e: Exception) { null }
     if (installed != null) {
         val mine = certHashes(installed)
-        val theirs = certHashes(info)
-        if (mine.isNotEmpty() && theirs.isNotEmpty() && mine.intersect(theirs).isEmpty())
+        var theirs = try { apkSignerCertHashes(apk.readBytes()) } catch (e: Exception) { emptySet() }
+        if (theirs.isEmpty()) theirs = certHashes(info)
+        if (mine.isNotEmpty() && theirs.isNotEmpty() && !certSetsMatch(mine, theirs))
             return "This update was signed with a different key, so Android cannot install it over " +
                 "your app (it would ask you to uninstall first). It will not be installed. " +
-                "Please tell RajeshShop - the update file on the server is wrong."
+                "Please tell RajeshShop - the update file on the server is wrong. " +
+                "(app ${mine.first().take(8)}, update ${theirs.first().take(8)})"
     }
     return null
 }
