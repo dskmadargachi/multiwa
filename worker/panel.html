@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>WABaileys</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#EFEAE2;--panel:#FFFFFF;--ink:#16231D;--muted:#5E6F66;--line:#DDE4DF;--chip:#E7EDE9;
+  --accent:#008069;--on-accent:#FFFFFF;--out:#D9FDD3;--in:#FFFFFF;
+  --ok:#1B9B54;--warn:#B97A06;--bad:#C13F34;
+  --font:"Manrope",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0B141A;--panel:#111B21;--ink:#E7EEE9;--muted:#93A59B;--line:#24332C;--chip:#1C2822;
+  --accent:#00A884;--on-accent:#0B141A;--out:#005C4B;--in:#1F2C34;--ok:#4CCB84;--warn:#E0A93A;--bad:#EE7A70}
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--font)}
+button,input,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.ic{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 18px;border-radius:999px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-weight:600}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.icon{width:40px;height:40px;padding:0;border-radius:12px;border:0;background:transparent;color:var(--muted);display:grid;place-items:center;cursor:pointer}
+.icon:hover{background:var(--chip);color:var(--ink)}
+.icon.danger:hover{color:var(--bad)}
+.field{width:100%;min-height:44px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg)}
+.mark{width:34px;height:34px;border-radius:11px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;flex:none}
+
+/* sign in */
+.login{min-height:100dvh;display:grid;place-items:center;padding:24px}
+.login form{width:min(360px,100%);display:grid;gap:14px}
+.login h1{margin:0;font-size:28px;font-weight:800;letter-spacing:-.02em}
+.login p{margin:0;color:var(--muted)}
+.login .err{min-height:1.4em;color:var(--bad);font-weight:600}
+
+/* layout */
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);height:100dvh;max-width:1180px;margin:0 auto}
+.rail{display:flex;flex-direction:column;min-height:0;background:var(--panel);border-right:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;padding:16px 12px 8px 16px}
+.brand b{flex:1;font-size:18px;font-weight:800;letter-spacing:-.02em}
+.addform{display:flex;gap:8px;padding:8px 16px}
+.accounts{display:flex;flex-direction:column;gap:2px;padding:8px;overflow:auto;min-height:0}
+.acc{display:flex;align-items:center;gap:12px;width:100%;padding:10px;border:0;border-radius:14px;background:transparent;text-align:left;cursor:pointer}
+.acc:hover,.acc.on{background:var(--chip)}
+.av{position:relative;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:800;color:#fff;flex:none}
+.av i{position:absolute;right:-2px;bottom:-2px;width:13px;height:13px;border-radius:50%;border:2px solid var(--panel);background:var(--bad)}
+.av i.online{background:var(--ok)}.av i.qr{background:var(--warn)}
+.nm{display:grid;min-width:0}
+.nm b{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nm small{color:var(--muted)}
+
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.head{display:flex;align-items:center;gap:8px;min-height:64px;padding:10px 12px 10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.head h2{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;background:var(--chip);font-size:13px;font-weight:600;white-space:nowrap}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--bad)}
+.pill.online i{background:var(--ok)}.pill.qr i{background:var(--warn)}
+.sp{flex:1}
+
+.body{flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px}
+.notice{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:14px;background:var(--chip)}
+.notice .ic{color:var(--warn);margin-top:2px}
+.link{display:grid;justify-items:center;gap:16px;width:min(420px,100%);margin:0 auto;padding:22px;border-radius:22px;background:var(--panel);border:1px solid var(--line)}
+.link h3{margin:0;font-size:18px;font-weight:700}
+.qrbox{padding:14px;border-radius:14px;background:#fff;min-width:120px;min-height:120px;display:grid;place-items:center;color:#555}
+.link ol{margin:0;padding-left:20px;color:var(--muted);justify-self:stretch}
+.link li{padding:2px 0}
+.empty{margin:auto;display:grid;gap:8px;justify-items:center;text-align:center;max-width:320px;color:var(--muted)}
+.empty .ic{width:34px;height:34px;color:var(--accent)}
+.empty h3{margin:4px 0 0;color:var(--ink);font-size:17px}
+.empty p{margin:0 0 6px}
+
+.thread{display:flex;flex-direction:column;gap:6px;margin-top:auto}
+.b{max-width:min(78%,520px);padding:8px 12px 6px;border-radius:18px;background:var(--in);border:1px solid var(--line)}
+.b.out{align-self:flex-end;background:var(--out);border-color:transparent;border-bottom-right-radius:6px}
+.b.in{align-self:flex-start;border-bottom-left-radius:6px}
+.who{display:block;padding:0;border:0;background:none;color:var(--muted);font-size:12px;font-weight:700;cursor:pointer;text-align:left}
+.who:hover{color:var(--accent)}
+.txt{white-space:pre-wrap;overflow-wrap:anywhere}
+.foot{display:flex;gap:5px;justify-content:flex-end;align-items:center;font-size:11px;color:var(--muted);margin-top:2px}
+.fail{font-size:12px;color:var(--bad);font-weight:600;margin-top:2px}
+
+.composer{display:grid;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+.composer .num{max-width:280px}
+.row{display:flex;gap:8px;align-items:flex-end}
+.row textarea{flex:1;min-width:0;min-height:46px;max-height:120px;resize:none;padding:12px 18px;border-radius:23px;border:1px solid var(--line);background:var(--bg)}
+.send{width:48px;height:48px;border-radius:50%;border:0;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;cursor:pointer;flex:none}
+.send:disabled{opacity:.45;cursor:default}
+
+.toast{position:fixed;left:50%;top:76px;transform:translateX(-50%);max-width:min(92vw,440px);padding:10px 18px;border-radius:999px;background:var(--ink);color:var(--bg);font-weight:600;text-align:center;opacity:0;pointer-events:none;transition:opacity .2s;z-index:5}
+.toast.show{opacity:1}.toast.bad{background:var(--bad);color:#fff}
+@media (prefers-reduced-motion:reduce){.toast{transition:none}}
+
+@media (max-width:819px){
+  .app{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+  .rail{border-right:0;border-bottom:1px solid var(--line)}
+  .brand{padding:10px 8px 2px 14px}
+  .accounts{flex-direction:row;overflow-x:auto;padding:6px 10px 10px}
+  .acc{width:auto;flex:none;padding:5px 14px 5px 5px;border-radius:999px;background:var(--chip)}
+  .acc.on{background:var(--accent);color:var(--on-accent)}
+  .acc.on .av i{border-color:var(--accent)}
+  .av{width:32px;height:32px;font-size:13px}
+  .av i{width:11px;height:11px}
+  .nm small{display:none}
+  .head{min-height:56px;padding-left:14px;gap:4px}
+  .head .icon{width:36px;height:36px}
+  .head .pill{padding:3px 9px}
+  .body{padding:12px 14px}
+  .b{max-width:86%}
+  .toast{top:auto;bottom:calc(160px + env(safe-area-inset-bottom))}
+}
+
+/* chats list + media */
+.convs{display:flex;flex-direction:column;margin:-16px -20px;min-height:0}
+.conv{display:flex;align-items:center;gap:12px;width:100%;padding:12px 20px;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;cursor:pointer}
+.conv:hover{background:var(--chip)}
+.conv .cav{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:800;background:var(--out);flex:none;overflow:hidden}
+.cav img,.hav img{width:100%;height:100%;object-fit:cover;display:block}
+.hav{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:13px;background:var(--out);flex:none;overflow:hidden}
+.conv .cm{flex:1;min-width:0;display:grid}
+.conv .cm b{font-weight:700}
+.conv .cm small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conv .ct{display:grid;justify-items:end;gap:4px;font-size:11px;color:var(--muted)}
+.badge{min-width:20px;padding:1px 7px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:700;text-align:center}
+.media{display:block;max-width:100%;max-height:320px;border-radius:12px;margin:2px 0 4px;cursor:pointer;object-fit:cover}
+.fileb{display:grid;gap:2px;padding:8px 12px;margin:2px 0 4px;border-radius:12px;background:var(--chip);cursor:pointer;border:0;text-align:left;width:100%}
+.fileb small{color:var(--muted)}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:var(--chip);font-size:13px;font-weight:600;cursor:pointer;border:0;max-width:100%}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .icon{flex:none;width:48px;height:48px;border-radius:50%}
+.tk{display:inline-flex;align-items:center}
+.tk .ic{width:14px;height:14px}
+.tk .ic+.ic{margin-left:-9px}
+.tk.read{color:#53BDEB}
+.quote{border-left:4px solid var(--accent);background:rgba(127,127,127,.12);border-radius:8px;padding:4px 8px;margin-bottom:4px;font-size:13px;color:var(--muted);white-space:pre-wrap;overflow:hidden;max-height:3.2em}
+.rx{display:inline-block;margin-top:4px;padding:1px 8px;border-radius:12px;background:var(--chip)}
+.gone{font-style:italic;color:var(--muted)}
+.pres{font-size:12px;color:var(--accent);font-weight:600}
+</style>
+</head>
+<body>
+
+<div class="login" id="login" hidden>
+  <form id="loginform">
+    <span class="mark" id="lmark"></span>
+    <h1>WABaileys</h1>
+    <p>Enter your app key to manage your WhatsApp accounts.</p>
+    <input class="field" id="key" type="password" autocomplete="current-password" placeholder="App key" aria-label="App key" required>
+    <button class="btn primary" type="submit">Sign in</button>
+    <div class="err" id="loginerr" role="alert"></div>
+  </form>
+</div>
+
+<div class="app" id="app" hidden>
+  <aside class="rail">
+    <div class="brand">
+      <span class="mark" id="mark"></span>
+      <b>WABaileys</b>
+      <button class="icon" id="toggleadd" type="button" title="Add account" aria-label="Add account"></button>
+    </div>
+    <form class="addform" id="addform" hidden>
+      <input class="field" id="newname" placeholder="Account name" maxlength="40" aria-label="Account name">
+      <button class="btn primary" type="submit">Add</button>
+    </form>
+    <nav class="accounts" id="accounts" aria-label="Accounts"></nav>
+  </aside>
+
+  <section class="main">
+    <header class="head" id="head"></header>
+    <div class="body" id="body">
+      <div id="banner"></div>
+      <div class="thread" id="thread"></div>
+    </div>
+    <form class="composer" id="composer">
+      <input class="field num" id="num" inputmode="tel" placeholder="Recipient, e.g. 9876543210" aria-label="Recipient number" autocomplete="off">
+      <div id="attchip" hidden></div>
+      <div class="row">
+        <button class="icon" id="attach" type="button" title="Attach photo or file" aria-label="Attach photo or file"></button>
+        <input id="file" type="file" hidden>
+        <textarea id="text" rows="1" placeholder="Message" aria-label="Message"></textarea>
+        <button class="send" id="send" type="submit" aria-label="Send message"></button>
+      </div>
+    </form>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+let key = localStorage.getItem('key') || '';
+let sel = Number(localStorage.getItem('sel')) || 0;
+let openName = '', openNum = null, convs = [], attach = null, replyTo = null, editing = null; let openAv = '';
+let accounts = [], timer, sigA = '', sigM = '', shownSel = 0, lastErr = '', tt;
+const qrs = {};
+const COLORS = ['#0F7B63', '#3B6FB6', '#8A5FB5', '#B5683B', '#4F8A3B', '#B5456B'];
+const STATE = { online: 'Online', qr: 'Needs linking', offline: 'Offline' };
+
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method,
+    headers: { 'x-api-key': key, 'content-type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+  return j;
+}
+const h = (t, p = {}, ...k) => { const e = document.createElement(t); Object.assign(e, p); e.append(...k); return e; };
+
+// Inline SVG icons. Only these constant strings are ever parsed as HTML.
+const ICONS = {
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  clip: '<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  warn: '<path d="m10.3 3.9-8.5 14.7A2 2 0 0 0 3.5 21.6h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+};
+const ic = (n, size) => {
+  const t = document.createElement('template');
+  t.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[n] + '</svg>';
+  const s = t.content.firstChild;
+  if (size) { s.style.width = s.style.height = size + 'px'; }
+  return s;
+};
+const iconBtn = (i, label, fn, danger) => {
+  const b = h('button', { type: 'button', className: 'icon' + (danger ? ' danger' : ''), title: label, onclick: fn }, ic(i));
+  b.setAttribute('aria-label', label);
+  return b;
+};
+
+function toast(m, bad) {
+  const t = $('toast');
+  t.textContent = m;
+  t.className = 'toast show' + (bad ? ' bad' : '');
+  clearTimeout(tt);
+  tt = setTimeout(() => { t.className = 'toast'; }, 2800);
+}
+
+const cur = () => accounts.find((a) => a.id === sel);
+const initial = (a) => (a.name.match(/\d+\s*$/) || [(a.name.trim()[0] || '?').toUpperCase()])[0];
+const fmt = (ts) => {
+  const d = new Date(ts);
+  const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ', ' + t;
+};
+
+function renderAccounts() {
+  $('accounts').replaceChildren(...accounts.map((a) =>
+    h('button', { type: 'button', className: 'acc' + (a.id === sel ? ' on' : ''), onclick: () => select(a.id) },
+      h('span', { className: 'av', style: 'background:' + COLORS[a.id % COLORS.length] }, initial(a), h('i', { className: a.state })),
+      h('span', { className: 'nm' }, h('b', { textContent: a.name }), h('small', { textContent: STATE[a.state] || a.state })))));
+}
+
+function renderHead() {
+  const a = cur();
+  if (!a) { $('head').replaceChildren(h('h2', { textContent: 'WhatsApp accounts' })); return; }
+  $('head').replaceChildren(
+    ...(openNum ? [iconBtn('back', 'Back to chats', () => openChat(null))] : []),
+    ...(openNum ? [avatarEl('hav', openNum, openAv)] : []),
+    h('h2', { textContent: openNum ? (openName || (openNum.startsWith('g:') ? 'Group' : '+' + openNum)) : a.name }),
+    ...(openNum ? [h('small', { id: 'pres', className: 'pres' })] : []),
+    h('span', { className: 'pill ' + a.state }, h('i'), STATE[a.state] || a.state),
+    h('span', { className: 'sp' }),
+    ...(openNum ? [] : [iconBtn('chat', 'Rename account', async () => {
+      const nm = (prompt('New name for this account:', a.name) || '').trim();
+      if (!nm) return;
+      try { await api('POST', '/api/accounts/' + a.id, { name: nm }); sigA = ''; refresh(); } catch (e) { toast(e.message, true); }
+    })]),
+    iconBtn('refresh', 'Restart', () => cmd('restart', 'Restart requested')),
+    iconBtn('logout', 'Log out and re-link', () => {
+      if (confirm('Log out ' + a.name + '? You will need to scan a new QR code.')) cmd('logout', 'Logging out. A new QR code will appear here.');
+    }),
+    ...(openNum ? [iconBtn('trash', 'Delete chat', delChat, true)] : [iconBtn('trash', 'Delete account', () => del(a), true)]));
+}
+
+function qrBox(a) {
+  const box = h('div', { className: 'qrbox' });
+  if (!a.qr) { box.textContent = 'Waiting for QR code'; return box; }
+  if (typeof QRCode === 'undefined') { box.textContent = 'QR library could not load. Check your connection.'; return box; }
+  let c = qrs[a.id];
+  if (!c || c.text !== a.qr) {
+    const el = h('div');
+    new QRCode(el, { text: a.qr, width: 220, height: 220 });
+    c = qrs[a.id] = { text: a.qr, el };
+  }
+  box.append(c.el);
+  return box;
+}
+
+function renderBanner() {
+  const a = cur(), b = $('banner');
+  if (!accounts.length) {
+    b.replaceChildren(h('div', { className: 'empty' },
+      ic('chat'),
+      h('h3', { textContent: 'Add your first account' }),
+      h('p', { textContent: 'Create an account, scan its QR code with WhatsApp, then start sending.' }),
+      h('button', { type: 'button', className: 'btn primary', onclick: () => { $('addform').hidden = false; $('newname').focus(); } }, ic('plus'), 'Add account')));
+    return;
+  }
+  if (a && a.state === 'qr') {
+    b.replaceChildren(h('div', { className: 'link' },
+      h('h3', { textContent: 'Link ' + a.name }),
+      qrBox(a),
+      h('ol', {},
+        h('li', { textContent: 'Open WhatsApp on your phone' }),
+        h('li', { textContent: 'Tap Linked devices' }),
+        h('li', { textContent: 'Tap Link a device and scan this code' }))));
+    return;
+  }
+  if (a && a.state === 'offline') {
+    b.replaceChildren(h('div', { className: 'notice' }, ic('warn'),
+      h('span', { textContent: 'This account is offline. Messages you send wait in the queue until the relay is running.' })));
+    return;
+  }
+  b.replaceChildren();
+}
+
+const blobs = {};
+async function fetchBlob(m) {
+  if (blobs[m.media_key]) return blobs[m.media_key];
+  const r = await fetch('/api/media/' + m.media_key, { headers: { 'x-api-key': key } });
+  if (!r.ok) throw new Error('expired or unavailable');
+  const url = URL.createObjectURL(await r.blob());
+  blobs[m.media_key] = url;
+  return url;
+}
+function avatarEl(cls, number, avKey) {
+  const el = h('span', { className: cls, textContent: number.slice(-2) });
+  if (avKey) {
+    fetchBlob({ media_key: avKey }).then((u) => { el.textContent = ''; el.append(h('img', { src: u, alt: '' })); }).catch(() => {});
+  }
+  return el;
+}
+function mediaEl(m) {
+  if (m.media_type === 'image' || m.media_type === 'sticker') {
+    const img = h('img', { className: 'media', alt: 'Photo', loading: 'lazy' });
+    fetchBlob(m).then((u) => { img.src = u; img.onclick = () => window.open(u, '_blank'); })
+      .catch(() => { img.replaceWith(h('small', { textContent: 'Photo unavailable (expired?)' })); });
+    return img;
+  }
+  const label = { video: 'Video', audio: 'Audio' }[m.media_type] || 'File';
+  const b = h('button', { type: 'button', className: 'fileb' },
+    h('b', { textContent: m.media_name || label }), h('small', { textContent: label + ' - click to open' }));
+  b.onclick = async () => {
+    try {
+      const u = await fetchBlob(m);
+      const a = h('a', { href: u, download: m.media_name || 'file', target: '_blank' });
+      document.body.append(a); a.click(); a.remove();
+    } catch (e) { toast(e.message, true); }
+  };
+  return b;
+}
+
+function specialText(m) {
+  let d = {}; try { d = JSON.parse(m.body); } catch (e) {}
+  if (m.media_type === 'location') return 'Location: ' + (d.name ? d.name + ' ' : '') + '(' + Number(d.lat).toFixed(5) + ', ' + Number(d.lng).toFixed(5) + ')';
+  if (m.media_type === 'contact') {
+    const t = /TEL[^:]*:([+\d\s-]+)/.exec(d.vcard || '');
+    return 'Contact: ' + (d.name || '') + (t ? ' ' + t[1].trim() : '');
+  }
+  if (m.media_type === 'poll') return 'Poll: ' + (d.q || '') + '\n' + (d.options || []).map((o) => '- ' + o).join('\n');
+  return null;
+}
+
+function bubble(m) {
+  const out = m.direction === 'out';
+  const foot = h('div', { className: 'foot' }, (m.edited && !m.deleted ? 'Edited  ' : '') + fmt(m.created_at));
+  if (out && m.status !== 'failed') {
+    if (m.status === 'delivered' || m.status === 'read') foot.append(h('span', { className: 'tk ' + m.status, title: m.status }, ic('check', 14), ic('check', 14)));
+    else foot.append(ic(m.status === 'sent' ? 'check' : 'clock', 14));
+  }
+  const kids = [];
+  if (!out && m.sender) kids.push(h('div', { className: 'pres', textContent: m.sender_name || '+' + m.sender }));
+  if (m.reply_text && !m.deleted) kids.push(h('div', { className: 'quote', textContent: m.reply_text }));
+  if (m.deleted) kids.push(h('div', { className: 'gone', textContent: out ? 'You deleted this message' : 'This message was deleted' }));
+  else {
+    if (m.media_key) kids.push(mediaEl(m));
+    const sp = specialText(m);
+    if (sp) kids.push(h('div', { className: 'txt', textContent: sp }));
+    else if (m.body) kids.push(h('div', { className: 'txt', textContent: m.body }));
+  }
+  const rx = [m.reaction, m.my_reaction].filter((x, i, a) => x && a.indexOf(x) === i);
+  if (rx.length) kids.push(h('div', {}, h('span', { className: 'rx', textContent: rx.join(' ') })));
+  kids.push(foot);
+  if (out && m.status === 'failed') kids.push(h('div', { className: 'fail', textContent: 'Not sent: ' + (m.error || 'unknown error') }));
+  const bub = h('div', { className: 'b ' + (out ? 'out' : 'in') }, ...kids);
+  bub.oncontextmenu = (ev) => { ev.preventDefault(); msgMenu(m); };
+  return bub;
+}
+
+async function msgMenu(m) {
+  const mine = m.direction === 'out', sentOk = ['sent', 'delivered', 'read'].includes(m.status);
+  const opts = [];
+  if (!m.deleted) { opts.push('r:React'); opts.push('p:Reply'); if (mine && sentOk && !m.media_key && m.body) opts.push('e:Edit'); }
+  opts.push('d:Delete for me');
+  if (mine && sentOk && !m.deleted) opts.push('x:Delete for everyone');
+  const ans = (prompt('Message options (type the letter):\n' + opts.map((o) => o.replace(':', '  =  ')).join('\n')) || '').trim().toLowerCase();
+  try {
+    if (ans === 'r') {
+      const e = prompt('Emoji to react with (leave empty to remove):', m.my_reaction || '\uD83D\uDC4D');
+      if (e === null) return;
+      await api('POST', '/api/messages/react', { id: m.id, emoji: e.trim() });
+    } else if (ans === 'p') { replyTo = m; editing = null; renderBar(); return; }
+    else if (ans === 'e') { editing = m; replyTo = null; $('text').value = m.body; autosize(); renderBar(); return; }
+    else if (ans === 'd') { if (!confirm('Delete from this app only?')) return; await api('POST', '/api/messages/delete', { id: m.id }); }
+    else if (ans === 'x') { if (!confirm('Delete for everyone? This cannot be undone.')) return; await api('POST', '/api/messages/revoke', { id: m.id }); }
+    else return;
+    sigM = ''; refresh();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderBar() {
+  const c = $('attchip');
+  const label = editing ? 'Editing: ' + editing.body : replyTo ? 'Replying to: ' + (replyTo.body || replyTo.reply_text || 'media') : '';
+  if (label) {
+    c.hidden = false;
+    c.replaceChildren(h('button', { type: 'button', className: 'chip', title: 'Cancel', onclick: () => { if (editing) $('text').value = ''; editing = null; replyTo = null; renderBar(); } },
+      h('span', { textContent: label + '  (click to cancel)' })));
+  } else renderChip();
+}
+
+function renderConvs() {
+  const t = $('thread');
+  if (!convs.length) {
+    t.replaceChildren(h('div', { className: 'empty' }, ic('chat'),
+      h('h3', { textContent: 'No chats on this account yet' }),
+      h('p', { textContent: 'Enter a number below and send the first message.' })));
+    return;
+  }
+  const prev = (c) => (c.direction === 'out' ? 'You: ' : '') + (({ location: 'Location', contact: 'Contact', poll: 'Poll' }[c.media_type]) || c.body || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[c.media_type] || (c.media_type ? 'File' : '')));
+  t.replaceChildren(h('div', { className: 'convs' }, ...convs.map((c) =>
+    h('button', { type: 'button', className: 'conv', onclick: () => openChat(c.number, c.name) },
+      avatarEl('cav', c.number, c.avatar),
+      h('span', { className: 'cm' }, h('b', { textContent: c.name || (c.number.startsWith('g:') ? 'Group' : '+' + c.number) }), h('small', { textContent: prev(c) })),
+      h('span', { className: 'ct' }, h('span', { textContent: fmt(c.ts) }), c.unread ? h('span', { className: 'badge', textContent: String(c.unread) }) : '')))));
+}
+
+async function delChat() {
+  if (!openNum || !confirm('Delete the whole chat with +' + openNum + '? Messages and files are removed from the app. Your WhatsApp itself is not changed.')) return;
+  try { await api('POST', '/api/thread/delete', { account: sel, number: openNum }); toast('Chat deleted'); openChat(null); }
+  catch (e) { toast(e.message, true); }
+}
+
+function openChat(n, nm) {
+  replyTo = null; editing = null; renderChip();
+  openName = nm || ''; openNum = n; openAv = ''; sigM = ''; shownSel = 0;
+  if (n) { $('num').value = n; localStorage.setItem('num', n); }
+  renderHead(); refresh();
+}
+
+function renderThread(list) {
+  const body = $('body');
+  const stick = shownSel !== sel || body.scrollHeight - body.scrollTop - body.clientHeight < 100;
+  const t = $('thread');
+  if (!sel) t.replaceChildren();
+  else if (!list.length) t.replaceChildren(h('div', { className: 'empty' }, ic('chat'),
+    h('h3', { textContent: 'No messages yet' }),
+    h('p', { textContent: 'Messages you send or receive on this account appear here.' })));
+  else t.replaceChildren(...list.map(bubble));
+  shownSel = sel;
+  if (stick) body.scrollTop = body.scrollHeight;
+}
+
+async function refresh() {
+  if (document.hidden) return;
+  try {
+    accounts = (await api('GET', '/api/accounts')).accounts;
+    if (!accounts.some((a) => a.id === sel)) { sel = accounts[0] ? accounts[0].id : 0; localStorage.setItem('sel', sel); }
+    const sa = JSON.stringify([accounts, sel]);
+    if (sa !== sigA) { sigA = sa; renderAccounts(); renderHead(); renderBanner(); }
+    $('send').disabled = !sel;
+    if (sel && !openNum) {
+      convs = (await api('GET', '/api/conversations?account=' + sel)).conversations;
+      const sc = JSON.stringify(['c', sel, convs]);
+      if (sc !== sigM) { sigM = sc; renderConvs(); }
+    } else if (sel && openNum) {
+      const tr = await api('GET', '/api/thread?account=' + sel + '&number=' + openNum + '&limit=80');
+      const list = tr.messages.reverse();
+      if ((tr.avatar || '') !== openAv) { openAv = tr.avatar || ''; renderHead(); }
+      api('POST', '/api/thread/read', { account: sel, number: openNum }).catch(() => {});
+      api('GET', '/api/presence?account=' + sel + '&number=' + openNum).then((r) => {
+        const el = $('pres');
+        if (el) el.textContent = { composing: 'typing...', recording: 'recording audio...', available: 'online' }[r.state] || '';
+      }).catch(() => {});
+      const sm = JSON.stringify(['t', sel, openNum, list.map((m) => [m.id, m.status, m.reaction, m.my_reaction, m.edited, m.deleted, m.body])]);
+      if (sm !== sigM) { sigM = sm; renderThread(list); }
+    } else if (sigM !== 'none') { sigM = 'none'; $('thread').replaceChildren(); }
+    lastErr = '';
+  } catch (e) {
+    if (e.message === 'unauthorized') { localStorage.removeItem('key'); key = ''; showLogin('That app key was not accepted.'); }
+    else if (e.message !== lastErr) { lastErr = e.message; toast(e.message, true); }
+  }
+}
+
+function select(id) {
+  sel = id; localStorage.setItem('sel', id); openNum = null; renderHead();
+  sigA = ''; sigM = '';
+  refresh();
+}
+
+async function cmd(c, msg) {
+  try { await api('POST', '/api/accounts/' + sel + '/command', { command: c }); toast(msg); refresh(); }
+  catch (e) { toast(e.message, true); }
+}
+async function del(a) {
+  if (!confirm('Delete ' + a.name + ' and all its messages?')) return;
+  try { await api('DELETE', '/api/accounts/' + a.id); delete qrs[a.id]; toast('Account deleted'); sigA = ''; sigM = ''; refresh(); }
+  catch (e) { toast(e.message, true); }
+}
+
+$('toggleadd').onclick = () => { const f = $('addform'); f.hidden = !f.hidden; if (!f.hidden) $('newname').focus(); };
+$('addform').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const name = $('newname').value.trim() || 'WABaileys ' + (accounts.length + 1);
+  try {
+    const r = await api('POST', '/api/accounts', { name });
+    $('newname').value = ''; $('addform').hidden = true;
+    sel = r.id; localStorage.setItem('sel', sel);
+    toast(name + ' added. Scan its QR code to link it.');
+    sigA = ''; sigM = ''; refresh();
+  } catch (e) { toast(e.message, true); }
+};
+
+const autosize = () => { const t = $('text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 120) + 'px'; };
+$('text').addEventListener('input', autosize);
+$('text').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('composer').requestSubmit(); }
+});
+$('num').value = localStorage.getItem('num') || '';
+$('num').addEventListener('input', () => localStorage.setItem('num', $('num').value));
+
+$('attach').append(ic('clip'));
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  if (f.size > 20 * 1024 * 1024) { $('file').value = ''; return toast('File too large (max 20 MB)', true); }
+  attach = f; renderChip();
+};
+function renderChip() {
+  const c = $('attchip');
+  if (!attach && (editing || replyTo)) return renderBar();
+  if (!attach) { c.hidden = true; c.replaceChildren(); $('file').value = ''; return; }
+  c.hidden = false;
+  c.replaceChildren(h('button', { type: 'button', className: 'chip', title: 'Remove attachment', onclick: () => { attach = null; renderChip(); } },
+    ic('clip', 14), h('span', { textContent: attach.name + '  (click to remove)' })));
+}
+
+$('composer').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const number = $('num').value.trim(), message = $('text').value.trim();
+  if (!sel) return toast('Add an account first', true);
+  if (!number || (!message && !attach)) return toast('Enter a recipient and a message', true);
+  const btn = $('send'); btn.disabled = true;
+  try {
+    if (editing) {
+      await api('POST', '/api/messages/edit', { id: editing.id, text: message });
+      editing = null; $('text').value = ''; autosize(); renderBar(); toast('Edited'); sigM = ''; refresh(); btn.disabled = !sel; return;
+    }
+    const body = { account: sel, number, message };
+    if (replyTo) body.reply_id = replyTo.id;
+    if (attach) {
+      const mime = attach.type || 'application/octet-stream';
+      const r = await fetch('/api/media?name=' + encodeURIComponent(attach.name) + '&mime=' + encodeURIComponent(mime), {
+        method: 'POST', headers: { 'x-api-key': key, 'content-type': 'application/octet-stream' }, body: attach,
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Upload failed');
+      body.media_key = j.key; body.media_name = attach.name; body.media_mime = mime;
+      body.media_type = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'document';
+    }
+    await api('POST', '/api/messages', body);
+    $('text').value = ''; autosize(); attach = null; replyTo = null; renderChip();
+    toast('Message queued');
+    const clean = number.replace(/\D/g, '');
+    if (!openNum && clean) openChat(clean.length === 10 ? '91' + clean : clean); else refresh();
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = !sel;
+};
+
+$('loginform').onsubmit = (ev) => {
+  ev.preventDefault();
+  key = $('key').value.trim();
+  localStorage.setItem('key', key);
+  $('loginerr').textContent = '';
+  start();
+};
+function showLogin(msg) {
+  clearInterval(timer);
+  $('loginerr').textContent = msg || '';
+  $('login').hidden = false; $('app').hidden = true;
+}
+function start() {
+  if (!key) return showLogin();
+  $('login').hidden = true; $('app').hidden = false;
+  refresh(); clearInterval(timer); timer = setInterval(refresh, 4000);
+}
+
+$('mark').append(ic('chat'));
+$('lmark').append(ic('chat'));
+$('toggleadd').append(ic('plus'));
+$('send').append(ic('send'));
+start();
+</script>
+</body>
+</html>

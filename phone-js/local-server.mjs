@@ -11,7 +11,7 @@ const MEDIA_DIR = path.join(DATA, 'media')
 fs.mkdirSync(MEDIA_DIR, { recursive: true })
 const DB_FILE = path.join(DATA, 'db.json')
 
-let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], presence: [], presence_watch: [], actions: [], commands: [] }
+let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], presence: [], presence_watch: [], actions: [], commands: [], backup: null }
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } }
 catch {
   // A corrupt db.json must not silently wipe every account/chat: fall back
@@ -59,7 +59,7 @@ const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status',
 const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
 const accById = (id) => db.accounts.find((a) => a.id === Number(id))
 
-function handle(req, res, url, raw) {
+async function handle(req, res, url, raw) {
   const p = url.pathname, now = Date.now()
   const json = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)) }
   if (req.method === 'GET' && (p === '/' || p === '/index.html'))
@@ -393,6 +393,28 @@ function handle(req, res, url, raw) {
     if (body.archived !== undefined) c.archived = !!body.archived
     save(); return json({ ok: true, pinned: !!c.pinned, archived: !!c.archived })
   }
+  // ---------- optional server backup (default OFF) ----------
+  if (req.method === 'GET' && p === '/api/backup/settings') {
+    const b = backupCfg()
+    return json({ enabled: !!b.enabled, url: b.url, has_key: !!b.key,
+      last_ok: b.last_ok || 0, last_error: b.last_error || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0 })
+  }
+  if (req.method === 'POST' && p === '/api/backup/settings') {
+    const b = backupCfg()
+    if (body.enabled !== undefined) b.enabled = !!body.enabled
+    if (typeof body.key === 'string' && body.key.trim()) b.key = body.key.trim()
+    if (body.clear_key) b.key = ''
+    if (typeof body.url === 'string' && /^(https:\/\/|http:\/\/127\.0\.0\.1(:\d+)?(\/|$))/.test(body.url.trim())) b.url = body.url.trim().replace(/\/$/, '')
+    b.next_try = 0; b.fails = 0; save()
+    if (b.enabled) syncBackup().catch(() => {})
+    return json({ ok: true, enabled: !!b.enabled, has_key: !!b.key })
+  }
+  if (req.method === 'POST' && p === '/api/backup/sync') {
+    const r = await syncBackup(true)
+    const b = backupCfg()
+    return json({ ok: r.ok, error: r.error || '', pushed: r.pushed || 0, pulled: r.pulled || 0,
+      enabled: !!b.enabled, has_key: !!b.key, last_ok: b.last_ok || 0, last_error: b.last_error || '' })
+  }
   // ---------- relay ----------
   if (req.method === 'POST' && p === '/api/relay/sync') {
     const states = body.states || {}
@@ -557,15 +579,129 @@ function handle(req, res, url, raw) {
   return json({ error: 'not found' }, 404)
 }
 
+// ---------- server backup engine ----------
+// Optional and OFF by default. When the owner turns it on and pastes his
+// Worker app key (stored only in this app-private db), messages are pushed
+// to his wa-messenger Worker (text encrypted there with ENC_KEY in D1,
+// media encrypted in KV) and pulled back after a reinstall. Deleted and
+// view-once messages are backed up with their local copies, per the app's
+// anti-delete / view-once features. The key is never logged or returned.
+function backupCfg() {
+  if (!db.backup) db.backup = { enabled: false, url: 'https://wa-messenger.openapps.workers.dev',
+    key: '', device_id: crypto.randomUUID(), last_push: 0, last_pull: 0, last_ok: 0, last_error: '', next_try: 0, fails: 0 }
+  return db.backup
+}
+let backupBusy = false
+async function backupFetch(b, path, opts = {}) {
+  const r = await fetch(b.url + path, { ...opts, signal: AbortSignal.timeout(30000),
+    headers: { 'x-api-key': b.key, ...(opts.headers || {}) } })
+  if (!r.ok) throw new Error('backup server HTTP ' + r.status)
+  return r
+}
+async function syncBackup(manual = false) {
+  const b = backupCfg()
+  if (!b.enabled) return { ok: false, error: 'backup is off' }
+  if (!b.key) return { ok: false, error: 'backup key not set' }
+  if (backupBusy) return { ok: false, error: 'backup already running' }
+  if (!manual && Date.now() < (b.next_try || 0)) return { ok: false, error: 'waiting to retry' }
+  backupBusy = true
+  let pushed = 0, pulled = 0
+  try {
+    // push new/changed messages in batches (upsert by uid on the server)
+    const since = Math.max(0, (b.last_push || 0) - 120000)
+    const todo = db.messages.filter((m) => (m.updated_at || m.created_at) > since)
+      .sort((x, y) => (x.updated_at || x.created_at) - (y.updated_at || y.created_at))
+    let maxTs = b.last_push || 0
+    for (let i = 0; i < todo.length; i += 100) {
+      const batch = []
+      for (const m of todo.slice(i, i + 100)) {
+        if (m.media_key && !m.backup_media_key && mediaExists(m.media_key)) {
+          const meta = mediaMeta(m.media_key) || {}
+          const up = await backupFetch(b, '/api/backup/media?name=' + encodeURIComponent(m.media_name || meta.name || 'file') +
+            '&mime=' + encodeURIComponent(m.media_mime || meta.mime || 'application/octet-stream'),
+            { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(m.media_key)) })
+          m.backup_media_key = (await up.json()).key
+        }
+        const acc = accById(m.account_id)
+        batch.push({ uid: m.backup_uid || `${b.device_id}:${m.account_id}:${m.id}`,
+          account_name: acc?.name || '', direction: m.direction, number: m.number, body: m.body || '',
+          status: m.status, created_at: m.created_at, updated_at: m.updated_at || m.created_at,
+          media_key: m.backup_media_key || null, media_type: m.media_type || null,
+          media_name: m.media_name || null, media_mime: m.media_mime || null,
+          reply_text: m.reply_text || null, reaction: m.reaction || null, my_reaction: m.my_reaction || null,
+          edited: m.edited ? 1 : 0, deleted: m.deleted ? 1 : 0, ptt: m.ptt ? 1 : 0,
+          view_once: m.view_once ? 1 : 0, starred: m.starred ? 1 : 0,
+          sender: m.sender || null, sender_name: m.sender_name || null,
+          chat_name: db.chat_meta.find((c) => c.account_id === m.account_id && c.number === m.number)?.name || null })
+        maxTs = Math.max(maxTs, m.updated_at || m.created_at)
+      }
+      const r = await backupFetch(b, '/api/backup/push', { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: batch }) })
+      pushed += (await r.json()).saved || 0
+      b.last_push = maxTs; save()
+    }
+    // pull anything this phone does not have (restore after reinstall)
+    for (let page = 0; page < 50; page++) {
+      const r = await backupFetch(b, `/api/backup/pull?after=${b.last_pull || 0}&limit=200`)
+      const j = await r.json()
+      if (!j.messages?.length) { b.last_pull = j.last_seq ?? b.last_pull; break }
+      for (const m of j.messages) {
+        const ownUid = m.uid.startsWith(b.device_id + ':')
+        const exists = db.messages.some((x) => x.backup_uid === m.uid ||
+          (ownUid && x.account_id === Number(m.uid.split(':')[1]) && x.id === Number(m.uid.split(':')[2])))
+        if (exists) continue
+        let acc = db.accounts.find((a) => a.name === m.account_name) || db.accounts[0]
+        if (!acc) {
+          acc = { id: nextId('accounts'), name: m.account_name || 'MultiWA 1', status: 'offline', qr: null,
+            relay_seen: 0, command: null, created_at: Date.now(), hide_online: false, read_receipts: true }
+          db.accounts.push(acc)
+        }
+        let mk = null
+        if (m.media_key) {
+          try {
+            const mr = await backupFetch(b, '/api/backup/media/' + m.media_key)
+            mk = putMedia(Buffer.from(await mr.arrayBuffer()), m.media_name || 'file', m.media_mime || 'application/octet-stream')
+          } catch { /* media gone on server: restore the text without it */ }
+        }
+        db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: m.direction, number: m.number,
+          body: m.body || '', status: m.direction === 'out' ? (['delivered', 'read'].includes(m.status) ? m.status : 'sent') : 'received',
+          created_at: m.created_at, updated_at: m.updated_at || m.created_at, media_key: mk,
+          backup_media_key: m.media_key || null, backup_uid: m.uid,
+          media_type: m.media_type, media_name: m.media_name, media_mime: m.media_mime,
+          reply_text: m.reply_text, reaction: m.reaction, my_reaction: m.my_reaction,
+          edited: m.edited, deleted: m.deleted, ptt: m.ptt, view_once: m.view_once, starred: m.starred,
+          sender: m.sender, sender_name: m.sender_name, read_at: m.created_at })
+        if (m.chat_name && m.number !== 'status') {
+          let c = db.chat_meta.find((x) => x.account_id === acc.id && x.number === m.number)
+          if (!c) { c = { account_id: acc.id, number: m.number }; db.chat_meta.push(c) }
+          if (!c.name) c.name = m.chat_name
+        }
+        pulled++
+      }
+      b.last_pull = j.last_seq; save()
+      if (j.messages.length < 200) break
+    }
+    b.last_ok = Date.now(); b.last_error = ''; b.fails = 0; b.next_try = 0; save()
+    return { ok: true, pushed, pulled }
+  } catch (e) {
+    b.fails = (b.fails || 0) + 1
+    b.next_try = Date.now() + Math.min(30 * 60 * 1000, 60000 * 2 ** Math.min(b.fails, 5))
+    b.last_error = e.message || String(e); save()
+    console.log('backup sync failed:', b.last_error)
+    return { ok: false, error: b.last_error, pushed, pulled }
+  } finally { backupBusy = false }
+}
+setInterval(() => { const b = db.backup; if (b?.enabled && b.key) syncBackup().catch(() => {}) }, 60000)
+
 export function startLocalServer(port) {
   const server = http.createServer((req, res) => {
     const chunks = []
     let size = 0
     req.on('data', (c) => { size += c.length; if (size <= MAX_MEDIA + 1024 * 1024) chunks.push(c) })
     req.on('end', () => {
-      try { handle(req, res, new URL(req.url, 'http://127.0.0.1'), Buffer.concat(chunks)) }
-      catch (e) { console.log('local server error:', e.message)
-        if (!res.headersSent) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: e.message })) } }
+      handle(req, res, new URL(req.url, 'http://127.0.0.1'), Buffer.concat(chunks))
+        .catch((e) => { console.log('local server error:', e.message)
+          if (!res.headersSent) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: e.message })) } })
     })
   })
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => {

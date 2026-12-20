@@ -1,0 +1,22 @@
+name = "wa-messenger"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wa-messenger"
+database_id = "6d4023ce-f812-479d-8ebc-d1fc844853b0"
+
+[[kv_namespaces]]
+binding = "MEDIA"
+# IMPORTANT: replace with the id of your "wa-media" KV namespace (Cloudflare > Storage > KV)
+id = "179b2095073c482f860463cfca8e4bb5"
+
+# lets worker.js import panel.html as text
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true
+
+# ENC_KEY (secret) turns on encryption of message text and files. Never put it in this file:
+# set it in the dashboard (Settings > Variables and Secrets > Secret) or with: npx wrangler secret put ENC_KEY

@@ -94,6 +94,9 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -894,6 +897,97 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
     )
 }
 
+@Composable
+fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var enabled by remember { mutableStateOf(false) }
+    var hasKey by remember { mutableStateOf(false) }
+    var keyText by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Loading...") }
+    var busy by remember { mutableStateOf(false) }
+    fun refresh() {
+        scope.launch {
+            try {
+                val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/backup/settings")) }
+                enabled = j.optBoolean("enabled"); hasKey = j.optBoolean("has_key")
+                val err = j.optString("last_error", "")
+                val okAt = j.optLong("last_ok", 0)
+                status = when {
+                    err.isNotEmpty() -> "Last try failed: $err (it retries by itself)"
+                    okAt > 0 -> "Last backup: " + SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(okAt))
+                    enabled -> "On - first backup will run shortly"
+                    else -> "Off - messages stay only on this phone"
+                }
+            } catch (e: Exception) { status = e.message ?: "Could not load backup settings" }
+        }
+    }
+    LaunchedEffect(Unit) { refresh() }
+    AlertDialog(
+        onDismissRequest = onClose,
+        icon = { Icon(Icons.Filled.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Server backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Optional. When on, messages (including deleted and view-once) are saved encrypted on your own server, so they come back after reinstall or a new phone. When off, everything stays only on this phone.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Server backup", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Switch(checked = enabled, onCheckedChange = { v ->
+                        enabled = v
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("enabled", v))
+                                }
+                                refresh()
+                            } catch (e: Exception) { status = e.message ?: "Failed" }
+                        }
+                    })
+                }
+                OutlinedTextField(
+                    keyText, { keyText = it }, singleLine = true,
+                    label = { Text(if (hasKey) "Backup key (saved - type to change)" else "Backup key") },
+                    placeholder = { Text("Paste your server app key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "The key is stored only inside this app on your phone. Never send it to anyone in chat.",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled))
+                            }
+                            keyText = ""
+                            val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
+                            status = if (j.optBoolean("ok"))
+                                "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored"
+                            else "Backup failed: " + j.optString("error", "unknown") + " (it retries by itself)"
+                            refresh()
+                        } catch (e: Exception) { status = e.message ?: "Backup failed" }
+                        busy = false
+                    }
+                }) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Save + back up now")
+                }
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountManager(
@@ -1118,6 +1212,7 @@ fun MessengerScreen() {
     var chatToDelete by remember { mutableStateOf<String?>(null) }
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
+    var showBackup by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var listMenu by remember { mutableStateOf(false) }
@@ -1504,6 +1599,8 @@ fun MessengerScreen() {
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Server backup") }, onClick = { listMenu = false; showBackup = true },
+                                    leadingIcon = { Icon(Icons.Filled.Backup, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" })
                                 DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" })
                                 DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" })
@@ -1787,6 +1884,8 @@ fun MessengerScreen() {
             if (error.isNotEmpty()) "\n" + error else "",
         onClose = { showLog = false }
     )
+
+    if (showBackup) BackupDialog(url, key) { showBackup = false }
 
     if (showAccounts) {
         AccountManager(
