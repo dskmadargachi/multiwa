@@ -104,6 +104,8 @@ async function handle(req, res, url, raw) {
   if (am) {
     const id = Number(am[1])
     if (req.method === 'DELETE' && !am[2]) {
+      const gone = accById(id)
+      if (gone) deleteSessionBackup(gone.name).catch(() => {})
       for (const m of db.messages.filter((x) => x.account_id === id)) delMedia(m.media_key)
       db.messages = db.messages.filter((x) => x.account_id !== id)
       db.avatars = db.avatars.filter((x) => x.account_id !== id)
@@ -124,7 +126,9 @@ async function handle(req, res, url, raw) {
     }
     if (req.method === 'POST' && am[2]) {
       if (!['logout', 'restart'].includes(body.command)) return json({ error: 'bad command' }, 400)
-      const a = accById(id); if (a) a.command = body.command; save()
+      const a = accById(id); if (a) a.command = body.command
+      if (a && body.command === 'logout') deleteSessionBackup(a.name).catch(() => {})
+      save()
       return json({ ok: true })
     }
   }
@@ -397,7 +401,8 @@ async function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/backup/settings') {
     const b = backupCfg()
     return json({ enabled: !!b.enabled, url: b.url, has_key: !!b.key,
-      last_ok: b.last_ok || 0, last_error: b.last_error || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0 })
+      last_ok: b.last_ok || 0, last_error: b.last_error || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
+      sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0 })
   }
   if (req.method === 'POST' && p === '/api/backup/settings') {
     const b = backupCfg()
@@ -412,7 +417,7 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/backup/sync') {
     const r = await syncBackup(true)
     const b = backupCfg()
-    return json({ ok: r.ok, error: r.error || '', pushed: r.pushed || 0, pulled: r.pulled || 0,
+    return json({ ok: r.ok, error: r.error || '', pushed: r.pushed || 0, pulled: r.pulled || 0, sessions_restored: r.sessions_restored || 0,
       enabled: !!b.enabled, has_key: !!b.key, last_ok: b.last_ok || 0, last_error: b.last_error || '' })
   }
   // ---------- relay ----------
@@ -591,6 +596,126 @@ function backupCfg() {
     key: '', device_id: crypto.randomUUID(), last_push: 0, last_pull: 0, last_ok: 0, last_error: '', next_try: 0, fails: 0 }
   return db.backup
 }
+
+// ---------- account session backup (encrypted on this phone) ----------
+// Baileys auth state (creds + keys) is account-takeover material, so it is
+// encrypted HERE with a key derived from the owner's backup key
+// (PBKDF2-SHA256, 210k rounds, random salt + AES-256-GCM, random IV)
+// before upload. The Worker/D1 only store ciphertext it cannot decrypt
+// with ENC_KEY alone. Losing the backup key = session restore impossible
+// (QR scan again). Plaintext is never logged or written to a temp file.
+const AUTH_ROOT = process.env.AUTH_DIR || path.join(DATA, 'auth')
+const SESSION_AAD = Buffer.from('multiwa-session-v1')
+const MAX_SESSION_PLAIN = 10 * 1024 * 1024
+function sessionKey(passphrase, salt) {
+  return crypto.pbkdf2Sync(String(passphrase), salt, 210000, 32, 'sha256')
+}
+function encryptSession(plainObj, passphrase) {
+  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12)
+  const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey(passphrase, salt), iv)
+  cipher.setAAD(SESSION_AAD)
+  const data = Buffer.concat([cipher.update(JSON.stringify(plainObj), 'utf8'), cipher.final()])
+  return JSON.stringify({ v: 1, kdf: 'pbkdf2-sha256-210k', salt: salt.toString('base64'),
+    iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') })
+}
+function decryptSession(blob, passphrase) {
+  const j = JSON.parse(blob)
+  if (j.v !== 1 || !j.salt || !j.iv || !j.tag || !j.data) throw new Error('bad session backup format')
+  const decipher = crypto.createDecipheriv('aes-256-gcm',
+    sessionKey(passphrase, Buffer.from(j.salt, 'base64')), Buffer.from(j.iv, 'base64'))
+  decipher.setAAD(SESSION_AAD)
+  decipher.setAuthTag(Buffer.from(j.tag, 'base64'))
+  const plain = Buffer.concat([decipher.update(Buffer.from(j.data, 'base64')), decipher.final()])
+  return JSON.parse(plain.toString('utf8'))
+}
+function collectAuth(acc) {
+  const dir = path.join(AUTH_ROOT, String(acc.id))
+  let names
+  try { names = fs.readdirSync(dir) } catch { return null }
+  const files = {}
+  let total = 0, linked = false
+  for (const name of names) {
+    if (!/^[A-Za-z0-9._-]+\.json$/.test(name)) continue
+    const content = fs.readFileSync(path.join(dir, name), 'utf8')
+    total += content.length
+    if (total > MAX_SESSION_PLAIN) return null
+    if (name === 'creds.json') {
+      try { linked = !!JSON.parse(content)?.me?.id } catch { return null }
+    }
+    files[name] = content
+  }
+  if (!linked || !files['creds.json']) return null
+  return { v: 1, account_name: acc.name, hide_online: !!acc.hide_online,
+    read_receipts: acc.read_receipts !== false, files }
+}
+function localLinked(acc) {
+  try {
+    const creds = JSON.parse(fs.readFileSync(path.join(AUTH_ROOT, String(acc.id), 'creds.json'), 'utf8'))
+    return !!creds?.me?.id
+  } catch { return false }
+}
+async function pushSessions(b, manual) {
+  b.session_state = b.session_state || {}
+  let pushed = 0
+  for (const acc of db.accounts) {
+    const plain = collectAuth(acc)
+    if (!plain) continue
+    const hash = crypto.createHash('sha256').update(JSON.stringify(plain.files)).digest('hex')
+    const prev = b.session_state[acc.name]
+    if (prev?.hash === hash) continue
+    if (!manual && prev?.at && Date.now() - prev.at < 5 * 60 * 1000) continue
+    await backupFetch(b, '/api/backup/session', { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ account_name: acc.name, blob: encryptSession(plain, b.key) }) })
+    b.session_state[acc.name] = { hash, at: Date.now() }
+    pushed++
+  }
+  if (pushed) save()
+  return pushed
+}
+async function pullSessions(b) {
+  const r = await backupFetch(b, '/api/backup/sessions')
+  const j = await r.json()
+  let restored = 0
+  for (const row of j.sessions || []) {
+    const name = String(row.account_name || '').slice(0, 40)
+    if (!name || !row.blob) continue
+    let acc = db.accounts.find((a) => a.name === name)
+    if (acc && localLinked(acc)) continue
+    let plain
+    try { plain = decryptSession(row.blob, b.key) }
+    catch { throw new Error('session backup could not be opened - wrong backup key?') }
+    if (!plain?.files?.['creds.json']) continue
+    if (!acc) {
+      acc = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0,
+        command: null, created_at: Date.now(),
+        hide_online: !!plain.hide_online, read_receipts: plain.read_receipts !== false }
+      db.accounts.push(acc)
+    }
+    const dir = path.join(AUTH_ROOT, String(acc.id))
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(dir, { recursive: true })
+    for (const [fname, content] of Object.entries(plain.files)) {
+      if (!/^[A-Za-z0-9._-]+\.json$/.test(fname) || typeof content !== 'string') continue
+      fs.writeFileSync(path.join(dir, fname), content)
+    }
+    acc.command = 'restart' // relay reconnects with the restored session, no QR
+    b.session_state = b.session_state || {}
+    b.session_state[name] = { hash: crypto.createHash('sha256')
+      .update(JSON.stringify(plain.files)).digest('hex'), at: Date.now() }
+    restored++
+  }
+  if (restored) { b.sessions_restored = (b.sessions_restored || 0) + restored; save() }
+  return restored
+}
+async function deleteSessionBackup(name) {
+  const b = backupCfg()
+  if (b.session_state) delete b.session_state[name]
+  save()
+  if (!b.enabled || !b.key) return
+  await backupFetch(b, '/api/backup/session?account_name=' + encodeURIComponent(name), { method: 'DELETE' })
+}
+
 let backupBusy = false
 async function backupFetch(b, path, opts = {}) {
   const r = await fetch(b.url + path, { ...opts, signal: AbortSignal.timeout(30000),
@@ -605,8 +730,9 @@ async function syncBackup(manual = false) {
   if (backupBusy) return { ok: false, error: 'backup already running' }
   if (!manual && Date.now() < (b.next_try || 0)) return { ok: false, error: 'waiting to retry' }
   backupBusy = true
-  let pushed = 0, pulled = 0
+  let pushed = 0, pulled = 0, sessionsRestored = 0
   try {
+    sessionsRestored = await pullSessions(b)
     // push new/changed messages in batches (upsert by uid on the server)
     const since = Math.max(0, (b.last_push || 0) - 120000)
     const todo = db.messages.filter((m) => (m.updated_at || m.created_at) > since)
@@ -681,8 +807,9 @@ async function syncBackup(manual = false) {
       b.last_pull = j.last_seq; save()
       if (j.messages.length < 200) break
     }
+    await pushSessions(b, manual)
     b.last_ok = Date.now(); b.last_error = ''; b.fails = 0; b.next_try = 0; save()
-    return { ok: true, pushed, pulled }
+    return { ok: true, pushed, pulled, sessions_restored: sessionsRestored }
   } catch (e) {
     b.fails = (b.fails || 0) + 1
     b.next_try = Date.now() + Math.min(30 * 60 * 1000, 60000 * 2 ** Math.min(b.fails, 5))

@@ -938,7 +938,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Optional. When on, messages (including deleted and view-once) are saved encrypted on your own server, so they come back after reinstall or a new phone. When off, everything stays only on this phone.",
+                    "Optional. When on, messages (including deleted and view-once) and your account login are saved encrypted on your own server, so after reinstall or a new phone they come back without scanning QR again. When off, everything stays only on this phone.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -963,7 +963,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    "The key is stored only inside this app on your phone. Never send it to anyone in chat.",
+                    "Remember this key: after reinstall you must enter the same key to restore your account without QR. If you lose it, login restore is impossible and QR scan is needed again. Never send the key to anyone in chat.",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -981,7 +981,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
                             keyText = ""
                             val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
                             status = if (j.optBoolean("ok"))
-                                "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored"
+                                "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
                             else "Backup failed: " + j.optString("error", "unknown") + " (it retries by itself)"
                             refresh()
                         } catch (e: Exception) { status = e.message ?: "Backup failed" }

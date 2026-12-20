@@ -564,6 +564,37 @@ export default {
         return json({ messages: results, last_seq: results.length ? results[results.length - 1].seq : after })
       }
 
+      // ---------- MultiWA account session backup ----------
+      // Opaque ciphertext only: the phone encrypts its Baileys auth state
+      // with a key derived from the owner's backup key before upload, so
+      // this Worker (and ENC_KEY) cannot decrypt it. APP_KEY auth above
+      // applies to every route here. One blob per account name.
+      if (p === '/api/backup/session' || p === '/api/backup/sessions') {
+        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
+          account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
+      }
+      if (req.method === 'POST' && p === '/api/backup/session') {
+        const name = String(body.account_name || '').slice(0, 40)
+        const blob = typeof body.blob === 'string' ? body.blob : ''
+        if (!name || !blob) return json({ error: 'account_name and blob required' }, 400)
+        if (blob.length > 14 * 1024 * 1024) return json({ error: 'session backup too large' }, 413)
+        await db.prepare(`INSERT INTO backup_sessions (account_name, blob, updated_at) VALUES (?,?,?)
+          ON CONFLICT(account_name) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at`)
+          .bind(name, blob, now).run()
+        return json({ ok: true })
+      }
+      if (req.method === 'GET' && p === '/api/backup/sessions') {
+        const { results } = await db.prepare(
+          'SELECT account_name, blob, updated_at FROM backup_sessions ORDER BY account_name').all()
+        return json({ sessions: results })
+      }
+      if (req.method === 'DELETE' && p === '/api/backup/session') {
+        const name = String(url.searchParams.get('account_name') || '').slice(0, 40)
+        if (!name) return json({ error: 'account_name required' }, 400)
+        await db.prepare('DELETE FROM backup_sessions WHERE account_name = ?').bind(name).run()
+        return json({ ok: true })
+      }
+
       // ---------- Baileys relay ----------
       // One call per cycle: relay reports each running session's state,
       // gets back the account list (+ one-shot commands) and queued jobs.
