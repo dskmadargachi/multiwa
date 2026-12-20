@@ -1,0 +1,283 @@
+package com.example.messenger
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaPlayer
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Downloads a stored file once into the app cache and returns it (the Worker decrypts it for us). */
+suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String): File =
+    withContext(Dispatchers.IO) {
+        val f = File(ctx.cacheDir, "media_$mediaKey.$ext")
+        if (!f.exists() || f.length() == 0L) f.writeBytes(callBytes(url, key, "/api/media/$mediaKey"))
+        f
+    }
+
+fun fmtMs(ms: Int): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+private fun extFor(mime: String, fallback: String): String = when {
+    mime.contains("ogg") || mime.contains("opus") -> "ogg"
+    mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") -> if (fallback == "mp4") "mp4" else "m4a"
+    mime.contains("mpeg") && mime.startsWith("audio") -> "mp3"
+    mime.contains("webm") -> "webm"
+    mime.contains("3gpp") -> "3gp"
+    else -> fallback
+}
+
+// ---------------------------------------------------------------- image viewer
+
+@Composable
+fun ImageViewerDialog(mediaKey: String, url: String, key: String, onClose: () -> Unit) {
+    var bmp by remember(mediaKey) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(mediaKey) { mutableStateOf(false) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(mediaKey) {
+        try {
+            val b = withContext(Dispatchers.IO) { decodeScaled(callBytes(url, key, "/api/media/$mediaKey"), 2048) }
+            if (b != null) bmp = b else failed = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val b = bmp
+            if (b != null) {
+                Image(
+                    b.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onDoubleTap = { scale = 1f; offset = Offset.Zero })
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(1f, 6f)
+                                offset = if (scale <= 1f) Offset.Zero else offset + pan
+                            }
+                        }
+                        .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
+                )
+            } else {
+                Text(
+                    if (failed) "Photo unavailable (expired?)" else "Loading...",
+                    color = Color.White, modifier = Modifier.align(Alignment.Center)
+                )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.statusBarsPadding().align(Alignment.TopStart)) {
+                Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- video
+
+/** A video from a local file. [onDone] is called when it ends, [onError] when it cannot be played. */
+@Composable
+fun VideoSurface(file: File, modifier: Modifier = Modifier, controls: Boolean = true, onDone: () -> Unit = {}, onError: () -> Unit = {}) {
+    var view by remember { mutableStateOf<VideoView?>(null) }
+    DisposableEffect(file.absolutePath) { onDispose { try { view?.stopPlayback() } catch (e: Exception) { } } }
+    AndroidView(
+        modifier = modifier,
+        factory = { c ->
+            val vv = VideoView(c)
+            if (controls) {
+                val mc = MediaController(c)
+                mc.setAnchorView(vv)
+                vv.setMediaController(mc)
+            }
+            vv.setOnPreparedListener { vv.start() }
+            vv.setOnCompletionListener { onDone() }
+            vv.setOnErrorListener { _, _, _ -> onError(); true }
+            vv.setVideoPath(file.absolutePath)
+            view = vv
+            vv
+        }
+    )
+}
+
+@Composable
+fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    var file by remember(mediaKey) { mutableStateOf<File?>(null) }
+    var failed by remember(mediaKey) { mutableStateOf(false) }
+
+    LaunchedEffect(mediaKey) {
+        try {
+            file = downloadToCache(ctx, url, key, mediaKey, extFor(mime, "mp4"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val f = file
+            if (f != null && !failed) {
+                VideoSurface(f, Modifier.fillMaxSize(), controls = true, onError = { failed = true })
+            } else if (failed) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("This video cannot be played inside the app.", color = Color.White)
+                    if (f != null) {
+                        TextButton(onClick = { openFileBytes(ctx, f.readBytes(), f.name, mime.ifEmpty { "video/*" }) }) {
+                            Text("Open with another app")
+                        }
+                    }
+                }
+            } else {
+                Text("Loading video...", color = Color.White, modifier = Modifier.align(Alignment.Center))
+            }
+            IconButton(onClick = onClose, modifier = Modifier.statusBarsPadding().align(Alignment.TopStart)) {
+                Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- audio
+
+@Composable
+fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, key: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var player by remember(mediaKey) { mutableStateOf<MediaPlayer?>(null) }
+    var playing by remember(mediaKey) { mutableStateOf(false) }
+    var loading by remember(mediaKey) { mutableStateOf(false) }
+    var failed by remember(mediaKey) { mutableStateOf(false) }
+    var pos by remember(mediaKey) { mutableIntStateOf(0) }
+    var dur by remember(mediaKey) { mutableIntStateOf(0) }
+
+    DisposableEffect(mediaKey) {
+        onDispose {
+            try { player?.release() } catch (e: Exception) { }
+            player = null
+        }
+    }
+    LaunchedEffect(playing) {
+        while (playing) {
+            player?.let { pos = try { it.currentPosition } catch (e: Exception) { pos } }
+            delay(250)
+        }
+    }
+
+    fun toggle() {
+        val p = player
+        if (p != null) {
+            try {
+                if (p.isPlaying) { p.pause(); playing = false } else { p.start(); playing = true }
+            } catch (e: Exception) { failed = true; playing = false }
+            return
+        }
+        scope.launch {
+            loading = true; failed = false
+            try {
+                val f = downloadToCache(ctx, url, key, mediaKey, extFor(mime, "m4a"))
+                val mp = MediaPlayer()
+                mp.setDataSource(f.absolutePath)
+                mp.setOnPreparedListener { dur = it.duration; it.start(); playing = true; loading = false }
+                mp.setOnCompletionListener { playing = false; pos = 0; try { it.seekTo(0) } catch (e: Exception) { } }
+                mp.setOnErrorListener { _, _, _ -> failed = true; loading = false; playing = false; true }
+                mp.prepareAsync()
+                player = mp
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = true; loading = false
+            }
+        }
+    }
+
+    Row(Modifier.widthIn(min = 230.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { toggle() }, enabled = !loading) {
+            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (playing) "Pause" else "Play")
+        }
+        Column(Modifier.weight(1f)) {
+            Slider(
+                value = if (dur > 0) pos.toFloat() / dur else 0f,
+                onValueChange = { f ->
+                    val target = (f * dur).toInt()
+                    try { player?.seekTo(target); pos = target } catch (e: Exception) { }
+                },
+                enabled = player != null && dur > 0 && !failed
+            )
+            Text(
+                when {
+                    failed -> "Cannot play this audio"
+                    loading -> "Loading..."
+                    dur > 0 -> fmtMs(pos) + " / " + fmtMs(dur)
+                    else -> if (isVoice) "Voice message" else "Audio"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

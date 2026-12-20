@@ -1,0 +1,1584 @@
+package com.example.messenger
+
+import com.therajesh.agent.NodeService as AgentNodeService
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import android.Manifest
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import android.media.MediaRecorder
+import android.os.Build
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.core.content.FileProvider
+import java.io.File
+import android.util.LruCache
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.Calendar
+
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true)
+data class Msg(
+    val id: Int, val dir: String, val number: String, val body: String,
+    val status: String, val ts: Long, val error: String,
+    val mediaKey: String = "", val mediaType: String = "", val mediaName: String = "", val mediaMime: String = "",
+    val replyText: String = "", val reaction: String = "", val myReaction: String = "",
+    val edited: Boolean = false, val deleted: Boolean = false, val ptt: Boolean = false, val viewOnce: Boolean = false, val starred: Boolean = false,
+    val sender: String = "", val senderName: String = ""
+)
+data class Conv(
+    val number: String, val body: String, val dir: String, val mediaType: String, val ts: Long, val unread: Int,
+    val avatar: String = "", val name: String = "", val status: String = "", val pinned: Boolean = false, val archived: Boolean = false
+)
+
+fun isGroup(number: String) = number.startsWith("g:")
+fun convTitle(number: String, name: String) =
+    if (name.isNotBlank()) name else if (isGroup(number)) "Group" else "+$number"
+
+private fun sameDay(a: Long, b: Long): Boolean {
+    val x = Calendar.getInstance().apply { timeInMillis = a }
+    val y = Calendar.getInstance().apply { timeInMillis = b }
+    return x.get(Calendar.YEAR) == y.get(Calendar.YEAR) && x.get(Calendar.DAY_OF_YEAR) == y.get(Calendar.DAY_OF_YEAR)
+}
+fun dayLabel(ts: Long): String {
+    val now = System.currentTimeMillis()
+    return when {
+        sameDay(ts, now) -> "Today"
+        sameDay(ts, now - 86_400_000L) -> "Yesterday"
+        else -> SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date(ts))
+    }
+}
+fun chatListTime(ts: Long): String {
+    val now = System.currentTimeMillis()
+    return when {
+        sameDay(ts, now) -> timeFmt.format(Date(ts))
+        sameDay(ts, now - 86_400_000L) -> "Yesterday"
+        else -> SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(ts))
+    }
+}
+
+fun lastSeenText(ts: Long): String {
+    val now = Calendar.getInstance(); val t = Calendar.getInstance().apply { timeInMillis = ts }
+    val sameDay = now.get(Calendar.YEAR) == t.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == t.get(Calendar.DAY_OF_YEAR)
+    return if (sameDay) "last seen today at " + timeFmt.format(Date(ts))
+    else "last seen " + SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(ts))
+}
+
+fun parseMsg(it: JSONObject) = Msg(
+    it.getInt("id"), it.getString("direction"), it.getString("number"),
+    it.getString("body"), it.getString("status"), it.getLong("created_at"),
+    if (it.isNull("error")) "" else it.getString("error"),
+    if (it.isNull("media_key")) "" else it.getString("media_key"),
+    if (it.isNull("media_type")) "" else it.getString("media_type"),
+    if (it.isNull("media_name")) "" else it.getString("media_name"),
+    if (it.isNull("media_mime")) "" else it.getString("media_mime"),
+    if (it.isNull("reply_text")) "" else it.optString("reply_text", ""),
+    if (it.isNull("reaction")) "" else it.optString("reaction", ""),
+    if (it.isNull("my_reaction")) "" else it.optString("my_reaction", ""),
+    it.optInt("edited", 0) == 1, it.optInt("deleted", 0) == 1, it.optInt("ptt", 0) == 1, it.optInt("view_once", 0) == 1, it.optInt("starred", 0) == 1,
+    if (it.isNull("sender")) "" else it.optString("sender", ""),
+    if (it.isNull("sender_name")) "" else it.optString("sender_name", "")
+)
+
+// ---------- binary helpers (media) ----------
+fun callBytes(base: String, key: String, path: String): ByteArray {
+    val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
+    c.connectTimeout = 15000; c.readTimeout = 30000
+    c.setRequestProperty("x-api-key", key)
+    if (c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}")
+    return c.inputStream.use { it.readBytes() }
+}
+
+fun uploadBytes(base: String, key: String, name: String, mime: String, data: ByteArray): String {
+    val q = "?name=" + java.net.URLEncoder.encode(name, "UTF-8") + "&mime=" + java.net.URLEncoder.encode(mime, "UTF-8")
+    val c = URL(base.trimEnd('/') + "/api/media" + q).openConnection() as HttpURLConnection
+    c.requestMethod = "POST"; c.connectTimeout = 15000; c.readTimeout = 60000
+    c.setRequestProperty("x-api-key", key)
+    c.setRequestProperty("Content-Type", "application/octet-stream")
+    c.doOutput = true
+    c.setFixedLengthStreamingMode(data.size)
+    c.outputStream.use { it.write(data) }
+    val code = c.responseCode
+    val text = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().use { it.readText() }
+    if (code !in 200..299) throw Exception("HTTP $code: $text")
+    return JSONObject(text).getString("key")
+}
+
+private val imageCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+}
+
+fun decodeScaled(bytes: ByteArray, maxSide: Int = 900): Bitmap? {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    var sample = 1
+    while (o.outWidth / sample > maxSide * 2 || o.outHeight / sample > maxSide * 2) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
+
+fun openFileBytes(ctx: Context, bytes: ByteArray, name: String, mime: String) {
+    val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+    val file = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "file" })
+    file.writeBytes(bytes)
+    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
+    val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ctx.startActivity(Intent.createChooser(i, name))
+}
+
+fun call(base: String, key: String, method: String, path: String, body: JSONObject? = null): String {
+    val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
+    c.requestMethod = method
+    c.connectTimeout = 10000
+    c.readTimeout = 10000
+    c.setRequestProperty("x-api-key", key)
+    if (body != null) {
+        c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+    }
+    val code = c.responseCode
+    val text = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().use { it.readText() }
+    if (code !in 200..299) throw Exception("HTTP $code: $text")
+    return text
+}
+
+// ---------- theme (WhatsApp look) ----------
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF008069), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD9FDD3), onPrimaryContainer = Color(0xFF111B21),
+    background = Color.White, onBackground = Color(0xFF111B21),
+    surface = Color.White, onSurface = Color(0xFF111B21),
+    surfaceVariant = Color(0xFFF0F2F5), onSurfaceVariant = Color(0xFF667781),
+    outlineVariant = Color(0xFFE9EDEF), error = Color(0xFFC13F34)
+)
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF00A884), onPrimary = Color(0xFF0B141A),
+    primaryContainer = Color(0xFF005C4B), onPrimaryContainer = Color(0xFFE9EDEF),
+    background = Color(0xFF111B21), onBackground = Color(0xFFE9EDEF),
+    surface = Color(0xFF111B21), onSurface = Color(0xFFE9EDEF),
+    surfaceVariant = Color(0xFF1F2C34), onSurfaceVariant = Color(0xFF8696A0),
+    outlineVariant = Color(0xFF222D34), error = Color(0xFFEE7A70)
+)
+
+@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color(0xFF008069)
+@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE9EDEF) else Color.White
+@Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFEFEAE2)
+@Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005C4B) else Color(0xFFD9FDD3)
+@Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color.White
+@Composable fun fabColor() = if (isSystemInDarkTheme()) Color(0xFF00A884) else Color(0xFF00A884)
+private val ReadBlue = Color(0xFF53BDEB)
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        content = content
+    )
+}
+
+@Composable
+fun stateColor(state: String): Color {
+    val dark = isSystemInDarkTheme()
+    return when (state) {
+        "online" -> if (dark) Color(0xFF4CCB84) else Color(0xFF1B9B54)
+        "qr" -> if (dark) Color(0xFFE0A93A) else Color(0xFFB97A06)
+        else -> MaterialTheme.colorScheme.error
+    }
+}
+
+@Composable
+fun StatusDot(state: String, size: Dp = 10.dp) {
+    Box(Modifier.size(size).clip(CircleShape).background(stateColor(state)))
+}
+
+private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Baileys + local server run inside this phone (embedded Node).
+        window.decorView.postDelayed({ AgentNodeService.start(this) }, 800)
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        setContent { AppTheme { MessengerScreen() } }
+    }
+    override fun onResume() { super.onResume() }
+}
+
+// ---------- pieces ----------
+@Composable
+fun Notice(text: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp), tint = stateColor("qr"))
+            Spacer(Modifier.width(10.dp))
+            Text(text, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+fun Ticks(status: String) {
+    val grey = MaterialTheme.colorScheme.onSurfaceVariant
+    when (status) {
+        "sent" -> Icon(Icons.Filled.Check, contentDescription = "Sent", modifier = Modifier.size(14.dp), tint = grey)
+        "delivered", "read" -> {
+            val c = if (status == "read") ReadBlue else grey
+            Box(Modifier.width(19.dp).height(14.dp)) {
+                Icon(Icons.Filled.Check, contentDescription = if (status == "read") "Read" else "Delivered",
+                    modifier = Modifier.size(14.dp), tint = c)
+                Icon(Icons.Filled.Check, contentDescription = null,
+                    modifier = Modifier.size(14.dp).offset(x = 5.dp), tint = c)
+            }
+        }
+        "failed" -> Icon(Icons.Filled.Warning, contentDescription = "Not sent", modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.error)
+        else -> Text("Sending", style = MaterialTheme.typography.labelSmall, color = grey)
+    }
+}
+
+@Composable
+fun MsgMeta(m: Msg, out: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (m.edited && !m.deleted) {
+            Text("Edited  ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(timeFmt.format(Date(m.ts)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (out) {
+            Spacer(Modifier.width(4.dp))
+            Ticks(m.status)
+        }
+    }
+}
+
+@Composable
+fun DayChip(label: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Surface(color = inBubble(), shape = RoundedCornerShape(8.dp), shadowElevation = 1.dp) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}) {
+    val out = m.dir == "out"
+    // WhatsApp draws a small "tail" on the top corner on the sender's side
+    val shape = RoundedCornerShape(
+        topStart = if (out) 8.dp else 0.dp, topEnd = if (out) 0.dp else 8.dp,
+        bottomEnd = 8.dp, bottomStart = 8.dp
+    )
+    val inlineMeta = !m.deleted && m.body.isNotEmpty() && m.mediaKey.isEmpty() && m.mediaType.isEmpty()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (out) Arrangement.End else Arrangement.Start) {
+        Surface(
+            color = if (out) outBubble() else inBubble(),
+            shape = shape,
+            shadowElevation = 1.dp,
+            modifier = Modifier.widthIn(max = 300.dp).clip(shape).combinedClickable(onClick = {}, onLongClick = onLong)
+        ) {
+            Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                if (showSender && !out) {
+                    Text(
+                        m.senderName.ifBlank { if (m.sender.isNotBlank()) "+" + m.sender else "Member" },
+                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (m.replyText.isNotEmpty() && !m.deleted) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Row(Modifier.height(IntrinsicSize.Min)) {
+                            Box(Modifier.width(4.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                            Text(
+                                m.replyText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                }
+                if (m.deleted) {
+                    // anti-delete: kept locally, marked deleted
+                    Text(
+                        if (out) "You deleted this message" else "Deleted by sender (kept here)",
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                if (m.viewOnce) {
+                    Text(if (m.starred) "Starred - view once (saved here)" else "View once (saved here)", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (m.deleted && m.body.isEmpty() && m.mediaKey.isEmpty()) {
+                } else if (m.mediaType == "call") {
+                    Text(m.body, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
+                    SpecialCard(m, onOpenChat)
+                } else {
+                    if (m.mediaKey.isNotEmpty()) MediaView(m, url, key)
+                    if (m.body.isNotEmpty() && inlineMeta) {
+                        // like WhatsApp: the time sits at the end of the last line of the text
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(m.body, modifier = Modifier.weight(1f, fill = false))
+                            Spacer(Modifier.width(10.dp))
+                            MsgMeta(m, out)
+                        }
+                    } else if (m.body.isNotEmpty()) Text(m.body)
+                }
+                val rx = listOf(m.reaction, m.myReaction).filter { it.isNotEmpty() }.distinct()
+                if (rx.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) { Text(rx.joinToString(" "), modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) }
+                }
+                if (!inlineMeta) Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) { MsgMeta(m, out) }
+                if (out && m.status == "failed") {
+                    Text(
+                        "Not sent: " + m.error.ifEmpty { "unknown error" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+fun MediaView(m: Msg, url: String, key: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var bmp by remember(m.mediaKey) { mutableStateOf(imageCache.get(m.mediaKey)) }
+    var failed by remember(m.mediaKey) { mutableStateOf(false) }
+    var busy by remember(m.mediaKey) { mutableStateOf(false) }
+    var viewer by remember(m.mediaKey) { mutableStateOf(false) }
+    var video by remember(m.mediaKey) { mutableStateOf(false) }
+
+    suspend fun fetch(): ByteArray = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + m.mediaKey) }
+    fun open() {
+        scope.launch {
+            busy = true
+            try {
+                val bytes = fetch()
+                openFileBytes(ctx, bytes, m.mediaName.ifEmpty { "file" }, m.mediaMime.ifEmpty { "*/*" })
+            } catch (e: Exception) { failed = true }
+            busy = false
+        }
+    }
+
+    if (m.mediaType == "image" || m.mediaType == "sticker") {
+        LaunchedEffect(m.mediaKey) {
+            if (bmp == null) {
+                try {
+                    val b = withContext(Dispatchers.IO) { decodeScaled(fetch()) }
+                    if (b != null) { imageCache.put(m.mediaKey, b); bmp = b } else failed = true
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { failed = true }
+            }
+        }
+        val b = bmp
+        if (b != null) {
+            Image(
+                b.asImageBitmap(), contentDescription = "Photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp).widthIn(max = 260.dp).heightIn(max = 320.dp)
+                    .clip(RoundedCornerShape(12.dp)).clickable { viewer = true }
+            )
+        } else {
+            Text(
+                if (failed) "Photo unavailable (expired?)" else "Loading photo...",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+    } else if (m.mediaType == "audio") {
+        AudioPlayer(m.mediaKey, m.mediaMime, m.ptt, url, key)
+    } else {
+        val label = if (m.ptt) "Voice message" else when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; else -> "File" }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.padding(vertical = 4.dp).clickable(enabled = !busy) { if (m.mediaType == "video") video = true else open() }
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text(m.mediaName.ifEmpty { label }, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (failed) "$label expired or unavailable" else if (busy) "Opening..." else if (m.mediaType == "video") "Video - tap to play" else "$label - tap to open",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+    if (viewer) ImageViewerDialog(m.mediaKey, url, key) { viewer = false }
+    if (video) VideoPlayerDialog(m.mediaKey, m.mediaMime, url, key) { video = false }
+}
+
+@Composable
+fun Composer(
+    number: String, onNumber: (String) -> Unit, showNumber: Boolean,
+    text: String, onText: (String) -> Unit,
+    attachment: String, onAttach: () -> Unit, onClearAttach: () -> Unit,
+    canSend: Boolean, onSend: () -> Unit,
+    barLabel: String = "", onClearBar: () -> Unit = {},
+    recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {}
+) {
+    Surface(color = chatBg()) {
+        Column(
+            Modifier.navigationBarsPadding().imePadding().padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (showNumber) OutlinedTextField(
+                number, onNumber,
+                singleLine = true,
+                label = { Text("To") },
+                placeholder = { Text("9876543210") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (barLabel.isNotEmpty()) {
+                Surface(color = inBubble(), shape = RoundedCornerShape(12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(barLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(onClick = onClearBar) { Icon(Icons.Filled.Close, contentDescription = "Cancel") }
+                    }
+                }
+            }
+            if (recording) {
+                Text("Recording... tap the red square to send", color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+            }
+            if (attachment.isNotEmpty()) {
+                AssistChip(onClick = onClearAttach, label = { Text("$attachment  (tap to remove)", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            }
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    text, onText,
+                    placeholder = { Text(if (attachment.isNotEmpty()) "Caption (optional)" else "Message") },
+                    trailingIcon = {
+                        IconButton(onClick = onAttach) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach") }
+                    },
+                    maxLines = 5,
+                    shape = RoundedCornerShape(26.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = inBubble(), unfocusedContainerColor = inBubble(),
+                        focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                if (canRecord || recording) {
+                    FilledIconButton(onClick = onMic, modifier = Modifier.size(50.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (recording) MaterialTheme.colorScheme.error else fabColor(), contentColor = Color.White)) {
+                        Icon(if (recording) Icons.Filled.Stop else Icons.Filled.Mic, contentDescription = if (recording) "Stop and send voice message" else "Record voice message")
+                    }
+                } else
+                FilledIconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(50.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = fabColor(), contentColor = Color.White)) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Avatar(number: String, avatarKey: String, url: String, key: String, size: androidx.compose.ui.unit.Dp = 44.dp, initials: String = number.takeLast(2)) {
+    var bmp by remember(avatarKey) { mutableStateOf(if (avatarKey.isEmpty()) null else imageCache.get("av:" + avatarKey)) }
+    LaunchedEffect(avatarKey) {
+        if (avatarKey.isNotEmpty() && bmp == null) {
+            try {
+                val b = withContext(Dispatchers.IO) { decodeScaled(callBytes(url, key, "/api/media/" + avatarKey), 160) }
+                if (b != null) { imageCache.put("av:" + avatarKey, b); bmp = b }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { /* keep initials */ }
+        }
+    }
+    val b = bmp
+    if (b != null) {
+        Image(
+            b.asImageBitmap(), contentDescription = "Profile picture",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(size).clip(CircleShape)
+        )
+    } else {
+        Box(
+            Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) { Text(initials, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer) }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -> Unit) {
+    val unread = c.unread > 0
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(c.number, c.avatar, url, key, size = 52.dp,
+            initials = if (c.name.isNotBlank()) c.name.take(1).uppercase() else if (isGroup(c.number)) "G" else c.number.takeLast(2))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                convTitle(c.number, c.name), style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            val preview = when (c.mediaType) {
+                "location" -> "Location"; "contact" -> "Contact"; "poll" -> "Poll"
+                else -> c.body.ifEmpty { when (c.mediaType) { "image" -> "Photo"; "video" -> "Video"; "audio" -> "Audio"; "" -> ""; else -> "File" } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (c.dir == "out" && c.status in listOf("sent", "delivered", "read")) {
+                    Ticks(c.status)
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                chatListTime(c.ts), style = MaterialTheme.typography.labelSmall,
+                color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (unread) {
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    Modifier.defaultMinSize(minWidth = 22.dp, minHeight = 22.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary).padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(c.unread.toString(), color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+fun qrBitmap(text: String, size: Int = 640): Bitmap {
+    val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(com.google.zxing.EncodeHintType.MARGIN to 1))
+    val px = IntArray(size * size) { i -> if (m.get(i % size, i / size)) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+    return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccountManager(
+    accounts: List<Acc>, selected: Int,
+    onSelect: (Int) -> Unit, onAdd: (String) -> Unit, onRename: (Int, String) -> Unit,
+    onToggle: (Int, String, Boolean) -> Unit,
+    onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onProfile: (Int) -> Unit, onClose: () -> Unit
+) {
+    var adding by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<Acc?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf<Acc?>(null) }
+    var confirmLogout by remember { mutableStateOf<Acc?>(null) }
+    var menuFor by remember { mutableStateOf<Int?>(null) }
+    var openQr by remember { mutableStateOf<Int?>(null) }
+
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+            Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+
+            LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                items(accounts, key = { it.id }) { a ->
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onSelect(a.id) }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusDot(a.state, 12.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(a.name, fontWeight = if (a.id == selected) FontWeight.Bold else FontWeight.Normal)
+                                Text(
+                                    when (a.state) { "online" -> "Online"; "qr" -> "Needs linking - tap Link"; else -> "Offline" },
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (a.id == selected) Icon(Icons.Filled.Check, contentDescription = "Current", tint = MaterialTheme.colorScheme.primary)
+                            if (a.state == "qr" && a.qr.isNotEmpty()) {
+                                TextButton(onClick = { openQr = if (openQr == a.id) null else a.id }) { Icon(Icons.Filled.QrCode2, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (openQr == a.id) "Hide QR" else "Link") }
+                            }
+                            Box {
+                                IconButton(onClick = { menuFor = a.id }) { Icon(Icons.Filled.MoreVert, contentDescription = "Account options") }
+                                DropdownMenu(expanded = menuFor == a.id, onDismissRequest = { menuFor = null }) {
+                                    DropdownMenuItem(text = { Text("Profile") }, onClick = { menuFor = null; onProfile(a.id) }, leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name }, leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") }, leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
+                                    DropdownMenuItem(
+                                        text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
+                                        onClick = { menuFor = null; confirmDelete = a },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
+                                    )
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Hide online / last seen", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = a.hideOnline, onCheckedChange = { onToggle(a.id, "hide_online", it) })
+                        }
+                        Row(Modifier.fillMaxWidth().padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Read receipts (blue ticks)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = a.readReceipts, onCheckedChange = { onToggle(a.id, "read_receipts", it) })
+                        }
+                        if (openQr == a.id && a.state == "qr" && a.qr.isNotEmpty()) {
+                            val bmp = remember(a.qr) { qrBitmap(a.qr) }
+                            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Image(
+                                    bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
+                                    modifier = Modifier.size(240.dp).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(8.dp)
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "On the phone with WhatsApp: Settings > Linked devices > Link a device, then scan this code from another screen or phone.",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            if (adding) {
+                OutlinedTextField(
+                    newName, { newName = it }, singleLine = true, label = { Text("Account name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { adding = false; newName = "" }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        onAdd(newName.trim().ifEmpty { "MultiWA " + (accounts.size + 1) }); adding = false; newName = ""
+                    }) { Text("Add") }
+                }
+            } else {
+                TextButton(onClick = { adding = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add account")
+                }
+            }
+        }
+    }
+
+    renaming?.let { a ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename account") },
+            text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = { if (renameText.isNotBlank()) onRename(a.id, renameText.trim()); renaming = null }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } }
+        )
+    }
+    confirmLogout?.let { a ->
+        AlertDialog(
+            onDismissRequest = { confirmLogout = null },
+            title = { Text("Log out ${a.name}?") },
+            text = { Text("The account is unlinked from WhatsApp and a new QR code appears here to link it again.") },
+            confirmButton = { TextButton(onClick = { onCommand(a.id, "logout"); confirmLogout = null }) { Text("Log out") } },
+            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Cancel") } }
+        )
+    }
+    confirmDelete?.let { a ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete ${a.name}?") },
+            text = { Text("The account and all its chats and files are removed from the app. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { onDelete(a.id); confirmDelete = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+// ---------- screen ----------
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MessengerScreen() {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE) }
+    val url = "http://127.0.0.1:18765" // on-phone local server only
+    val key = "local-app"
+    var openNumber by remember { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
+    var newChat by remember { mutableStateOf(false) }
+    var threadAvatar by remember { mutableStateOf("") }
+    var presence by remember { mutableStateOf("unknown") }
+    var lastSeen by remember { mutableStateOf(0L) }
+    var threadName by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(0) }                    // 0 = chats, 1 = status
+    var groups by remember { mutableStateOf(listOf<Pair<String, String>>()) }
+    var recMime by remember { mutableStateOf("audio/mp4") }
+    var recName by remember { mutableStateOf("voice.m4a") }
+    var chatToDelete by remember { mutableStateOf<String?>(null) }
+    var msgToDelete by remember { mutableStateOf<Msg?>(null) }
+    var showAccounts by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var listMenu by remember { mutableStateOf(false) }
+    var attachMenu by remember { mutableStateOf(false) }
+    var tool by remember { mutableStateOf("") }                    // location | contact | poll | newgroup
+    var showGroupInfo by remember { mutableStateOf(false) }
+    var profileFor by remember { mutableStateOf<Int?>(null) }
+    var actionMsg by remember { mutableStateOf<Msg?>(null) }      // long-pressed message -> action menu
+    var forwardMsg by remember { mutableStateOf<Msg?>(null) }
+    var forwardNumber by remember { mutableStateOf("") }
+    var promptKind by remember { mutableStateOf("") }
+    var promptText by remember { mutableStateOf("") }
+    var promptText2 by remember { mutableStateOf("") }
+    var replyTo by remember { mutableStateOf<Msg?>(null) }
+    var editing by remember { mutableStateOf<Msg?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recFile by remember { mutableStateOf<File?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var number by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    var accounts by remember { mutableStateOf(listOf<Acc>()) }
+    var sel by remember { mutableIntStateOf(prefs.getInt("sel", 0)) }
+    var convs by remember { mutableStateOf(listOf<Conv>()) }
+    var msgs by remember { mutableStateOf(listOf<Msg>()) }
+    var error by remember { mutableStateOf("") }
+    var tick by remember { mutableIntStateOf(0) }
+    var attUri by remember { mutableStateOf<Uri?>(null) }
+    var attName by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    val snack = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val cur = accounts.find { it.id == sel }
+    val inThread = openNumber != null || newChat
+
+    LaunchedEffect(error) { if (error.isNotEmpty() && !error.contains("127.0.0.1")) snack.showSnackbar(error) }
+
+    fun clearComposeState() { replyTo = null; editing = null }
+    BackHandler(enabled = searchOpen && !inThread) { searchOpen = false; query = "" }
+    BackHandler(enabled = inThread) {
+        clearComposeState()
+        openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); threadAvatar = ""; presence = "unknown"; tick++
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            attUri = uri
+            attName = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && i >= 0) c.getString(i) else null
+            } ?: "file"
+        }
+    }
+
+    LaunchedEffect(newChat, sel, url) {
+        if (newChat && sel != 0 && url.isNotBlank()) {
+            try {
+                val ga = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/groups?account=$sel")).getJSONArray("groups") }
+                groups = List(ga.length()) { i -> ga.getJSONObject(i).let { it.getString("number") to it.optString("name", "") } }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { /* list stays empty */ }
+        }
+    }
+
+    // Sync with the Worker every 2 seconds while the app is open
+    LaunchedEffect(url, key, tick, sel, openNumber) {
+        if (url.isBlank() || key.isBlank()) return@LaunchedEffect
+        while (true) {
+            try {
+                val ra = withContext(Dispatchers.IO) {
+                    JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
+                }
+                accounts = List(ra.length()) { i ->
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true)) }
+                }
+                if (accounts.none { it.id == sel }) {
+                    sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
+                    convs = emptyList(); msgs = emptyList()
+                } else if (openNumber == null) {
+                    val r = withContext(Dispatchers.IO) {
+                        JSONObject(call(url, key, "GET", "/api/conversations?account=$sel")).getJSONArray("conversations")
+                    }
+                    convs = List(r.length()) { i ->
+                        r.getJSONObject(i).let {
+                            Conv(
+                                it.getString("number"), it.getString("body"), it.getString("direction"),
+                                if (it.isNull("media_type")) "" else it.getString("media_type"),
+                                it.getLong("ts"), it.getInt("unread"),
+                                if (it.isNull("avatar")) "" else it.getString("avatar"),
+                                if (it.isNull("name")) "" else it.optString("name", ""),
+                                if (it.isNull("status")) "" else it.optString("status", ""),
+                                it.optBoolean("pinned", false), it.optBoolean("archived", false)
+                            )
+                        }
+                    }
+                } else {
+                    val num = openNumber!!
+                    val r = withContext(Dispatchers.IO) {
+                        val j = JSONObject(call(url, key, "GET", "/api/thread?account=$sel&number=$num&limit=100"))
+                        call(url, key, "POST", "/api/thread/read", JSONObject().put("account", sel).put("number", num))
+                        j
+                    }
+                    val a = r.getJSONArray("messages")
+                    msgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }
+                    threadAvatar = if (r.isNull("avatar")) "" else r.optString("avatar", "")
+                    if (!r.isNull("name")) threadName = r.optString("name", "")
+                    if (!isGroup(num)) {
+                        try {
+                            val pj = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/presence?account=$sel&number=$num")) }
+                            presence = pj.optString("state", "unknown")
+                            lastSeen = if (pj.isNull("last_seen")) 0L else pj.optLong("last_seen", 0L)
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) { presence = "unknown" }
+                    }
+                }
+                error = ""
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Sync failed"
+            }
+            delay(2000)
+        }
+    }
+
+    fun stopAndSendVoice() {
+        val r = recorder
+        val f = recFile
+        recording = false; recorder = null
+        var good = true
+        try { r?.stop() } catch (e: Exception) { good = false }
+        try { r?.release() } catch (e: Exception) { }
+        if (!good || f == null || !f.exists() || f.length() < 1500) { error = "Recording too short"; return }
+        val target = openNumber ?: return
+        val rt = replyTo
+        scope.launch {
+            sending = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val mkey = uploadBytes(url, key, recName, recMime, f.readBytes())
+                    val body = JSONObject().put("account", sel).put("number", target).put("message", "")
+                        .put("media_key", mkey).put("media_type", "audio").put("media_name", recName)
+                        .put("media_mime", recMime).put("ptt", true)
+                    if (rt != null) body.put("reply_id", rt.id)
+                    call(url, key, "POST", "/api/messages", body)
+                }
+                replyTo = null; tick++
+            } catch (e: Exception) { error = e.message ?: "Could not send voice message" }
+            sending = false
+        }
+    }
+
+    fun startRecording() {
+        try {
+            // WhatsApp plays voice notes only as OGG/Opus. Android 10+ can record that directly.
+            val ogg = Build.VERSION.SDK_INT >= 29
+            recName = if (ogg) "voice.ogg" else "voice.m4a"
+            recMime = if (ogg) "audio/ogg; codecs=opus" else "audio/mp4"
+            val f = File(ctx.cacheDir, recName).also { if (it.exists()) it.delete() }
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else @Suppress("DEPRECATION") MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            if (Build.VERSION.SDK_INT >= 29) {
+                r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                r.setAudioChannels(1)
+                r.setAudioSamplingRate(16000)
+                r.setAudioEncodingBitRate(32000)
+            } else {
+                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                r.setAudioSamplingRate(44100)
+                r.setAudioEncodingBitRate(64000)
+            }
+            r.setOutputFile(f.absolutePath)
+            r.prepare(); r.start()
+            recorder = r; recFile = f; recording = true
+        } catch (e: Exception) { error = "Could not start recording"; recording = false }
+    }
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording() else error = "Microphone permission is needed for voice messages"
+    }
+
+    fun sendSpecial(kind: String, extra: JSONObject) {
+        val target = openNumber ?: return
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    call(url, key, "POST", "/api/messages/special", extra.put("account", sel).put("number", target).put("kind", kind))
+                }
+                tick++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Could not send"
+            }
+        }
+    }
+
+    fun send(target: String) {
+        val ed = editing
+        if (ed != null) {
+            val newText = text.trim()
+            scope.launch {
+                sending = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        call(url, key, "POST", "/api/messages/edit", JSONObject().put("id", ed.id).put("text", newText))
+                    }
+                    text = ""; editing = null; tick++
+                } catch (e: Exception) { error = e.message ?: "Could not edit" }
+                sending = false
+            }
+            return
+        }
+        val rt = replyTo
+        scope.launch {
+            sending = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val body = JSONObject().put("account", sel).put("number", target).put("message", text)
+                    if (rt != null) body.put("reply_id", rt.id)
+                    val u = attUri
+                    if (u != null) {
+                        val bytes = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                        if (bytes.size > 20 * 1024 * 1024) throw Exception("File too large (max 20 MB)")
+                        val mime = ctx.contentResolver.getType(u) ?: "application/octet-stream"
+                        val mkey = uploadBytes(url, key, attName, mime, bytes)
+                        val type = when {
+                            mime == "image/webp" -> "sticker"
+                            mime.startsWith("image/") -> "image"
+                            mime.startsWith("video/") -> "video"
+                            mime.startsWith("audio/") -> "audio"
+                            else -> "document"
+                        }
+                        body.put("media_key", mkey).put("media_type", type).put("media_name", attName).put("media_mime", mime)
+                    }
+                    call(url, key, "POST", "/api/messages", body)
+                }
+                text = ""; attUri = null; attName = ""; replyTo = null
+                if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
+                tick++
+                launch { snack.showSnackbar("Message queued") }
+            } catch (e: Exception) {
+                error = e.message ?: "Could not send"
+            }
+            sending = false
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snack) },
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    if (inThread) IconButton(onClick = {
+                        clearComposeState(); text = ""
+                        openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); tick++
+                    }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats") }
+                },
+                title = {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (openNumber != null) {
+                        Avatar(openNumber!!, threadAvatar, url, key, 36.dp,
+                            initials = if (threadName.isNotBlank()) threadName.take(1).uppercase() else if (isGroup(openNumber!!)) "G" else openNumber!!.takeLast(2))
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Column {
+                        if (!inThread && searchOpen) {
+                            TextField(
+                                query, { query = it }, singleLine = true,
+                                placeholder = { Text("Search...") },
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                                    focusedTextColor = topBarText(), unfocusedTextColor = topBarText(), cursorColor = topBarText(),
+                                    focusedPlaceholderColor = topBarText().copy(alpha = 0.6f), unfocusedPlaceholderColor = topBarText().copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else if (!inThread) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp)).clickable { showAccounts = true },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(cur?.name ?: "WABaileys", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch or manage accounts")
+                            }
+                        } else Text(
+                            when {
+                                openNumber != null -> convTitle(openNumber!!, threadName)
+                                else -> "New chat"
+                            }, fontWeight = FontWeight.Bold
+                        )
+                        if (openNumber != null && !isGroup(openNumber!!) && presence in listOf("composing", "recording", "available")) {
+                            Text(
+                                when (presence) { "composing" -> "typing..."; "recording" -> "recording audio..."; else -> "online" },
+                                style = MaterialTheme.typography.labelMedium, color = topBarText().copy(alpha = 0.85f)
+                            )
+                        } else if (openNumber != null && !isGroup(openNumber!!) && presence == "offline" && lastSeen > 0) {
+                            Text(lastSeenText(lastSeen), style = MaterialTheme.typography.labelMedium, color = topBarText().copy(alpha = 0.85f))
+                        } else if (cur != null && !(searchOpen && !inThread)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StatusDot(cur.state, 8.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    when (cur.state) {
+                                        "online" -> "${cur.name} is online"
+                                        "qr" -> "${cur.name} needs linking"
+                                        else -> "${cur.name} is offline"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = topBarText().copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                  }
+                },
+                actions = {
+                    if (openNumber != null) {
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (isGroup(openNumber!!)) {
+                                    DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },
+                                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                                } else {
+                                    DropdownMenuItem(text = { Text("Block contact") }, onClick = {
+                                        menuOpen = false
+                                        val num = openNumber!!
+                                        scope.launch {
+                                            try { runCommand(url, key, sel, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (e: Exception) { error = e.message ?: "Could not block" }
+                                        }
+                                    })
+                                    DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
+                                        menuOpen = false
+                                        val num = openNumber!!
+                                        scope.launch {
+                                            try { runCommand(url, key, sel, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (e: Exception) { error = e.message ?: "Could not unblock" }
+                                        }
+                                    })
+                                }
+                                DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber!!; val curP = convs.find { it.number == num }?.pinned ?: false
+                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber!!; val curA = convs.find { it.number == num }?.archived ?: false
+                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber!!
+                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
+                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
+                                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) })
+                            }
+                        }
+                    } else if (searchOpen && !inThread) {
+                        IconButton(onClick = { searchOpen = false; query = "" }) { Icon(Icons.Filled.Close, contentDescription = "Close search") }
+                    } else {
+                        if (!inThread) IconButton(onClick = { searchOpen = true; tab = 0 }) { Icon(Icons.Filled.Search, contentDescription = "Search chats") }
+                        Box {
+                            IconButton(onClick = { listMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
+                            DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
+                                DropdownMenuItem(text = { Text("Accounts") }, onClick = { listMenu = false; showAccounts = true },
+                                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" })
+                                DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" })
+                                DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" })
+                                DropdownMenuItem(text = { Text("Runs on this phone") }, onClick = { listMenu = false },
+                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
+                            }
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = topBarColor(), titleContentColor = topBarText(),
+                    navigationIconContentColor = topBarText(), actionIconContentColor = topBarText()
+                )
+            )
+        },
+        floatingActionButton = {
+            if (!inThread && sel != 0 && tab == 0) FloatingActionButton(onClick = { newChat = true; number = ""; msgs = emptyList() }, containerColor = fabColor(), contentColor = Color.White) {
+                Icon(Icons.Filled.Chat, contentDescription = "New chat")
+            }
+        },
+        bottomBar = {
+            if (inThread) {
+                val target = openNumber ?: number
+                Composer(
+                    number, { number = it }, showNumber = newChat,
+                    text = text, onText = { text = it },
+                    attachment = attName, onAttach = { attachMenu = true },
+                    onClearAttach = { attUri = null; attName = "" },
+                    canSend = !sending && target.isNotBlank() && (text.isNotBlank() || attUri != null) && sel != 0,
+                    onSend = { send(target) },
+                    barLabel = when {
+                        editing != null -> "Editing: " + editing!!.body
+                        replyTo != null -> "Replying to: " + replyTo!!.body.ifEmpty { replyTo!!.replyText.ifEmpty { "media" } }
+                        else -> ""
+                    },
+                    onClearBar = { if (editing != null) text = ""; clearComposeState() },
+                    recording = recording,
+                    canRecord = openNumber != null && !sending && text.isBlank() && attUri == null && editing == null,
+                    onMic = {
+                        if (recording) stopAndSendVoice()
+                        else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
+                        else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                )
+            }
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().background(if (inThread) chatBg() else MaterialTheme.colorScheme.background)) {
+            val shownConvs = (if (query.isBlank()) convs else convs.filter {
+                convTitle(it.number, it.name).contains(query, ignoreCase = true) || it.number.contains(query) ||
+                    (it.mediaType.isEmpty() && it.body.contains(query, ignoreCase = true))
+            }).sortedWith(compareByDescending<Conv> { it.pinned }.thenBy { it.archived }.thenByDescending { it.ts })
+            if (!inThread && cur != null && !searchOpen) {
+                TabRow(
+                    selectedTabIndex = tab, containerColor = topBarColor(), contentColor = topBarText(),
+                    indicator = { pos -> TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[tab]), color = topBarText()) }
+                ) {
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, selectedContentColor = topBarText(),
+                        unselectedContentColor = topBarText().copy(alpha = 0.7f), text = { Text("Chats", fontWeight = FontWeight.SemiBold) })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, selectedContentColor = topBarText(),
+                        unselectedContentColor = topBarText().copy(alpha = 0.7f), text = { Text("Status", fontWeight = FontWeight.SemiBold) })
+                }
+            }
+            when (cur?.state) {
+                "qr" -> Notice("This account needs linking. Tap the account name at the top, then Link, and scan the QR code.")
+                "offline" -> Notice("This account is offline. Messages wait in the queue until the relay is running.")
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (cur == null) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            if (error.isEmpty()) "No accounts yet.\nTap + / account menu to add one, then scan its QR code."
+                            else "Starting WhatsApp on this phone…\nFirst start can take a minute. If this stays, log below shows why.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (error.isNotEmpty()) {
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                remember(tick) { LogUtil.logTail(ctx).takeLast(2500) },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else if (!inThread && tab == 1) {
+                    StatusScreen(url, key, sel)
+                } else if (!inThread) {
+                    if (convs.isEmpty()) {
+                        Text(
+                            "No chats on this account yet.\nTap + to start one.",
+                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            items(shownConvs, key = { it.number }) { c ->
+                                ConvRow(c, url, key, onLong = { chatToDelete = c.number }) { searchOpen = false; query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
+                            }
+                        }
+                    }
+                } else if (msgs.isEmpty()) {
+                    if (newChat) {
+                        Column(Modifier.fillMaxSize()) {
+                            TextButton(onClick = { tool = "newgroup" }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("New group")
+                            }
+                            Text(
+                                "Type a number below and send the first message" + if (groups.isNotEmpty()) ", or pick a group:" else ".",
+                                modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                items(groups, key = { it.first }) { g ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            openNumber = g.first; threadName = g.second; threadAvatar = ""; newChat = false; msgs = emptyList()
+                                        }.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Avatar(g.first, "", url, key, initials = g.second.take(1).uppercase().ifEmpty { "G" })
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(g.second.ifBlank { "Group" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "No messages yet.",
+                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    // newest message at the bottom
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        // newest first; a day label goes after the oldest message of each day, so it shows above it
+                        val rows = buildList<Any> {
+                            msgs.forEachIndexed { i, m ->
+                                add(m)
+                                val older = msgs.getOrNull(i + 1)
+                                if (older == null || !sameDay(older.ts, m.ts)) add(m.ts)
+                            }
+                        }
+                        items(rows, key = { if (it is Msg) "m" + it.id else "d$it" }) { r ->
+                            if (r is Msg) {
+                                Bubble(r, url, key, showSender = isGroup(openNumber ?: ""),
+                                    onOpenChat = { n -> openNumber = n; threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L; msgs = emptyList() },
+                                    onLong = { actionMsg = r })
+                            } else DayChip(dayLabel(r as Long))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (attachMenu) {
+        AlertDialog(
+            onDismissRequest = { attachMenu = false },
+            title = { Text("Attach") },
+            text = {
+                Column {
+                    TextButton(onClick = { attachMenu = false; picker.launch("*/*") }) { Text("Photo, video, document or file") }
+                    TextButton(onClick = { attachMenu = false; picker.launch("image/webp") }) { Text("Sticker (WebP)") }
+                    TextButton(onClick = { attachMenu = false; tool = "location" }) { Text("Location") }
+                    TextButton(onClick = { attachMenu = false; tool = "contact" }) { Text("Contact") }
+                    TextButton(onClick = { attachMenu = false; tool = "poll" }) { Text("Poll") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { attachMenu = false }) { Text("Close") } }
+        )
+    }
+    if (tool == "location") {
+        LocationDialog(
+            onSend = { lat, lng, nm -> tool = ""; sendSpecial("location", JSONObject().put("lat", lat).put("lng", lng).put("name", nm)) },
+            onClose = { tool = "" }
+        )
+    }
+    if (tool == "contact") {
+        ContactDialog(
+            onSend = { nm, vc -> tool = ""; sendSpecial("contact", JSONObject().put("name", nm).put("vcard", vc)) },
+            onClose = { tool = "" }
+        )
+    }
+    if (tool == "poll") {
+        PollDialog(
+            onSend = { q, opts, multi -> tool = ""; sendSpecial("poll", JSONObject().put("q", q).put("options", JSONArray(opts)).put("multi", multi)) },
+            onClose = { tool = "" }
+        )
+    }
+    if (tool == "newgroup") {
+        NewGroupDialog(
+            onCreate = { nm, nums ->
+                tool = ""
+                scope.launch { snack.showSnackbar("Creating group...", duration = SnackbarDuration.Short) }
+                scope.launch {
+                    try {
+                        val r = runCommand(url, key, sel, "group_create", JSONObject().put("name", nm).put("numbers", JSONArray(nums)))
+                        val id = r.optString("id", "")
+                        if (id.isNotBlank()) { openNumber = id; threadName = nm; threadAvatar = ""; newChat = false; msgs = emptyList() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not create the group"
+                    }
+                }
+            },
+            onClose = { tool = "" }
+        )
+    }
+    if (showGroupInfo && openNumber != null && isGroup(openNumber!!)) {
+        GroupInfoSheet(
+            url, key, sel, openNumber!!,
+            onClose = { showGroupInfo = false },
+            onLeft = { showGroupInfo = false; openNumber = null; msgs = emptyList(); tick++ }
+        )
+    }
+    profileFor?.let { id -> ProfileDialog(url, key, id) { profileFor = null } }
+
+    if (showAccounts) {
+        AccountManager(
+            accounts = accounts, selected = sel,
+            onSelect = { id ->
+                if (id != sel) { convs = emptyList() }
+                sel = id; prefs.edit().putInt("sel", id).apply(); showAccounts = false
+            },
+            onAdd = { name ->
+                scope.launch {
+                    try {
+                        val r = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/accounts", JSONObject().put("name", name))) }
+                        sel = r.getInt("id"); prefs.edit().putInt("sel", sel).apply(); convs = emptyList(); tick++
+                    } catch (e: Exception) { error = e.message ?: "Could not add account" }
+                }
+            },
+            onRename = { id, name ->
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$id", JSONObject().put("name", name)) }; tick++ }
+                    catch (e: Exception) { error = e.message ?: "Could not rename" }
+                }
+            },
+            onToggle = { id, field, value ->
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$id", JSONObject().put(field, value)) }; tick++ }
+                    catch (e: Exception) { error = e.message ?: "Failed" }
+                }
+            },
+            onCommand = { id, c ->
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$id/command", JSONObject().put("command", c)) }; tick++ }
+                    catch (e: Exception) { error = e.message ?: "Command failed" }
+                }
+            },
+            onDelete = { id ->
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { call(url, key, "DELETE", "/api/accounts/$id") }
+                        if (sel == id) { convs = emptyList(); msgs = emptyList() }
+                        tick++
+                    } catch (e: Exception) { error = e.message ?: "Could not delete" }
+                }
+            },
+            onProfile = { id -> showAccounts = false; profileFor = id },
+            onClose = { showAccounts = false }
+        )
+    }
+
+    chatToDelete?.let { num ->
+        AlertDialog(
+            onDismissRequest = { chatToDelete = null },
+            title = { Text("Delete chat?") },
+            text = { Text("All messages and files with +$num on this account will be removed from the app. Your WhatsApp itself is not changed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    chatToDelete = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/thread/delete", JSONObject().put("account", sel).put("number", num))
+                            }
+                            if (openNumber == num) { openNumber = null; msgs = emptyList(); threadAvatar = ""; presence = "unknown" }
+                            convs = convs.filter { it.number != num }
+                            tick++
+                        } catch (e: Exception) { error = e.message ?: "Could not delete" }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { chatToDelete = null }) { Text("Cancel") } }
+        )
+    }
+
+    actionMsg?.let { m ->
+        val mine = m.dir == "out"
+        val sentOk = m.status in listOf("sent", "delivered", "read")
+        AlertDialog(
+            onDismissRequest = { actionMsg = null },
+            title = { Text("Message") },
+            text = {
+                Column {
+                    if (!m.deleted) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            listOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F").forEach { e ->
+                                TextButton(
+                                    onClick = {
+                                        actionMsg = null
+                                        val send = if (m.myReaction == e) "" else e
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    call(url, key, "POST", "/api/messages/react", JSONObject().put("id", m.id).put("emoji", send))
+                                                }
+                                                tick++
+                                            } catch (ex: Exception) { error = ex.message ?: "Could not react" }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(4.dp), modifier = Modifier.widthIn(min = 40.dp)
+                                ) { Text(e, style = MaterialTheme.typography.titleLarge) }
+                            }
+                        }
+                        TextButton(onClick = { actionMsg = null; editing = null; replyTo = m }) { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Reply") }
+                        if (mine && sentOk && m.mediaKey.isEmpty() && m.body.isNotEmpty()) {
+                            TextButton(onClick = { actionMsg = null; replyTo = null; editing = m; text = m.body }) { Icon(Icons.Filled.Edit, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Edit") }
+                        }
+                    }
+                    TextButton(onClick = { actionMsg = null; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/star", JSONObject().put("id", m.id)) }; tick++ } catch (ex: Exception) { error = ex.message ?: "Could not star" } } }) { Text(if (m.starred) "Unstar" else "Star") }
+                    TextButton(onClick = { forwardMsg = m; actionMsg = null }) { Text("Forward") }
+                    TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Icon(Icons.Filled.Delete, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Delete for me") }
+                    if (mine && sentOk && !m.deleted) {
+                        TextButton(onClick = {
+                            actionMsg = null
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/revoke", JSONObject().put("id", m.id)) }
+                                    tick++
+                                } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
+                            }
+                        }) { Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(8.dp)); Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { actionMsg = null }) { Text("Close") } }
+        )
+    }
+
+    forwardMsg?.let { m ->
+        AlertDialog(onDismissRequest = { forwardMsg = null }, title = { Text("Forward to") },
+            text = { OutlinedTextField(forwardNumber, { forwardNumber = it }, label = { Text("Phone number") }, singleLine = true) },
+            confirmButton = { TextButton(enabled = forwardNumber.isNotBlank(), onClick = {
+                val num = forwardNumber; forwardMsg = null; forwardNumber = ""
+                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/forward", JSONObject().put("id", m.id).put("number", num)) }; tick++; snack.showSnackbar("Forwarded") } catch (ex: Exception) { error = ex.message ?: "Could not forward" } }
+            }) { Text("Forward") } },
+            dismissButton = { TextButton(onClick = { forwardMsg = null }) { Text("Cancel") } })
+    }
+    if (promptKind.isNotEmpty()) {
+        AlertDialog(onDismissRequest = { promptKind = "" },
+            title = { Text(when (promptKind) { "broadcast" -> "Broadcast message"; "community" -> "New community"; "channel" -> "New channel"; else -> promptKind }) },
+            text = { Column {
+                OutlinedTextField(promptText, { promptText = it }, label = { Text(if (promptKind == "broadcast") "Numbers (comma separated)" else "Name") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(promptText2, { promptText2 = it }, label = { Text(if (promptKind == "broadcast") "Message" else "Description (optional)") }, modifier = Modifier.fillMaxWidth())
+            } },
+            confirmButton = { TextButton(enabled = promptText.isNotBlank(), onClick = {
+                val kind = promptKind; val t1 = promptText; val t2 = promptText2; promptKind = ""; promptText = ""; promptText2 = ""
+                scope.launch { try {
+                    if (kind == "broadcast") {
+                        val nums = JSONArray(t1.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+                        withContext(Dispatchers.IO) { call(url, key, "POST", "/api/broadcast", JSONObject().put("account", sel).put("numbers", nums).put("message", t2)) }
+                        snack.showSnackbar("Broadcast queued")
+                    } else {
+                        runCommand(url, key, sel, if (kind == "community") "community_create" else "channel_create",
+                            JSONObject().put("name", t1).put("description", t2))
+                        snack.showSnackbar(if (kind == "community") "Community created" else "Channel created")
+                    }
+                    tick++
+                } catch (ex: Exception) { error = ex.message ?: "Failed" } }
+            }) { Text("Done") } },
+            dismissButton = { TextButton(onClick = { promptKind = "" }) { Text("Cancel") } })
+    }
+    msgToDelete?.let { m ->
+        AlertDialog(
+            onDismissRequest = { msgToDelete = null },
+            title = { Text("Delete for me?") },
+            text = { Text("It is removed from this app only. If it was already sent, the other person still has it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    msgToDelete = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/delete", JSONObject().put("id", m.id)) }
+                            msgs = msgs.filter { it.id != m.id }
+                        } catch (e: Exception) { error = e.message ?: "Could not delete" }
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { msgToDelete = null }) { Text("Cancel") } }
+        )
+    }
+
+}
