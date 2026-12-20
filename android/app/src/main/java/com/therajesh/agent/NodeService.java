@@ -86,7 +86,18 @@ public class NodeService extends Service {
   // 90s grace period at startup for extraction/first boot), restart the
   // whole :node process so Baileys reconnects by itself.
   private void healthCheck() {
-    if (System.currentTimeMillis() - startedAt < 90000) return;
+    // First boot after an update extracts thousands of JS files and imports
+    // Baileys; on a slow/low-battery phone that can take minutes. Killing
+    // :node mid-extraction (old 90s grace + 4 fails) restarted extraction
+    // from scratch forever - accounts never loaded. Never kill while the
+    // status file is fresh and says extracting/starting; only a stale
+    // status + dead server means Node really hung.
+    JSONObject st = NodeBridge.readStatus(this);
+    String state = st == null ? "" : st.optString("state", "");
+    long upd = st == null ? 0 : st.optLong("updatedAt", 0);
+    boolean fresh = upd > 0 && System.currentTimeMillis() - upd < 60000;
+    if (fresh && ("extracting".equals(state) || "starting".equals(state))) { healthFails = 0; return; }
+    if (System.currentTimeMillis() - startedAt < 300000 && !fresh && st == null) return;
     new Thread(new Runnable() { public void run() {
       boolean ok = false;
       java.net.HttpURLConnection c = null;

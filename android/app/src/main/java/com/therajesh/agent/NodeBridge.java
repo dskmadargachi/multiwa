@@ -176,17 +176,21 @@ public class NodeBridge {
     if (want != null && marker.exists() && want.equals(readFile(marker).trim()) && missing == null) return;   // already current + complete
     appendBridgeLog(c, "Extracting nodejs-project.zip (want version " + want
         + (missing != null ? ", missing " + missing : "") + ")");
-    deleteRecursive(projectDir(c));
-    if (!projectDir(c).mkdirs() && !projectDir(c).isDirectory())
-      throw new IOException("could not create " + projectDir(c));
+    // Extract beside the live project and swap only after verification:
+    // if the process is killed mid-extraction the old project stays usable
+    // and the next start simply re-extracts instead of facing a half tree.
+    File tmpDir = new File(c.getFilesDir(), "nodejs-project.tmp");
+    deleteRecursive(tmpDir);
+    if (!tmpDir.mkdirs() && !tmpDir.isDirectory())
+      throw new IOException("could not create " + tmpDir);
     zin = new ZipInputStream(c.getAssets().open("nodejs-project.zip"));
     int files = 0;
     try {
       byte[] buf = new byte[65536];
       ZipEntry e;
-      String rootPath = projectDir(c).getCanonicalPath();
+      String rootPath = tmpDir.getCanonicalPath();
       while ((e = zin.getNextEntry()) != null) {
-        File out = new File(projectDir(c), e.getName());
+        File out = new File(tmpDir, e.getName());
         if (!out.getCanonicalPath().startsWith(rootPath)) continue; // zip-slip guard
         if (e.isDirectory()) { out.mkdirs(); continue; }
         File parent = out.getParentFile();
@@ -201,10 +205,15 @@ public class NodeBridge {
         if (e.getSize() >= 0 && written != e.getSize())
           throw new IOException("extracted size mismatch for " + e.getName() + ": " + written + " != " + e.getSize());
         files++;
+        if (files % 400 == 0) writeStatus(c, "extracting", "extracting", ""); // heartbeat for watchdog/UI
       }
     } finally { zin.close(); }
-    missing = missingKeyFile(c);
-    if (missing != null) throw new IOException("extraction incomplete, missing " + missing + " (" + files + " files extracted)");
+    for (String rel : KEY_FILES) {
+      File kf = new File(tmpDir, rel);
+      if (!kf.isFile() || kf.length() == 0) throw new IOException("extraction incomplete, missing " + rel + " (" + files + " files extracted)");
+    }
+    deleteRecursive(projectDir(c));
+    if (!tmpDir.renameTo(projectDir(c))) throw new IOException("could not move extracted project into place");
     appendBridgeLog(c, "Extraction complete: " + files + " files, version " + want);
     if (want != null) writeAtomic(marker, want);   // marker last, only after verification
   }

@@ -90,13 +90,13 @@ async function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/accounts') {
     return json({ accounts: db.accounts.slice().sort((a, b) => a.id - b.id).map((a) => {
       const state = a.relay_seen && now - a.relay_seen < LIVE_MS ? a.status : 'offline'
-      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }
+      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick }
     }) })
   }
   if (req.method === 'POST' && p === '/api/accounts') {
     const name = String(body.name || '').trim().slice(0, 40)
     if (!name) return json({ error: 'name required' }, 400)
-    const a = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, read_receipts: true }
+    const a = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, read_receipts: true, hide_double_tick: false }
     db.accounts.push(a); save()
     return json({ ok: true, id: a.id })
   }
@@ -122,7 +122,8 @@ async function handle(req, res, url, raw) {
       if (body.name !== undefined) { const nm = String(body.name || '').trim().slice(0, 40); if (!nm) return json({ error: 'name required' }, 400); a.name = nm }
       if (body.hide_online !== undefined) a.hide_online = !!body.hide_online
       if (body.read_receipts !== undefined) a.read_receipts = !!body.read_receipts
-      save(); return json({ ok: true, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false })
+      if (body.hide_double_tick !== undefined) a.hide_double_tick = !!body.hide_double_tick
+      save(); return json({ ok: true, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick })
     }
     if (req.method === 'POST' && am[2]) {
       if (!['logout', 'restart'].includes(body.command)) return json({ error: 'bad command' }, 400)
@@ -404,7 +405,10 @@ async function handle(req, res, url, raw) {
       last_ok: b.last_ok || 0, last_error: b.last_error || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
       sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0,
       last_media_backup: b.last_media_backup || 0,
-      pending_media: db.messages.filter((m) => m.media_key && !m.backup_media_key && mediaExists(m.media_key)).length })
+      pending_media: db.messages.filter((m) => m.media_key && !m.backup_media_key && mediaExists(m.media_key)).length,
+      accounts: db.accounts.map((a) => ({ name: a.name,
+        server_setup: !!(b.session_state && b.session_state[a.name]),
+        last_session_backup: (b.session_state && b.session_state[a.name] && b.session_state[a.name].at) || 0 })) })
   }
   if (req.method === 'POST' && p === '/api/backup/settings') {
     const b = backupCfg()
@@ -430,7 +434,7 @@ async function handle(req, res, url, raw) {
       a.status = st.status; a.qr = st.qr || null; a.error = st.error || ''; a.relay_seen = now
     }
     const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
-      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }))
+      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick }))
     for (const a of db.accounts) a.command = null
     for (const m of db.messages)
       if (m.direction === 'out' && m.status === 'sending' && m.updated_at < now - 120000) { m.status = 'pending'; m.updated_at = now }
@@ -648,7 +652,7 @@ function collectAuth(acc) {
   }
   if (!linked || !files['creds.json']) return null
   return { v: 1, account_name: acc.name, hide_online: !!acc.hide_online,
-    read_receipts: acc.read_receipts !== false, files }
+    read_receipts: acc.read_receipts !== false, hide_double_tick: !!acc.hide_double_tick, files }
 }
 function localLinked(acc) {
   try {
@@ -691,7 +695,7 @@ async function pullSessions(b) {
     if (!acc) {
       acc = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0,
         command: null, created_at: Date.now(),
-        hide_online: !!plain.hide_online, read_receipts: plain.read_receipts !== false }
+        hide_online: !!plain.hide_online, read_receipts: plain.read_receipts !== false, hide_double_tick: !!plain.hide_double_tick }
       db.accounts.push(acc)
     }
     const dir = path.join(AUTH_ROOT, String(acc.id))
@@ -782,7 +786,7 @@ async function syncBackup(manual = false) {
         let acc = db.accounts.find((a) => a.name === m.account_name) || db.accounts[0]
         if (!acc) {
           acc = { id: nextId('accounts'), name: m.account_name || 'MultiWA 1', status: 'offline', qr: null,
-            relay_seen: 0, command: null, created_at: Date.now(), hide_online: false, read_receipts: true }
+            relay_seen: 0, command: null, created_at: Date.now(), hide_online: false, read_receipts: true, hide_double_tick: false }
           db.accounts.push(acc)
         }
         let mk = null

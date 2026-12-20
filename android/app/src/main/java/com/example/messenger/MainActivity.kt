@@ -131,7 +131,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.Calendar
 
-data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val error: String = "")
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "")
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
@@ -349,12 +349,23 @@ private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Crash log first: if startup ever crashes again, three-dot Log
+        // (and the startup error screen) shows the stack trace.
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            try { LogUtil.writeCrash(this, e) } catch (ignored: Throwable) {}
+            if (prevHandler != null) prevHandler.uncaughtException(thread, e)
+            else { android.os.Process.killProcess(android.os.Process.myPid()); kotlin.system.exitProcess(10) }
+        }
         super.onCreate(savedInstanceState)
         // Baileys + local server run inside this phone (embedded Node).
         window.decorView.postDelayed({ AgentNodeService.start(this) }, 800)
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent { AppTheme { MessengerScreen() } }
+        // Permission dialog after first frame, never over the splash screen.
+        window.decorView.postDelayed({
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
+        }, 1500)
     }
     override fun onResume() { super.onResume() }
 }
@@ -907,18 +918,29 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
 }
 
 @Composable
-fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
+fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings screen (server backup + API key)
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(false) }
     var hasKey by remember { mutableStateOf(false) }
     var keyText by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Loading...") }
     var busy by remember { mutableStateOf(false) }
+    var showKey by remember { mutableStateOf(false) }
+    var accountRows by remember { mutableStateOf(listOf<String>()) }
     fun refresh() {
         scope.launch {
             try {
                 val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/backup/settings")) }
                 enabled = j.optBoolean("enabled"); hasKey = j.optBoolean("has_key")
+                val rows = j.optJSONArray("accounts")
+                accountRows = if (rows == null) emptyList() else List(rows.length()) { i ->
+                    val r = rows.getJSONObject(i)
+                    r.optString("name", "Account") + ": " + when {
+                        !enabled -> "backup off"
+                        r.optBoolean("server_setup") -> "set up on server"
+                        else -> "setting up on server…"
+                    }
+                }
                 val err = j.optString("last_error", "")
                 val pendingMedia = j.optInt("pending_media", 0)
                 val okAt = j.optLong("last_ok", 0)
@@ -935,12 +957,12 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
     LaunchedEffect(Unit) { refresh() }
     AlertDialog(
         onDismissRequest = onClose,
-        icon = { Icon(Icons.Filled.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Server backup") },
+        icon = { Icon(Icons.Filled.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Optional. When on, EVERYTHING backs up automatically: your account login, messages (including deleted and view-once), and photos/videos/files - all encrypted on your own server. After reinstall or a new phone, enter the same key and everything comes back without scanning QR again. The button below forces a backup right now. When off, everything stays only on this phone.",
+                    "Server backup (optional). When on, accounts set up on your server automatically and EVERYTHING backs up automatically: your account login, messages (including deleted and view-once), and photos/videos/files - all encrypted on your own server. After reinstall or a new phone, enter the same key and everything comes back without scanning QR again. The button below forces a backup right now. When off, everything stays only on this phone.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -959,11 +981,30 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
                 }
                 OutlinedTextField(
                     keyText, { keyText = it }, singleLine = true,
-                    label = { Text(if (hasKey) "Backup key (saved - type to change)" else "Backup key") },
-                    placeholder = { Text("Paste your server app key") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text(if (hasKey) "API key (saved - type to change)" else "API key") },
+                    placeholder = { Text("Paste your server API key") },
+                    visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showKey) "Hide API key" else "Show API key")
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (accountRows.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        accountRows.forEach { row ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(row, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
                 Text(
                     "Remember this key: after reinstall you must enter the same key to restore your account without QR. If you lose it, login restore is impossible and QR scan is needed again. Never send the key to anyone in chat.",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -972,7 +1013,26 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
             }
         },
         confirmButton = {
-            Row {
+            Column(horizontalAlignment = Alignment.End) {
+              Row {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/backup/settings",
+                                    JSONObject().put("enabled", enabled).apply { if (keyText.isNotBlank()) put("key", keyText.trim()) })
+                            }
+                            keyText = ""
+                            status = if (enabled) "Saved. Accounts are setting up on the server automatically." else "Saved."
+                            refresh()
+                        } catch (e: Exception) { status = e.message ?: "Save failed" }
+                        busy = false
+                    }
+                }) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text("Save")
+                }
                 TextButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
@@ -991,9 +1051,30 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
                     }
                 }) {
                     Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Save + back up now")
+                    Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Back up now")
                 }
                 TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") }
+              }
+              TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true))
+                            }
+                            keyText = ""; enabled = true
+                            val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
+                            status = if (j.optBoolean("ok")) "Restore done: ${j.optInt("pulled")} restored" +
+                                if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
+                            else "Restore failed: " + j.optString("error", "unknown")
+                            refresh()
+                        } catch (e: Exception) { status = e.message ?: "Restore failed" }
+                        busy = false
+                    }
+                }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text("Restore from server")
+                }
             }
         }
     )
@@ -1119,6 +1200,17 @@ fun AccountManager(
                             Spacer(Modifier.width(10.dp))
                             Text("Read receipts (blue ticks)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = a.readReceipts, onCheckedChange = { onToggle(a.id, "read_receipts", it) })
+                        }
+                        Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.DoneAll, contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Hide double tick", style = MaterialTheme.typography.bodyMedium)
+                                Text("Sender keeps single tick from this app; your main WhatsApp phone can still show double tick.",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(checked = a.hideDoubleTick, onCheckedChange = { onToggle(a.id, "hide_double_tick", it) })
                         }
                         if (a.id !in hidQr && a.state == "qr" && a.qr.isNotEmpty()) {
                             val bmp = remember(a.qr) { qrBitmap(a.qr) }
@@ -1258,6 +1350,14 @@ fun MessengerScreen() {
     var convs by remember { mutableStateOf(listOf<Conv>()) }
     var msgs by remember { mutableStateOf(listOf<Msg>()) }
     var error by remember { mutableStateOf("") }
+    var serverReady by remember { mutableStateOf(false) }
+    var startupElapsed by remember { mutableLongStateOf(0L) }
+    var startupRetry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(serverReady, startupRetry) {
+        if (serverReady) return@LaunchedEffect
+        startupElapsed = 0
+        while (!serverReady) { delay(1000); startupElapsed++ }
+    }
     var tick by remember { mutableIntStateOf(0) }
     var attUri by remember { mutableStateOf<Uri?>(null) }
     var attName by remember { mutableStateOf("") }
@@ -1304,7 +1404,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 accounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optString("error", "")) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", "")) }
                 }
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
@@ -1346,6 +1446,7 @@ fun MessengerScreen() {
                     }
                 }
                 error = ""
+                serverReady = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1617,6 +1718,8 @@ fun MessengerScreen() {
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Settings") }, onClick = { listMenu = false; showBackup = true },
+                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Server backup") }, onClick = { listMenu = false; showBackup = true },
                                     leadingIcon = { Icon(Icons.Filled.Backup, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") }, onClick = { listMenu = false; showUpdate = true },
@@ -1807,6 +1910,76 @@ fun MessengerScreen() {
                             } else DayChip(dayLabel(r as Long))
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Startup overlay: never a blank splash. Shows stage + elapsed while the
+    // on-phone server starts (first start extracts JS, can take a minute);
+    // after 45s it becomes an error screen with Log + Retry. Polling keeps
+    // running underneath and the overlay disappears by itself when ready.
+    if (!serverReady) {
+        val stage = remember(startupElapsed) {
+            try {
+                val f = File(LogUtil.dataDir(ctx), "status.json")
+                if (f.isFile()) JSONObject(f.readText()).optString("state", "") else ""
+            } catch (e: Exception) { "" }
+        }
+        val decision = StartupLogic.decide(startupElapsed, serverReady)
+        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+            Column(
+                Modifier.fillMaxSize().padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF00695C)))),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Forum, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp)) }
+                Spacer(Modifier.height(22.dp))
+                Text("MultiWA", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(14.dp))
+                if (decision == StartupLogic.ERROR) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(30.dp),
+                        tint = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(10.dp))
+                    Text("WhatsApp engine is taking too long to start",
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Stage: " + stage.ifEmpty { "starting" } + " · " + startupElapsed + "s. It is still trying in the background. Open the log, or tap Retry.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { AgentNodeService.start(ctx); startupRetry++; tick++ }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp)); Text("Retry")
+                        }
+                        OutlinedButton(onClick = { showLog = true }) {
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp)); Text("Log")
+                        }
+                    }
+                } else {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        when (stage) {
+                            "extracting" -> "Preparing WhatsApp engine…"
+                            "starting" -> "Starting WhatsApp on this phone…"
+                            else -> "Starting MultiWA…"
+                        },
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(6.dp))
+                    Text("First start after an update can take a minute. (" + startupElapsed + "s)",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }
         }

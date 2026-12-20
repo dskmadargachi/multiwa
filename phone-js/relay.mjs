@@ -142,7 +142,11 @@ async function syncGroups(id, sock) {
 
 async function applyPresence(id, s) {
   if (!s?.sock || s.status !== 'online') return
-  try { await s.sock.sendPresenceUpdate(s.hideOnline ? 'unavailable' : 'available') } catch {}
+  // Hide-double-tick uses the same presence mechanism Baileys itself uses:
+  // presence 'unavailable' makes Baileys send 'inactive' receipts instead of
+  // delivery receipts, so the sender keeps a single tick from THIS device.
+  // (The owner's primary phone app can still deliver -> double tick.)
+  try { await s.sock.sendPresenceUpdate((s.hideOnline || s.hideDoubleTick) ? 'unavailable' : 'available') } catch {}
   // Last-seen privacy follows the same toggle, but only push the WhatsApp
   // privacy setting when the toggle actually changed: re-writing it on
   // every reconnect is needless account churn (and overrides a last-seen
@@ -195,13 +199,14 @@ function scheduleReconnect(id, s, code) {
 async function startSession(id, name, opts = {}) {
   let s = sessions.get(id)
   if (!s) {
-    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, error: '', attempts: 0 }
+    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0 }
     sessions.set(id, s)
   }
   // Apply the owner's toggles BEFORE connecting, so a hide-online account
   // is never briefly shown online at startup.
   if (opts.hideOnline !== undefined) s.hideOnline = !!opts.hideOnline
   if (opts.readReceipts !== undefined) s.readReceipts = opts.readReceipts !== false
+  if (opts.hideDoubleTick !== undefined) s.hideDoubleTick = !!opts.hideDoubleTick
   if (s.starting) return
   s.starting = true; s.status = 'connecting'; s.error = ''
   if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
@@ -220,7 +225,7 @@ async function startSession(id, name, opts = {}) {
     // Standard tuple like Android Agent: custom OS name (account name) can
     // make WhatsApp reject/close before sending a QR.
     browser: (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
-    markOnlineOnConnect: !s.hideOnline, // hide-online toggle
+    markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
     printQRInTerminal: false, syncFullHistory: false, generateHighQualityLinkPreview: false,
     connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
@@ -617,10 +622,11 @@ while (true) {
     for (const a of accounts) {
       const id = String(a.id)
       const s = sessions.get(id)
-      if (!s) { startSession(id, a.name, { hideOnline: a.hide_online, readReceipts: a.read_receipts }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue }
+      if (!s) { startSession(id, a.name, { hideOnline: a.hide_online, readReceipts: a.read_receipts, hideDoubleTick: a.hide_double_tick }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue }
       s.name = a.name
       const hide = !!a.hide_online
-      if (s.hideOnline !== hide) { s.hideOnline = hide; applyPresence(id, s) }
+      const hideTick = !!a.hide_double_tick
+      if (s.hideOnline !== hide || s.hideDoubleTick !== hideTick) { s.hideOnline = hide; s.hideDoubleTick = hideTick; applyPresence(id, s) }
       s.readReceipts = a.read_receipts !== false
       if (a.command === 'logout') {
         if (s.status === 'online' && s.sock) s.sock.logout().catch(() => {}) // close handler wipes auth, fresh QR
