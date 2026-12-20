@@ -65,6 +65,15 @@ async function decRows(env, rows) {
 
 const json = (o, s = 200) =>
   new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } })
+// constant-time string compare for API keys (length leak only, as usual)
+function timingSafeEqual(a, b) {
+  const ea = new TextEncoder().encode(String(a))
+  const eb = new TextEncoder().encode(String(b))
+  if (ea.length !== eb.length) return false
+  let diff = 0
+  for (let i = 0; i < ea.length; i++) diff |= ea[i] ^ eb[i]
+  return diff === 0
+}
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }   // messages whose body is JSON, not text
 const COMMANDS = ['group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture']
@@ -91,8 +100,19 @@ export default {
     }
 
     const key = req.headers.get('x-api-key') || ''
-    const expected = p.startsWith('/api/relay/') ? env.RELAY_KEY : env.APP_KEY
-    if (!expected || key !== expected) return json({ error: 'unauthorized' }, 401)
+    // Backup endpoints also accept MULTIWA_KEY (a separate secret the owner
+    // creates in the Cloudflare dashboard and pastes into MultiWA Settings),
+    // so the legacy APP_KEY never has to be viewed or changed. Panel, relay
+    // and legacy media still require their original keys only.
+    const isBackup = p.startsWith('/api/backup/')
+    const accepted = p.startsWith('/api/relay/')
+      ? [env.RELAY_KEY]
+      : isBackup
+        ? [env.APP_KEY, env.MULTIWA_KEY]
+        : [env.APP_KEY]
+    if (!accepted.some((expected) => expected && timingSafeEqual(key, expected))) {
+      return json({ error: 'unauthorized' }, 401)
+    }
 
     const db = env.DB
 
