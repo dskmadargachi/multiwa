@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/1470727365144226/8f9ausu4zcec738lqt86zlyi/multiwa.apk",
-  "notes": "MultiWA v1.9: restore/logout conflict fix, backup status card, bottom navigation, new-chat number entry, PIN lock.",
-  "sha256": "04192f1a4800984ec031ea91e5ef942faac724d15a4045b5834101319fefa66d",
-  "versionCode": 15,
-  "versionName": "1.9"
+  "apkUrl": "https://muse.ai/files/1494821673714907/1045041134608837/cy0t02t7wqzr5z6tflgjwbpe/multiwa.apk",
+  "notes": "MultiWA v1.10: updater own-certificate fix, Baileys synced contacts list and saved names, quick replies, message search, PIN pad.",
+  "sha256": "7a58cf3228183b5de9f8c0aaab0f4535285a2271d7fe71ace0cc9eb8618f6d8d",
+  "versionCode": 16,
+  "versionName": "1.10"
 }

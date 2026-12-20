@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.9-00a884?style=for-the-badge" alt="Version v1.9">
+  <img src="https://img.shields.io/badge/version-v1.10-00a884?style=for-the-badge" alt="Version v1.10">
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-optional%20%26%20encrypted-128c7e?style=for-the-badge" alt="Optional encrypted backup">
@@ -115,6 +115,19 @@ When backup is **on**, everything backs up **automatically**:
 
 ---
 
+## Planned next (v1.11)
+
+- **Baileys 7.2.2 → 7.2.4 upgrade** (evaluated 2026-12-20, deferred from
+  v1.10): dependencies are identical and no Unicode-property regex or
+  native code was found, and import/auth smoke tests pass on desktop
+  Node — but there is no embedded Node 18 / no-ICU runtime here to test
+  on, and the 7.2.4 notes promise auth compatibility from 7.2.3, not
+  7.2.2, so the bump ships only after a real-phone session test.
+- With 7.2.4: **scheduled messages** UI (schedule from the composer,
+  list + cancel scheduled), then sticker packs and username management
+  if they prove stable.
+- Also planned: auto-reply, chat export, biometric unlock.
+
 ## Honest limits
 
 - **No voice/video calling.** Baileys cannot do WhatsApp calls, so MultiWA
@@ -157,10 +170,17 @@ assets/      README banner / diagram SVGs
 
 ## Version
 
-Current release: **MultiWA v1.9** (versionCode 15) — restore/logout fix
+Current release: **MultiWA v1.10** (versionCode 16) — updater fix
+(the installed app's own signing certificate is now read directly from
+its APK signing block, because some phones report it wrongly through
+Android's PackageManager and falsely rejected same-signed updates),
+quick replies (saved common replies in the message box), message search
+inside a chat, contacts list from Baileys synced contacts (WhatsApp
+syncs saved/push names from the main phone; three-dot → Contacts and in
+New chat, saved name first — no phone address-book permission), restore/logout fix
 (session backup refreshes when keys change, duplicate/dead sessions are
 never restored), backup status card, bottom navigation (Chats/Status),
-new-chat by number, PIN lock, updater signature-check fix,
+new-chat by number, PIN lock with inbuilt numeric keypad (no system keyboard),
 working hide last-seen, login with mobile number (pairing code) or QR,
 tidy Settings dialog, startup fix, in-app updater with signature
 verification, and optional encrypted auto-backup of account login +

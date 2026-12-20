@@ -353,6 +353,33 @@ async function startSession(id, name, opts = {}) {
     relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
   })
 
+  // Baileys synced contacts: WhatsApp itself syncs saved/notify names from
+  // the primary phone to this linked device. No phone address-book access.
+  const pushContacts = async (list) => {
+    const out = []
+    for (const c of list || []) {
+      const saved = String(c?.name || '').trim()
+      const notify = String(c?.notify || c?.verifiedName || '').trim()
+      if (!saved && !notify) continue
+      let num = ''
+      const pnJid = c?.phoneNumber || (String(c?.id || '').endsWith('@s.whatsapp.net') ? c.id : '')
+      if (pnJid) num = String(pnJid).split('@')[0].split(':')[0].replace(/\D/g, '')
+      else if (c?.lid || String(c?.id || '').endsWith('@lid')) {
+        num = await pnOf(sock, c.lid || c.id)
+        if (!/^\d{11,15}$/.test(num)) continue
+      }
+      if (num.length < 11 || num.length > 15) continue
+      out.push({ number: num, saved_name: saved, notify_name: notify })
+    }
+    for (let i = 0; i < out.length; i += 500) {
+      await relay('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) }).catch(() => {})
+    }
+    if (out.length) console.log(`[${id}] contacts synced: ${out.length}`)
+  }
+  sock.ev.on('messaging-history.set', ({ contacts }) => { pushContacts(contacts).catch(() => {}) })
+  sock.ev.on('contacts.upsert', (contacts) => { pushContacts(contacts).catch(() => {}) })
+  sock.ev.on('contacts.update', (contacts) => { pushContacts(contacts).catch(() => {}) })
+
   // incoming call notice only (no calling support): show in chat
   sock.ev.on('call', async (calls) => {
     for (const c of calls || []) {

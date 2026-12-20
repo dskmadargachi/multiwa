@@ -11,7 +11,7 @@ const MEDIA_DIR = path.join(DATA, 'media')
 fs.mkdirSync(MEDIA_DIR, { recursive: true })
 const DB_FILE = path.join(DATA, 'db.json')
 
-let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], presence: [], presence_watch: [], actions: [], commands: [], backup: null }
+let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], contacts: [], presence: [], presence_watch: [], actions: [], commands: [], backup: null }
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } }
 catch {
   // A corrupt db.json must not silently wipe every account/chat: fall back
@@ -58,6 +58,18 @@ const mediaExists = (k) => !!k && fs.existsSync(mediaPath(k))
 const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'starred', 'sender', 'sender_name']
 const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
 const accById = (id) => db.accounts.find((a) => a.id === Number(id))
+// Baileys synced contacts (from the primary phone via WhatsApp itself:
+// messaging-history.set / contacts.upsert / contacts.update). No phone
+// address-book permission anywhere. Name priority for display:
+// saved contact name > push/notify name > chat_meta (push/group) > number.
+if (!Array.isArray(db.contacts)) db.contacts = []
+const contactOf = (acc, num) => db.contacts.find((c) => c.account_id === acc && c.number === num)
+const displayName = (acc, num) => {
+  const c = contactOf(acc, num)
+  if (c?.saved_name) return c.saved_name
+  if (c?.notify_name) return c.notify_name
+  return db.chat_meta.find((x) => x.account_id === acc && x.number === num)?.name || null
+}
 
 async function handle(req, res, url, raw) {
   const p = url.pathname, now = Date.now()
@@ -114,6 +126,7 @@ async function handle(req, res, url, raw) {
       db.presence = db.presence.filter((x) => x.account_id !== id)
       db.presence_watch = db.presence_watch.filter((x) => x.account_id !== id)
       db.chat_meta = db.chat_meta.filter((x) => x.account_id !== id)
+      db.contacts = db.contacts.filter((x) => x.account_id !== id)
       db.accounts = db.accounts.filter((x) => x.id !== id); save()
       return json({ ok: true })
     }
@@ -157,7 +170,7 @@ async function handle(req, res, url, raw) {
       pinned: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.pinned,
       archived: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.archived,
       avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.number)?.media_key || null,
-      name: db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.name || null,
+      name: displayName(acc, m.number),
       sender: m.sender ?? null, sender_name: m.sender_name ?? null, status: m.status,
     }))
     return json({ conversations: convs })
@@ -170,7 +183,7 @@ async function handle(req, res, url, raw) {
     const rows = db.messages.filter((m) => m.account_id === acc && m.number === num).sort((a, b) => b.id - a.id).slice(0, limit)
     return json({ messages: rows.map(pubMsg),
       avatar: db.avatars.find((a) => a.account_id === acc && a.number === num)?.media_key || null,
-      name: db.chat_meta.find((c) => c.account_id === acc && c.number === num)?.name || null })
+      name: displayName(acc, num) })
   }
   if (req.method === 'POST' && p === '/api/thread/read') {
     const num = norm(body.number)
@@ -255,6 +268,19 @@ async function handle(req, res, url, raw) {
     return json({ groups: db.chat_meta.filter((c) => c.account_id === acc && c.number.startsWith('g:'))
       .sort((a, b) => String(a.name).localeCompare(String(b.name))).map((c) => ({ number: c.number, name: c.name })) })
   }
+  if (req.method === 'GET' && p === '/api/contacts') {
+    // Baileys synced contacts for this account (saved/notify names from
+    // WhatsApp itself, no phone address-book access).
+    const acc = Number(url.searchParams.get('account')) || 0
+    if (!acc) return json({ error: 'account required' }, 400)
+    const contacts = db.contacts.filter((c) => c.account_id === acc)
+      .map((c) => ({ number: c.number, name: c.saved_name || c.notify_name || null,
+        saved_name: c.saved_name || null, notify_name: c.notify_name || null,
+        avatar: db.avatars.find((a) => a.account_id === acc && a.number === c.number)?.media_key || null }))
+      .filter((c) => c.name)
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+    return json({ contacts })
+  }
   if (req.method === 'GET' && p === '/api/statuses') {
     const acc = Number(url.searchParams.get('account')) || 0
     if (!acc) return json({ error: 'account required' }, 400)
@@ -263,7 +289,7 @@ async function handle(req, res, url, raw) {
     if (old.length) { const ids = new Set(old.map((m) => m.id)); db.messages = db.messages.filter((m) => !ids.has(m.id)); save() }
     const rows = db.messages.filter((m) => m.account_id === acc && m.number === 'status').sort((a, b) => a.id - b.id)
       .map((m) => ({ ...pubMsg(m),
-        name: db.chat_meta.find((c) => c.account_id === acc && c.number === m.sender)?.name || null,
+        name: displayName(acc, m.sender),
         avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.sender)?.media_key || null }))
     return json({ statuses: rows })
   }
@@ -632,6 +658,26 @@ async function handle(req, res, url, raw) {
       c.name = String(body.chat_name).slice(0, 80); c.updated_at = now
     }
     save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/contacts') {
+    const accId = Number(body.account)
+    if (!accId || !Array.isArray(body.contacts)) return json({ error: 'bad contacts' }, 400)
+    let changed = 0
+    for (const c of body.contacts.slice(0, 1000)) {
+      const num = String(c.number || '').replace(/\D/g, '')
+      if (num.length < 11 || num.length > 15) continue
+      const saved = String(c.saved_name || '').trim().slice(0, 80)
+      const notify = String(c.notify_name || '').trim().slice(0, 80)
+      if (!saved && !notify) continue
+      let row = db.contacts.find((x) => x.account_id === accId && x.number === num)
+      if (!row) { row = { account_id: accId, number: num, saved_name: '', notify_name: '' }; db.contacts.push(row) }
+      // A saved name is never overwritten by an empty/push-only update.
+      if (saved && row.saved_name !== saved) { row.saved_name = saved; changed++ }
+      if (notify && row.notify_name !== notify) { row.notify_name = notify; changed++ }
+      row.updated_at = now
+    }
+    if (changed) save()
+    return json({ ok: true, changed, total: db.contacts.filter((x) => x.account_id === accId).length })
   }
   if (req.method === 'POST' && p === '/api/relay/groups') {
     const accId = Number(body.account)

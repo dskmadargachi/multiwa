@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -149,6 +151,9 @@ data class Conv(
 )
 
 fun isGroup(number: String) = number.startsWith("g:")
+// Name priority is resolved on the local server from Baileys synced
+// contacts: saved name > push/notify name > number. No phone address
+// book permission is used anywhere in MultiWA.
 fun convTitle(number: String, name: String) =
     if (name.isNotBlank()) name else if (isGroup(number)) "Group" else "+$number"
 
@@ -668,6 +673,14 @@ fun Composer(
     barLabel: String = "", onClearBar: () -> Unit = {},
     recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {}
 ) {
+    var showQuick by remember { mutableStateOf(false) }
+    if (showQuick) QuickRepliesDialog(
+        onPick = { reply ->
+            onText(if (text.isBlank()) reply else text.trimEnd() + " " + reply)
+            showQuick = false
+        },
+        onClose = { showQuick = false }
+    )
     Surface(color = chatBg()) {
         Column(
             Modifier.navigationBarsPadding().imePadding().padding(8.dp),
@@ -714,7 +727,12 @@ fun Composer(
                     text, onText,
                     placeholder = { Text(if (attachment.isNotEmpty()) "Caption (optional)" else "Message") },
                     trailingIcon = {
-                        IconButton(onClick = onAttach) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach") }
+                        Row {
+                            IconButton(onClick = { showQuick = true }) {
+                                Icon(Icons.Filled.Bolt, contentDescription = "Quick replies")
+                            }
+                            IconButton(onClick = onAttach) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach") }
+                        }
                     },
                     maxLines = 5,
                     shape = RoundedCornerShape(26.dp),
@@ -902,7 +920,7 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var refresh by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v1.9\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    val logText = remember(refresh) { "MultiWA v1.10\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -1536,6 +1554,8 @@ fun MessengerScreen() {
     var showAccounts by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
     var showPin by remember { mutableStateOf(false) }
+    var showMsgSearch by remember { mutableStateOf(false) }
+    var showContacts by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(PinLock.isSet(ctx)) }
     var showUpdate by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -1934,6 +1954,8 @@ fun MessengerScreen() {
                                     scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
                                     scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
+                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
@@ -1949,6 +1971,8 @@ fun MessengerScreen() {
                             DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
                                 DropdownMenuItem(text = { Text("Accounts") }, onClick = { listMenu = false; showAccounts = true },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Contacts") }, onClick = { listMenu = false; showContacts = true },
+                                    leadingIcon = { Icon(Icons.Filled.Contacts, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Settings") }, onClick = { listMenu = false; showBackup = true },
@@ -2151,6 +2175,10 @@ fun MessengerScreen() {
                                             fontWeight = FontWeight.SemiBold)
                                     }
                                 }
+                            }
+                            SyncedContactsSection(url, key, sel) { num, name ->
+                                openNumber = num; threadName = name; threadAvatar = ""
+                                presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
                             }
                             TextButton(onClick = { tool = "newgroup" }, modifier = Modifier.padding(horizontal = 8.dp)) {
                                 Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("New group")
@@ -2403,6 +2431,15 @@ fun MessengerScreen() {
     if (showBackup) BackupDialog(url, key) { showBackup = false }
 
     if (showPin) PinSettingsDialog { showPin = false }
+
+    if (showMsgSearch) MessageSearchDialog(msgs) { showMsgSearch = false }
+
+    if (showContacts) ContactsDialog(url, key, sel,
+        onPick = { num, name ->
+            openNumber = num; threadName = name; threadAvatar = ""
+            presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
+        },
+        onClose = { showContacts = false })
 
     if (locked) PinLockScreen { locked = false }
 

@@ -2,14 +2,16 @@ package com.example.messenger
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,10 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -66,12 +67,88 @@ object PinLock {
     fun validPin(pin: String): Boolean = pin.length in 4..6 && pin.all { it.isDigit() }
 }
 
+
+// Inbuilt numeric PIN pad: no system keyboard ever opens for PIN entry.
+@Composable
+fun PinDots(length: Int, max: Int = 6) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        repeat(max) { i ->
+            Box(
+                Modifier.size(14.dp).clip(CircleShape)
+                    .background(
+                        if (i < length) MaterialTheme.colorScheme.primary
+                        else Color.Transparent
+                    )
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+fun PinPad(
+    onDigit: (Char) -> Unit,
+    onBackspace: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rows = listOf(
+        listOf('1', '2', '3'),
+        listOf('4', '5', '6'),
+        listOf('7', '8', '9')
+    )
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        for (row in rows) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (d in row) PinKey(d.toString()) { onDigit(d) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.size(72.dp))
+            PinKey("0") { onDigit('0') }
+            Box(
+                Modifier.size(72.dp).clip(CircleShape)
+                    .clickable { onBackspace() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete digit",
+                    modifier = Modifier.size(28.dp),
+                    tint = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinKey(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(72.dp).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
 @Composable
 fun PinLockScreen(onUnlock: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var tries by remember { mutableIntStateOf(0) }
+    fun tryUnlock(candidate: String) {
+        if (PinLock.verify(ctx, candidate)) onUnlock()
+        else if (candidate.length >= 6) {
+            tries++
+            pin = ""
+            error = if (tries >= 5)
+                "Wrong PIN. Forgot it? Clear MultiWA app data from phone Settings, then restore from server backup."
+            else "Wrong PIN. Try again."
+        }
+    }
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().padding(28.dp),
@@ -92,40 +169,39 @@ fun PinLockScreen(onUnlock: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Text("Enter your PIN to open the app.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(22.dp))
-            OutlinedTextField(
-                pin, { pin = it.filter { c -> c.isDigit() }.take(6); error = "" },
-                singleLine = true,
-                label = { Text("PIN") },
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Spacer(Modifier.height(26.dp))
+            PinDots(pin.length)
+            Spacer(Modifier.height(10.dp))
             if (error.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
                 Text(error, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(10.dp))
             }
-            Spacer(Modifier.height(18.dp))
-            Button(
-                enabled = pin.length >= 4,
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(14.dp),
-                onClick = {
+            PinPad(
+                onDigit = { d ->
+                    if (pin.length < 6) {
+                        error = ""
+                        pin += d
+                        if (pin.length >= 4) tryUnlock(pin)
+                    }
+                },
+                onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) }
+            )
+            if (pin.length in 4..5) {
+                Spacer(Modifier.height(14.dp))
+                TextButton(onClick = {
                     if (PinLock.verify(ctx, pin)) onUnlock()
                     else {
-                        tries++
-                        pin = ""
+                        tries++; pin = ""
                         error = if (tries >= 5)
                             "Wrong PIN. Forgot it? Clear MultiWA app data from phone Settings, then restore from server backup."
                         else "Wrong PIN. Try again."
                     }
+                }) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unlock", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 }
-            ) {
-                Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Unlock", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -135,80 +211,82 @@ fun PinLockScreen(onUnlock: () -> Unit) {
 fun PinSettingsDialog(onClose: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var isSet by remember { mutableStateOf(PinLock.isSet(ctx)) }
-    var current by remember { mutableStateOf("") }
+    // Step flow on the inbuilt pad: current (if set) -> new -> confirm.
+    var step by remember { mutableIntStateOf(if (isSet) 0 else 1) }
+    var entry by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    val stepTitle = when (step) {
+        0 -> "Enter current PIN"
+        1 -> if (isSet) "Enter new PIN (4-6 digits)" else "Set a PIN (4-6 digits)"
+        else -> "Enter the PIN again"
+    }
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("PIN lock") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     if (isSet) "PIN lock is ON. The app locks when opened and after 1 minute in the background."
-                    else "Set a 4-6 digit PIN. The app will ask for it when opened and after 1 minute in the background.",
+                    else "The app will ask for this PIN when opened and after 1 minute in the background.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
-                if (isSet) OutlinedTextField(
-                    current, { current = it.filter { c -> c.isDigit() }.take(6) }, singleLine = true,
-                    label = { Text("Current PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    newPin, { newPin = it.filter { c -> c.isDigit() }.take(6) }, singleLine = true,
-                    label = { Text(if (isSet) "New PIN" else "PIN (4-6 digits)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    confirm, { confirm = it.filter { c -> c.isDigit() }.take(6) }, singleLine = true,
-                    label = { Text("Type PIN again") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()
+                Text(stepTitle, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface)
+                PinDots(entry.length)
+                if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                PinPad(
+                    onDigit = { d -> if (entry.length < 6) { entry += d; msg = "" } },
+                    onBackspace = { if (entry.isNotEmpty()) entry = entry.dropLast(1) }
                 )
                 Text(
                     "Keep the PIN safe. If you forget it, the only way back is clearing MultiWA app data from phone Settings (server backup can then restore chats).",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
-                if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
+                    enabled = entry.length >= 4,
                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp),
                     onClick = {
-                        when {
-                            isSet && !PinLock.verify(ctx, current) -> msg = "Current PIN is wrong."
-                            !PinLock.validPin(newPin) -> msg = "PIN must be 4-6 digits."
-                            newPin != confirm -> msg = "Both PINs do not match. Type again."
-                            else -> {
+                        when (step) {
+                            0 -> if (PinLock.verify(ctx, entry)) { step = 1; entry = ""; msg = "" }
+                                 else { entry = ""; msg = "Current PIN is wrong." }
+                            1 -> if (PinLock.validPin(entry)) { newPin = entry; step = 2; entry = ""; msg = "" }
+                                 else msg = "PIN must be 4-6 digits."
+                            else -> if (entry == newPin) {
                                 PinLock.set(ctx, newPin)
-                                isSet = true; current = ""; newPin = ""; confirm = ""; msg = ""
+                                isSet = true; entry = ""; newPin = ""; msg = ""
                                 onClose()
-                            }
+                            } else { step = 1; entry = ""; newPin = ""; msg = "Both PINs do not match. Start again." }
                         }
                     }
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isSet) "Change PIN" else "Turn on PIN lock", maxLines = 1, softWrap = false,
-                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when (step) { 0 -> "Continue"; 1 -> "Continue"; else -> if (isSet) "Change PIN" else "Turn on PIN lock" },
+                        maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold
+                    )
                 }
-                if (isSet) FilledTonalButton(
+                if (isSet && step == 0) FilledTonalButton(
+                    enabled = entry.length >= 4,
                     modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp),
                     onClick = {
-                        if (PinLock.verify(ctx, current)) {
-                            PinLock.clear(ctx); isSet = false; current = ""; msg = ""; onClose()
-                        } else msg = "Type the current PIN above to turn PIN lock off."
+                        if (PinLock.verify(ctx, entry)) {
+                            PinLock.clear(ctx); isSet = false; entry = ""; msg = ""; onClose()
+                        } else { entry = ""; msg = "Current PIN is wrong." }
                     }
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))

@@ -171,7 +171,20 @@ fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     }
     val installed = try { pm.getPackageInfo(ctx.packageName, flags) } catch (e: Exception) { null }
     if (installed != null) {
-        val mine = certHashes(installed)
+        // Read OUR OWN cert from the installed APK file's signing block, not
+        // PackageManager: on the owner's Honor/MagicOS, signingInfo for the
+        // installed app returned signer bytes hashing to d0dd8497 while the
+        // real cert (and the update's) is 7629f7a4, so v1.8 falsely rejected
+        // the same-signed v1.9 update (2026-12-20). PackageManager is only a
+        // fallback when the signing block cannot be parsed.
+        var mine = try {
+            val paths = mutableListOf(ctx.applicationInfo.sourceDir)
+            ctx.applicationInfo.splitSourceDirs?.let { paths += it }
+            paths.flatMap { p ->
+                try { apkSignerCertHashes(File(p).readBytes()) } catch (e: Exception) { emptySet() }
+            }.toSet()
+        } catch (e: Exception) { emptySet() }
+        if (mine.isEmpty()) mine = certHashes(installed)
         var theirs = try { apkSignerCertHashes(apk.readBytes()) } catch (e: Exception) { emptySet() }
         if (theirs.isEmpty()) theirs = certHashes(info)
         if (mine.isNotEmpty() && theirs.isNotEmpty() && !certSetsMatch(mine, theirs))
