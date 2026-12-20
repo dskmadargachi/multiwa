@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -135,11 +136,30 @@ fun StatusScreen(url: String, key: String, account: Int) {
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Filled.Add, contentDescription = "Add status") }
-                    Spacer(Modifier.width(12.dp))
+                    Box {
+                        Box(
+                            Modifier.size(56.dp).clip(CircleShape)
+                                .background(
+                                    if (mine.isEmpty()) MaterialTheme.colorScheme.secondaryContainer
+                                    else MaterialTheme.colorScheme.primaryContainer
+                                )
+                                .border(2.dp, if (mine.isEmpty()) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.DonutLarge, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                        }
+                        Box(
+                            Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "Add status",
+                                tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(14.dp))
                     Column {
                         Text("My status", fontWeight = FontWeight.SemiBold)
                         Text(
@@ -151,10 +171,12 @@ fun StatusScreen(url: String, key: String, account: Int) {
                         )
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(start = 86.dp, end = 16.dp))
                 Text(
-                    "Recent updates", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    "Recent updates", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
                 if (error.isNotEmpty()) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
@@ -162,10 +184,9 @@ fun StatusScreen(url: String, key: String, account: Int) {
             }
             if (others.isEmpty()) {
                 item {
-                    Text(
-                        "No status updates from your contacts yet.\nThey appear here for 24 hours after a contact posts one.",
-                        modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    EmptyState(Icons.Filled.DonutLarge, "No status updates yet",
+                        "Status updates from your contacts appear here for 24 hours.",
+                        modifier = Modifier.fillMaxWidth())
                 }
             }
             items(others, key = { it.first().sender }) { list ->
@@ -174,10 +195,10 @@ fun StatusScreen(url: String, key: String, account: Int) {
                     Modifier.fillMaxWidth().clickable { viewing = list }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape).padding(3.dp)) {
-                        Avatar(first.sender, first.avatar, url, key, 44.dp, initials = first.title.removePrefix("+").take(1).uppercase())
+                    Box(Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape).padding(3.dp)) {
+                        Avatar(first.sender, first.avatar, url, key, 52.dp, initials = first.title.removePrefix("+").take(1).uppercase())
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(14.dp))
                     Column {
                         Text(first.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
@@ -186,14 +207,16 @@ fun StatusScreen(url: String, key: String, account: Int) {
                         )
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(start = 86.dp, end = 16.dp))
             }
         }
         FloatingActionButton(
             onClick = { posting = true },
             containerColor = fabColor(), contentColor = Color.White,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
-        ) { Icon(Icons.Filled.Edit, contentDescription = "New status") }
+            shape = RoundedCornerShape(19.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(60.dp)
+        ) { Icon(Icons.Filled.Edit, contentDescription = "New status", modifier = Modifier.size(26.dp)) }
     }
 
     val deleteStatus: (StatusItem) -> Unit = { item ->

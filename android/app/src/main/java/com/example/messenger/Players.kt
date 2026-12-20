@@ -12,11 +12,17 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
@@ -255,10 +261,18 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
         }
     }
 
-    Row(Modifier.widthIn(min = 230.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { toggle() }, enabled = !loading) {
-            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (playing) "Pause" else "Play")
+    Row(Modifier.widthIn(min = 240.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(46.dp).clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069))))
+                .clickable(enabled = !loading) { toggle() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (playing) "Pause" else "Play",
+                tint = Color.White, modifier = Modifier.size(25.dp))
         }
+        Spacer(Modifier.size(6.dp))
         Column(Modifier.weight(1f)) {
             Slider(
                 value = if (dur > 0) pos.toFloat() / dur else 0f,

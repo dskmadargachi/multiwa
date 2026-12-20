@@ -44,6 +44,7 @@ async function relay(path, body = {}) {
     method: 'POST',
     headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
   })
   if (!r.ok) throw new Error(`Worker ${r.status}`)
   return r.json()
@@ -51,6 +52,7 @@ async function relay(path, body = {}) {
 
 
 const subscribed = new Map() // presence subscriptions we already made
+const waExistsCache = new Map() // account:number -> { at, exists, jid }
 const MAX_MEDIA = 25 * 1024 * 1024
 const MEDIA_KINDS = {
   imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio',
@@ -74,13 +76,14 @@ async function uploadMedia(buf, name, mime) {
     method: 'POST',
     headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/octet-stream' },
     body: buf,
+    signal: AbortSignal.timeout(60000),
   })
   if (!r.ok) throw new Error(`media upload ${r.status}`)
   return (await r.json()).key
 }
 
 async function downloadFromWorker(key) {
-  const r = await fetch(`${WORKER_URL}/api/relay/media/${key}`, { headers: { 'x-api-key': RELAY_KEY } })
+  const r = await fetch(`${WORKER_URL}/api/relay/media/${key}`, { headers: { 'x-api-key': RELAY_KEY }, signal: AbortSignal.timeout(60000) })
   if (!r.ok) throw new Error(`media fetch ${r.status}`)
   return Buffer.from(await r.arrayBuffer())
 }
@@ -140,10 +143,18 @@ async function syncGroups(id, sock) {
 async function applyPresence(id, s) {
   if (!s?.sock || s.status !== 'online') return
   try { await s.sock.sendPresenceUpdate(s.hideOnline ? 'unavailable' : 'available') } catch {}
-  // last-seen privacy follows the same toggle (WhatsApp privacy setting)
-  try { if (s.sock.updatePrivacySettings) await s.sock.updatePrivacySettings({ lastSeen: s.hideOnline ? 'none' : 'all' }) } catch {}
+  // Last-seen privacy follows the same toggle, but only push the WhatsApp
+  // privacy setting when the toggle actually changed: re-writing it on
+  // every reconnect is needless account churn (and overrides a last-seen
+  // choice the owner made in WhatsApp itself).
+  if (s.appliedHide !== s.hideOnline) {
+    s.appliedHide = s.hideOnline
+    try { if (s.sock.updatePrivacySettings) await s.sock.updatePrivacySettings({ lastSeen: s.hideOnline ? 'none' : 'all' }) } catch {}
+  }
 }
+let versionCache = { at: 0, version: undefined }
 async function fetchVersion() {
+  if (Date.now() - versionCache.at < 6 * 3600 * 1000) return versionCache.version
   // Android Agent lesson: fetchLatestBaileysVersion has NO timeout; if DNS/TLS
   // stalls on the phone, startSession hung forever, session stayed "offline"
   // and no QR ever appeared (sync loop never retries an existing session).
@@ -153,20 +164,51 @@ async function fetchVersion() {
     if (typeof fn !== 'function') continue
     try {
       const r = await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timed out after 8s')), 8000))])
-      if (r?.version && r.isLatest) { console.log(`WA version ${r.version.join('.')} (${label})`); return r.version }
+      if (r?.version && r.isLatest) { console.log(`WA version ${r.version.join('.')} (${label})`); versionCache = { at: Date.now(), version: r.version }; return r.version }
       if (r?.version && !version) version = r.version
     } catch (e) { console.log(`${label} version fetch failed: ${e.message}`) }
   }
+  versionCache = { at: Date.now(), version }
   return version
 }
-async function startSession(id, name) {
+// Reconnect pacing: exponential backoff with jitter, capped at 5 minutes.
+// A fixed 3-second retry forever hammers WhatsApp (ban risk), drains the
+// battery, and fights any other session that replaced this one.
+function reconnectDelay(s, code) {
+  if (s.manualRestart) return 1000
+  if (code === DisconnectReason.restartRequired) return 800 // normal after QR scan
+  if (code === DisconnectReason.forbidden) return 10 * 60 * 1000 // restricted: back right off
+  if (code === DisconnectReason.connectionReplaced) return 2 * 60 * 1000 // another session won; do not fight it
+  const base = Math.min(5 * 60 * 1000, 3000 * 2 ** Math.min(s.attempts || 0, 7))
+  return Math.round(base * (0.75 + Math.random() * 0.5))
+}
+function scheduleReconnect(id, s, code) {
+  if (s.stopped) { s.status = 'offline'; return }
+  if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
+  const delay = reconnectDelay(s, code)
+  s.attempts = (s.attempts || 0) + 1
+  s.error = (s.error ? s.error + ' - ' : '') + `auto-reconnect in ${Math.round(delay / 1000)}s`
+  console.log(`[${id}] reconnect in ${Math.round(delay / 1000)}s (attempt ${s.attempts})`)
+  s.reconnectTimer = setTimeout(() => { s.reconnectTimer = null; s.manualRestart = false; startSession(id, s.name) }, delay)
+}
+
+async function startSession(id, name, opts = {}) {
   let s = sessions.get(id)
   if (!s) {
-    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, error: '' }
+    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, error: '', attempts: 0 }
     sessions.set(id, s)
   }
+  // Apply the owner's toggles BEFORE connecting, so a hide-online account
+  // is never briefly shown online at startup.
+  if (opts.hideOnline !== undefined) s.hideOnline = !!opts.hideOnline
+  if (opts.readReceipts !== undefined) s.readReceipts = opts.readReceipts !== false
   if (s.starting) return
   s.starting = true; s.status = 'connecting'; s.error = ''
+  if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
+  if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
+  // End the previous socket first: two live sockets for one account fight
+  // each other (connectionReplaced flapping).
+  if (s.sock) { const old = s.sock; s.sock = null; try { old.end(undefined) } catch {} }
   try {
   fs.mkdirSync(authDir(id), { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(authDir(id))
@@ -191,25 +233,32 @@ async function startSession(id, name) {
     if (s.sock !== sock) return // old socket
     if (qr) { s.status = 'qr'; s.qr = qr; s.error = ''; console.log(`[${id}] QR ready`) }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; s.error = ''; console.log(`[${id}] connected`)
+      s.status = 'online'; s.qr = null; s.error = ''; s.attempts = 0; console.log(`[${id}] connected`)
       applyPresence(id, s)
-      syncGroups(id, sock).catch(() => {})
+      // groupFetchAllParticipating is heavy: at most once per 30 minutes,
+      // not on every reconnect flap.
+      if (Date.now() - (s.lastGroupSync || 0) > 30 * 60 * 1000) {
+        s.lastGroupSync = Date.now()
+        syncGroups(id, sock).catch(() => {})
+      }
       s.groupTimer && clearInterval(s.groupTimer)
-      s.groupTimer = setInterval(() => syncGroups(id, sock).catch(() => {}), 30 * 60 * 1000)
+      s.groupTimer = setInterval(() => { s.lastGroupSync = Date.now(); syncGroups(id, sock).catch(() => {}) }, 30 * 60 * 1000)
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
       const detail = 'code ' + code + (lastDisconnect?.error?.message ? ': ' + lastDisconnect.error.message : '')
       console.log(`[${id}] connection closed - ${detail}`)
       s.status = 'connecting'; s.qr = null; s.error = detail
+      if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
       if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
+        // Session is dead on WhatsApp's side: wipe it and offer a fresh QR.
+        // (Normal disconnects never wipe auth, so no repeated re-linking.)
         fs.rmSync(authDir(id), { recursive: true, force: true })
-        setTimeout(() => startSession(id, s.name), 1000) // fresh QR
-      } else if (code === DisconnectReason.restartRequired) {
-        setTimeout(() => startSession(id, s.name), 500) // normal after QR scan
+        s.attempts = 0; s.appliedHide = undefined
+        scheduleReconnect(id, s, DisconnectReason.restartRequired)
       } else {
-        setTimeout(() => startSession(id, s.name), 3000)
+        scheduleReconnect(id, s, code)
       }
     }
   })
@@ -230,7 +279,6 @@ async function startSession(id, name) {
     const p = presences?.[jid] || Object.values(presences || {})[0]
     if (!p?.lastKnownPresence) return
     const number = await pnOf(sock, jid)
-    console.log(`[${id}] presence ${number}: ${p.lastKnownPresence}`)
     relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
   })
 
@@ -337,13 +385,21 @@ async function startSession(id, name) {
   } catch (e) {
     // Never leave a dead session blocking retry: log, mark error, retry.
     s.status = 'connecting'; s.error = e.message || String(e)
-    console.log(`[${id}] start error: ${s.error} - retry in 5s`)
-    if (!s.stopped) setTimeout(() => startSession(id, s.name), 5000)
+    console.log(`[${id}] start error: ${s.error}`)
+    scheduleReconnect(id, s, undefined)
   } finally { s.starting = false }
 }
 
-// fetch profile pictures for numbers the Worker says are missing/stale (max 5 per cycle)
+// Fetch profile pictures for numbers the local server says are missing or
+// stale (max 5 per run, one run at a time, at most once a minute: the sync
+// loop ticks every 3s and overlapping runs used to duplicate requests).
+let avatarBusy = false, avatarLastRun = 0
 async function refreshAvatars() {
+  if (avatarBusy || Date.now() - avatarLastRun < 60000) return
+  avatarBusy = true; avatarLastRun = Date.now()
+  try { await refreshAvatarsInner() } finally { avatarBusy = false }
+}
+async function refreshAvatarsInner() {
   const { todo } = await relay('/api/relay/avatar-todo')
   for (const t of todo || []) {
     const s = sessions.get(String(t.account_id))
@@ -352,7 +408,7 @@ async function refreshAvatars() {
     try {
       const url = await s.sock.profilePictureUrl(toJid(t.number), 'image') // throws / undefined if hidden or none
       if (url) {
-        const r = await fetch(url)
+        const r = await fetch(url, { signal: AbortSignal.timeout(20000) })
         if (r.ok) {
           const buf = Buffer.from(await r.arrayBuffer())
           if (buf.length && buf.length < 2 * 1024 * 1024) {
@@ -362,7 +418,7 @@ async function refreshAvatars() {
       }
     } catch (e) { /* no picture or hidden: store as empty so we do not retry for 3 days */ }
     await relay('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey }).catch(() => {})
-    await sleep(800)
+    await sleep(1200)
   }
 }
 
@@ -371,6 +427,7 @@ async function stopSession(id) {
   if (!s) return
   s.stopped = true
   if (s.groupTimer) clearInterval(s.groupTimer)
+  if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
   try { await s.sock?.logout() } catch {} // unlinks the device from the phone
   fs.rmSync(authDir(id), { recursive: true, force: true })
   sessions.delete(id)
@@ -478,7 +535,7 @@ async function doAction(a) {
 
 async function send(id, job) {
   const s = sessions.get(String(id))
-  if (!s || s.status !== 'online') throw new Error('account offline')
+  if (!s || s.status !== 'online') { const e = new Error('account offline'); e.retryable = true; throw e }
 
   // ----- status post -----
   if (job.number === 'status') {
@@ -496,9 +553,19 @@ async function send(id, job) {
   const isGroup = job.number.startsWith('g:')
   let target = toJid(job.number)
   if (!isGroup) {
-    const [r] = await s.sock.onWhatsApp(target)
-    if (!r?.exists) throw new Error('Number is not on WhatsApp')
-    target = r.jid
+    // Cache the existence check for a day: querying WhatsApp before every
+    // single message is needless account traffic.
+    const ck = id + ':' + target
+    const hit = waExistsCache.get(ck)
+    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+      if (!hit.exists) throw new Error('Number is not on WhatsApp')
+      target = hit.jid
+    } else {
+      const [r] = await s.sock.onWhatsApp(target)
+      waExistsCache.set(ck, { at: Date.now(), exists: !!r?.exists, jid: r?.jid || target })
+      if (!r?.exists) throw new Error('Number is not on WhatsApp')
+      target = r.jid
+    }
   }
   const opts = {}
   if (job.reply_wa_id) {
@@ -535,6 +602,10 @@ async function send(id, job) {
   return s.sock.sendMessage(target, content, opts)
 }
 
+let actionsBusy = false, commandsBusy = false
+const sendingAccounts = new Set()
+const sendQueues = new Map() // account -> ordered job queue
+
 while (true) {
   try {
     const states = {}
@@ -546,57 +617,90 @@ while (true) {
     for (const a of accounts) {
       const id = String(a.id)
       const s = sessions.get(id)
-      if (!s) { startSession(id, a.name).then(() => { const ns = sessions.get(id); if (ns) { ns.hideOnline = !!a.hide_online; ns.readReceipts = a.read_receipts !== false } }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue }
+      if (!s) { startSession(id, a.name, { hideOnline: a.hide_online, readReceipts: a.read_receipts }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue }
       s.name = a.name
       const hide = !!a.hide_online
       if (s.hideOnline !== hide) { s.hideOnline = hide; applyPresence(id, s) }
       s.readReceipts = a.read_receipts !== false
-      if (a.command === 'logout') s.sock?.logout().catch(() => {}) // close handler wipes auth and shows a new QR
-      if (a.command === 'restart') s.sock?.end(new Error('restart'))
+      if (a.command === 'logout') {
+        if (s.status === 'online' && s.sock) s.sock.logout().catch(() => {}) // close handler wipes auth, fresh QR
+        else {
+          // Offline/QR state: logout() would silently do nothing and the
+          // command would be lost. Wipe the dead session and re-link.
+          try { s.sock?.end(undefined) } catch {}
+          fs.rmSync(authDir(id), { recursive: true, force: true })
+          s.attempts = 0; s.appliedHide = undefined; s.manualRestart = true
+          scheduleReconnect(id, s, DisconnectReason.restartRequired)
+        }
+      }
+      if (a.command === 'restart') {
+        s.manualRestart = true; s.attempts = 0
+        if (s.sock) { try { s.sock.end(new Error('restart')) } catch {} } // close handler reconnects fast
+        else scheduleReconnect(id, s, DisconnectReason.restartRequired)
+      }
     }
     for (const id of [...sessions.keys()]) if (!wanted.has(id)) await stopSession(id)
 
     for (const w of watch || []) {
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
-      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 120000) continue
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 240000) continue
       subscribed.set(k, Date.now())
       s.sock.presenceSubscribe(toJid(w.number)).catch(() => {})
     }
 
     refreshAvatars().catch((e) => console.log('avatar error:', e.message))
 
-    ;(async () => {
-      for (const a of actions || []) {
-        try { await doAction(a); await relay('/api/relay/action-done', { id: a.id, ok: true }) }
-        catch (e) { await relay('/api/relay/action-done', { id: a.id, ok: false, error: e.message }).catch(() => {}) }
-        await sleep(700)
-      }
-    })().catch(() => {})
+    // One batch at a time per kind: the sync loop ticks every 3s, and
+    // overlapping batches used to double the effective send rate and
+    // break message order.
+    if (!actionsBusy && (actions || []).length) {
+      actionsBusy = true
+      ;(async () => {
+        for (const a of actions) {
+          try { await doAction(a); await relay('/api/relay/action-done', { id: a.id, ok: true }) }
+          catch (e) { await relay('/api/relay/action-done', { id: a.id, ok: false, error: e.message }).catch(() => {}) }
+          await sleep(700)
+        }
+      })().catch(() => {}).finally(() => { actionsBusy = false })
+    }
 
-    ;(async () => {
-      for (const c of commands || []) {
-        try { const result = await doCommand(c); await relay('/api/relay/command-done', { id: c.id, ok: true, result }) }
-        catch (e) { console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message); await relay('/api/relay/command-done', { id: c.id, ok: false, error: e.message }).catch(() => {}) }
-      }
-    })().catch(() => {})
+    if (!commandsBusy && (commands || []).length) {
+      commandsBusy = true
+      ;(async () => {
+        for (const c of commands) {
+          try { const result = await doCommand(c); await relay('/api/relay/command-done', { id: c.id, ok: true, result }) }
+          catch (e) { console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message); await relay('/api/relay/command-done', { id: c.id, ok: false, error: e.message }).catch(() => {}) }
+          await sleep(500)
+        }
+      })().catch(() => {}).finally(() => { commandsBusy = false })
+    }
 
-    // each account sends its own queue, with a random gap between messages
+    // Each account sends its own queue in order, with a human-like random
+    // gap. Bigger queues (broadcast) go slower: bulk bursts are exactly
+    // the pattern WhatsApp bans numbers for.
     const byAcc = {}
     for (const j of jobs) (byAcc[j.account_id] ||= []).push(j)
-    Promise.all(
-      Object.values(byAcc).map(async (list) => {
-        for (const j of list) {
+    for (const [accId, list] of Object.entries(byAcc)) {
+      const queue = sendQueues.get(accId) || []
+      queue.push(...list)
+      sendQueues.set(accId, queue)
+      if (sendingAccounts.has(accId)) continue // worker below drains the queue in order
+      sendingAccounts.add(accId)
+      ;(async () => {
+        while (queue.length) {
+          const j = queue[0]
           try {
             const res = await send(j.account_id, j)
             await relay('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id })
           } catch (e) {
-            await relay('/api/relay/status', { id: j.id, status: 'failed', error: e.message }).catch(() => {})
+            await relay('/api/relay/status', { id: j.id, status: 'failed', error: e.message, retry: !!e.retryable }).catch(() => {})
           }
-          await sleep(1500 + Math.random() * 2500)
+          queue.shift()
+          await sleep(queue.length > 10 ? 5000 + Math.random() * 5000 : 2000 + Math.random() * 3000)
         }
-      })
-    ).catch(() => {})
+      })().catch(() => {}).finally(() => sendingAccounts.delete(accId))
+    }
   } catch (e) {
     console.log('sync error:', e.message)
   }

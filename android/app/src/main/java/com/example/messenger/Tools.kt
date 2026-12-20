@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +27,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Poll
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -90,6 +103,22 @@ private fun digitsOf(s: String): String {
 // ------------------------------------------------------------------ cards for location / contact / poll
 
 @Composable
+private fun SpecialHeader(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, subtitle: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape).background(tint),
+            contentAlignment = Alignment.Center
+        ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(21.dp)) }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.widthIn(max = 205.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
 fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
     val ctx = LocalContext.current
     val data = remember(m.body) { try { JSONObject(m.body) } catch (e: Exception) { JSONObject() } }
@@ -99,8 +128,8 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
             val lng = data.optDouble("lng", 0.0)
             val name = data.optString("name", "")
             Column {
-                Text(name.ifBlank { "Location" }, fontWeight = FontWeight.SemiBold)
-                Text("%.5f, %.5f".format(Locale.US, lat, lng), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SpecialHeader(Icons.Filled.LocationOn, Color(0xFFD32F2F),
+                    name.ifBlank { "Location" }, "%.5f, %.5f".format(Locale.US, lat, lng))
                 TextButton(onClick = {
                     try {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + Uri.encode(name.ifBlank { "Location" }) + ")")))
@@ -114,8 +143,7 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
             val name = data.optString("name", "Contact")
             val num = Regex("TEL[^:]*:([+\\d\\s-]+)").find(data.optString("vcard", ""))?.groupValues?.get(1)?.trim() ?: ""
             Column {
-                Text(name, fontWeight = FontWeight.SemiBold)
-                if (num.isNotBlank()) Text(num, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SpecialHeader(Icons.Filled.Person, Color(0xFF1565C0), name, num)
                 if (digitsOf(num).length >= 10) TextButton(onClick = { onOpenChat(digitsOf(num)) }) { Text("Message") }
             }
         }
@@ -123,8 +151,21 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
             val q = data.optString("q", "Poll")
             val opts = data.optJSONArray("options") ?: JSONArray()
             Column {
-                Text(q, fontWeight = FontWeight.SemiBold)
-                for (i in 0 until opts.length()) Text("\u25CB  " + opts.optString(i), modifier = Modifier.padding(top = 4.dp))
+                SpecialHeader(Icons.Filled.Poll, Color(0xFFEF6C00), q, "Poll")
+                for (i in 0 until opts.length()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
+                    ) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.RadioButtonUnchecked, contentDescription = null,
+                                modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Text(opts.optString(i))
+                        }
+                    }
+                }
                 Text(
                     "Poll (votes are not shown in this app)",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

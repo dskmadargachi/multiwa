@@ -72,6 +72,29 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Poll
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.PhoneMissed
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -222,36 +245,76 @@ fun call(base: String, key: String, method: String, path: String, body: JSONObje
     return text
 }
 
-// ---------- theme (WhatsApp look) ----------
+// ---------- theme (WhatsApp look, premium refresh v1.4) ----------
 private val LightColors = lightColorScheme(
     primary = Color(0xFF008069), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD9FDD3), onPrimaryContainer = Color(0xFF111B21),
-    background = Color.White, onBackground = Color(0xFF111B21),
+    primaryContainer = Color(0xFFD9FDD3), onPrimaryContainer = Color(0xFF0B3D2E),
+    secondary = Color(0xFF00A884), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD9F2EC), onSecondaryContainer = Color(0xFF0B3D2E),
+    tertiary = Color(0xFF25D366), onTertiary = Color(0xFF06301B),
+    background = Color(0xFFF7F8F7), onBackground = Color(0xFF111B21),
     surface = Color.White, onSurface = Color(0xFF111B21),
-    surfaceVariant = Color(0xFFF0F2F5), onSurfaceVariant = Color(0xFF667781),
-    outlineVariant = Color(0xFFE9EDEF), error = Color(0xFFC13F34)
+    surfaceVariant = Color(0xFFF0F2F5), onSurfaceVariant = Color(0xFF5B6B73),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F8F7),
+    surfaceContainer = Color(0xFFF0F2F5), surfaceContainerHigh = Color(0xFFE9EDEF),
+    surfaceContainerHighest = Color(0xFFDFE5E7),
+    outline = Color(0xFFB9C4C9), outlineVariant = Color(0xFFE4E9EB), error = Color(0xFFC13F34)
 )
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF00A884), onPrimary = Color(0xFF0B141A),
-    primaryContainer = Color(0xFF005C4B), onPrimaryContainer = Color(0xFFE9EDEF),
-    background = Color(0xFF111B21), onBackground = Color(0xFFE9EDEF),
+    primary = Color(0xFF00A884), onPrimary = Color(0xFF04241B),
+    primaryContainer = Color(0xFF005C4B), onPrimaryContainer = Color(0xFFD9FDD3),
+    secondary = Color(0xFF25D366), onSecondary = Color(0xFF06301B),
+    secondaryContainer = Color(0xFF1F2C34), onSecondaryContainer = Color(0xFFE9EDEF),
+    tertiary = Color(0xFF53BDEB), onTertiary = Color(0xFF06222E),
+    background = Color(0xFF0B141A), onBackground = Color(0xFFE9EDEF),
     surface = Color(0xFF111B21), onSurface = Color(0xFFE9EDEF),
-    surfaceVariant = Color(0xFF1F2C34), onSurfaceVariant = Color(0xFF8696A0),
-    outlineVariant = Color(0xFF222D34), error = Color(0xFFEE7A70)
+    surfaceVariant = Color(0xFF1F2C34), onSurfaceVariant = Color(0xFF93A5AE),
+    surfaceContainerLowest = Color(0xFF0B141A), surfaceContainerLow = Color(0xFF131E26),
+    surfaceContainer = Color(0xFF1F2C34), surfaceContainerHigh = Color(0xFF26363F),
+    surfaceContainerHighest = Color(0xFF2E424E),
+    outline = Color(0xFF3B4A54), outlineVariant = Color(0xFF222D34), error = Color(0xFFEE7A70)
 )
 
 @Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color(0xFF008069)
+@Composable fun topBarBrush(): Brush = if (isSystemInDarkTheme())
+    Brush.horizontalGradient(listOf(Color(0xFF1B2A33), Color(0xFF142128), Color(0xFF0E3A30)))
+else
+    Brush.horizontalGradient(listOf(Color(0xFF00695C), Color(0xFF008069), Color(0xFF00A884)))
 @Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE9EDEF) else Color.White
 @Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFEFEAE2)
 @Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005C4B) else Color(0xFFD9FDD3)
 @Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color.White
-@Composable fun fabColor() = if (isSystemInDarkTheme()) Color(0xFF00A884) else Color(0xFF00A884)
+@Composable fun fabColor() = Color(0xFF00A884)
+@Composable fun unreadGreen() = if (isSystemInDarkTheme()) Color(0xFF00C853) else Color(0xFF00A884)
 private val ReadBlue = Color(0xFF53BDEB)
+
+// Stable, friendly colours for initial avatars and group sender names.
+private val AvatarPalette = listOf(
+    Color(0xFF008069) to Color.White, Color(0xFF6A4C93) to Color.White,
+    Color(0xFF1565C0) to Color.White, Color(0xFFAD1457) to Color.White,
+    Color(0xFFEF6C00) to Color.White, Color(0xFF2E7D32) to Color.White,
+    Color(0xFF00838F) to Color.White, Color(0xFF5D4037) to Color.White
+)
+fun avatarColors(seed: String): Pair<Color, Color> =
+    AvatarPalette[(seed.hashCode().mod(AvatarPalette.size))]
+@Composable
+fun senderColor(seed: String): Color {
+    val dark = isSystemInDarkTheme()
+    val light = listOf(Color(0xFF008069), Color(0xFF6A4C93), Color(0xFF1565C0), Color(0xFFAD1457), Color(0xFFD84315), Color(0xFF2E7D32))
+    val darkC = listOf(Color(0xFF4CCB84), Color(0xFFB39DDB), Color(0xFF64B5F6), Color(0xFFF48FB1), Color(0xFFFFAB91), Color(0xFF81C784))
+    val list = if (dark) darkC else light
+    return list[seed.hashCode().mod(list.size)]
+}
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
+            medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp),
+            extraLarge = RoundedCornerShape(28.dp)
+        ),
         content = content
     )
 }
@@ -288,15 +351,24 @@ class MainActivity : ComponentActivity() {
 // ---------- pieces ----------
 @Composable
 fun Notice(text: String) {
+    val dark = isSystemInDarkTheme()
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(14.dp),
+        color = if (dark) Color(0xFF2A2415) else Color(0xFFFFF4D6),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, if (dark) Color(0xFF5A4A1F) else Color(0xFFF0D48A)),
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp), tint = stateColor("qr"))
-            Spacer(Modifier.width(10.dp))
-            Text(text, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape)
+                    .background(if (dark) Color(0xFF4A3D16) else Color(0xFFFFE3A3)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(19.dp), tint = stateColor("qr"))
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(text, style = MaterialTheme.typography.bodySmall,
+                color = if (dark) Color(0xFFF5E3B3) else Color(0xFF5C4300))
         }
     }
 }
@@ -338,10 +410,32 @@ fun MsgMeta(m: Msg, out: Boolean) {
 @Composable
 fun DayChip(label: String) {
     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Surface(color = inBubble(), shape = RoundedCornerShape(8.dp), shadowElevation = 1.dp) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+        Surface(color = inBubble(), shape = RoundedCornerShape(10.dp), shadowElevation = 1.dp) {
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
         }
+    }
+}
+
+@Composable
+fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            Modifier.size(88.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(42.dp),
+                tint = MaterialTheme.colorScheme.primary)
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -351,8 +445,8 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
     val out = m.dir == "out"
     // WhatsApp draws a small "tail" on the top corner on the sender's side
     val shape = RoundedCornerShape(
-        topStart = if (out) 8.dp else 0.dp, topEnd = if (out) 0.dp else 8.dp,
-        bottomEnd = 8.dp, bottomStart = 8.dp
+        topStart = if (out) 12.dp else 2.dp, topEnd = if (out) 2.dp else 12.dp,
+        bottomEnd = 12.dp, bottomStart = 12.dp
     )
     val inlineMeta = !m.deleted && m.body.isNotEmpty() && m.mediaKey.isEmpty() && m.mediaType.isEmpty()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (out) Arrangement.End else Arrangement.Start) {
@@ -360,14 +454,14 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
             color = if (out) outBubble() else inBubble(),
             shape = shape,
             shadowElevation = 1.dp,
-            modifier = Modifier.widthIn(max = 300.dp).clip(shape).combinedClickable(onClick = {}, onLongClick = onLong)
+            modifier = Modifier.widthIn(max = 320.dp).clip(shape).combinedClickable(onClick = {}, onLongClick = onLong)
         ) {
-            Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 if (showSender && !out) {
                     Text(
                         m.senderName.ifBlank { if (m.sender.isNotBlank()) "+" + m.sender else "Member" },
                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = senderColor(m.sender.ifBlank { m.senderName })
                     )
                 }
                 if (m.replyText.isNotEmpty() && !m.deleted) {
@@ -389,20 +483,42 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                 }
                 if (m.deleted) {
                     // anti-delete: kept locally, marked deleted
-                    Text(
-                        if (out) "You deleted this message" else "Deleted by sender (kept here)",
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelSmall
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (out) "You deleted this message" else "Deleted by sender (kept here)",
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 }
                 if (m.viewOnce) {
-                    Text(if (m.starred) "Starred - view once (saved here)" else "View once (saved here)", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (m.starred) "Starred - view once (saved here)" else "View once (saved here)", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 if (m.deleted && m.body.isEmpty() && m.mediaKey.isEmpty()) {
                 } else if (m.mediaType == "call") {
-                    Text(m.body, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    // incoming-call notice only (no call buttons: Baileys cannot call)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.PhoneMissed, contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.error)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(m.body, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
                 } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
                     SpecialCard(m, onOpenChat)
                 } else {
@@ -419,9 +535,11 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                 val rx = listOf(m.reaction, m.myReaction).filter { it.isNotEmpty() }.distinct()
                 if (rx.isNotEmpty()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) { Text(rx.joinToString(" "), modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) }
+                        color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.padding(top = 5.dp)
+                    ) { Text(rx.joinToString(" "), modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)) }
                 }
                 if (!inlineMeta) Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) { MsgMeta(m, out) }
                 if (out && m.status == "failed") {
@@ -488,15 +606,27 @@ fun MediaView(m: Msg, url: String, key: String) {
     } else {
         val label = if (m.ptt) "Voice message" else when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; else -> "File" }
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape = RoundedCornerShape(14.dp),
             modifier = Modifier.padding(vertical = 4.dp).clickable(enabled = !busy) { if (m.mediaType == "video") video = true else open() }
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(m.mediaName.ifEmpty { label }, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (failed) "$label expired or unavailable" else if (busy) "Opening..." else if (m.mediaType == "video") "Video - tap to play" else "$label - tap to open",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        when (m.mediaType) { "video" -> Icons.Filled.Videocam; "audio" -> Icons.Filled.Mic; else -> Icons.Filled.Description },
+                        contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(21.dp)
+                    )
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.widthIn(max = 210.dp)) {
+                    Text(m.mediaName.ifEmpty { label }, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (failed) "$label expired or unavailable" else if (busy) "Opening..." else if (m.mediaType == "video") "Video - tap to play" else "$label - tap to open",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -537,11 +667,22 @@ fun Composer(
                 }
             }
             if (recording) {
-                Text("Recording... tap the red square to send", color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+                Surface(color = inBubble(), shape = RoundedCornerShape(14.dp), shadowElevation = 2.dp) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Recording... tap the red square to send", color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             if (attachment.isNotEmpty()) {
-                AssistChip(onClick = onClearAttach, label = { Text("$attachment  (tap to remove)", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                AssistChip(
+                    onClick = onClearAttach,
+                    leadingIcon = { Icon(Icons.Filled.InsertDriveFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    label = { Text("$attachment  (tap to remove)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = inBubble())
+                )
             }
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
@@ -556,18 +697,29 @@ fun Composer(
                         focusedContainerColor = inBubble(), unfocusedContainerColor = inBubble(),
                         focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
                     ),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).shadow(2.dp, RoundedCornerShape(26.dp))
                 )
                 if (canRecord || recording) {
-                    FilledIconButton(onClick = onMic, modifier = Modifier.size(50.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (recording) MaterialTheme.colorScheme.error else fabColor(), contentColor = Color.White)) {
-                        Icon(if (recording) Icons.Filled.Stop else Icons.Filled.Mic, contentDescription = if (recording) "Stop and send voice message" else "Record voice message")
+                    Box(
+                        Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
+                            .background(if (recording) Brush.linearGradient(listOf(Color(0xFFD32F2F), Color(0xFFB71C1C)))
+                                        else Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069))))
+                            .clickable { onMic() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(if (recording) Icons.Filled.Stop else Icons.Filled.Mic, contentDescription = if (recording) "Stop and send voice message" else "Record voice message",
+                            tint = Color.White, modifier = Modifier.size(25.dp))
                     }
                 } else
-                FilledIconButton(onClick = onSend, enabled = canSend, modifier = Modifier.size(50.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = fabColor(), contentColor = Color.White)) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
+                Box(
+                    Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
+                        .background(if (canSend) Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069)))
+                                    else Brush.linearGradient(listOf(Color(0xFF9DB2B9), Color(0xFF7E949C))))
+                        .clickable(enabled = canSend) { onSend() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message",
+                        tint = Color.White, modifier = Modifier.size(24.dp).offset(x = 1.dp))
                 }
             }
         }
@@ -593,10 +745,20 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
             modifier = Modifier.size(size).clip(CircleShape)
         )
     } else {
+        val (bg, fg) = avatarColors(number)
         Box(
-            Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            Modifier.size(size).clip(CircleShape).background(
+                Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))
+            ),
             contentAlignment = Alignment.Center
-        ) { Text(initials, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer) }
+        ) {
+            if (isGroup(number)) {
+                Icon(Icons.Filled.Groups, contentDescription = "Group", tint = fg, modifier = Modifier.size(size * 0.52f))
+            } else {
+                Text(initials, fontWeight = FontWeight.Bold, color = fg,
+                    fontSize = if (size >= 50.dp) 19.sp else 15.sp)
+            }
+        }
     }
 }
 
@@ -605,17 +767,34 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
 fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -> Unit) {
     val unread = c.unread > 0
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(start = 16.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(c.number, c.avatar, url, key, size = 52.dp,
             initials = if (c.name.isNotBlank()) c.name.take(1).uppercase() else if (isGroup(c.number)) "G" else c.number.takeLast(2))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                convTitle(c.number, c.name), style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    convTitle(c.number, c.name), style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                )
+                if (c.pinned) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Filled.PushPin, contentDescription = "Pinned", modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (c.archived) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(6.dp)) {
+                        Text("Archived", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                }
+            }
             Spacer(Modifier.height(2.dp))
             val preview = when (c.mediaType) {
                 "location" -> "Location"; "contact" -> "Contact"; "poll" -> "Poll"
@@ -626,9 +805,26 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -
                     Ticks(c.status)
                     Spacer(Modifier.width(4.dp))
                 }
+                val mediaIcon = when (c.mediaType) {
+                    "image", "sticker" -> Icons.Filled.Photo
+                    "video" -> Icons.Filled.Videocam
+                    "audio" -> Icons.Filled.Mic
+                    "location" -> Icons.Filled.LocationOn
+                    "contact" -> Icons.Filled.Person
+                    "poll" -> Icons.Filled.Poll
+                    "document" -> Icons.Filled.Description
+                    "call" -> Icons.Filled.PhoneMissed
+                    else -> null
+                }
+                if (mediaIcon != null) {
+                    Icon(mediaIcon, contentDescription = null, modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(4.dp))
+                }
                 Text(
                     preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -637,16 +833,17 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 chatListTime(c.ts), style = MaterialTheme.typography.labelSmall,
-                color = if (unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
+                color = if (unread) unreadGreen() else MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (unread) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(5.dp))
                 Box(
-                    Modifier.defaultMinSize(minWidth = 22.dp, minHeight = 22.dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary).padding(horizontal = 5.dp),
+                    Modifier.defaultMinSize(minWidth = 23.dp, minHeight = 23.dp).clip(CircleShape)
+                        .background(unreadGreen()).padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(c.unread.toString(), color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(if (c.unread > 99) "99+" else c.unread.toString(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -665,7 +862,7 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var refresh by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v1.2\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    val logText = remember(refresh) { "MultiWA v1.4\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Log") },
@@ -673,10 +870,11 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
             Column {
                 Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp)) {
+                Box(Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp)) {
                     SelectionContainer {
-                        Text(logText, style = MaterialTheme.typography.bodySmall,
+                        Text(logText, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp, lineHeight = 15.sp,
                             modifier = Modifier.verticalScroll(rememberScrollState()))
                     }
                 }
@@ -717,17 +915,53 @@ fun AccountManager(
 
     ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
-            Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069)))),
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Forum, contentDescription = null, tint = Color.White, modifier = Modifier.size(23.dp)) }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Tap an account to switch", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
 
             LazyColumn(Modifier.heightIn(max = 460.dp)) {
                 items(accounts, key = { it.id }) { a ->
-                    Column {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(
+                            if (a.id == selected) 2.dp else 1.dp,
+                            if (a.id == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                         Row(
                             Modifier.fillMaxWidth().clickable { onSelect(a.id) }.padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatusDot(a.state, 12.dp)
+                            Box {
+                                val (bg, fg) = avatarColors(a.name + a.id)
+                                Box(
+                                    Modifier.size(48.dp).clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(a.name.trim().take(1).uppercase().ifEmpty { "M" },
+                                        fontWeight = FontWeight.Bold, color = fg, fontSize = 19.sp)
+                                }
+                                Box(
+                                    Modifier.align(Alignment.BottomEnd).size(15.dp).clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                        .padding(2.5.dp)
+                                ) { StatusDot(a.state, 10.dp) }
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(a.name, fontWeight = if (a.id == selected) FontWeight.Bold else FontWeight.Normal)
@@ -736,7 +970,15 @@ fun AccountManager(
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (a.id == selected) Icon(Icons.Filled.Check, contentDescription = "Current", tint = MaterialTheme.colorScheme.primary)
+                            if (a.id == selected) {
+                                Box(
+                                    Modifier.size(26.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Check, contentDescription = "Current account",
+                                        tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                                }
+                            }
                             if (a.state == "qr" && a.qr.isNotEmpty()) {
                                 TextButton(onClick = { hidQr = if (a.id in hidQr) hidQr - a.id else hidQr + a.id }) { Icon(Icons.Filled.QrCode2, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (a.id in hidQr) "Link" else "Hide QR") }
                             }
@@ -756,34 +998,48 @@ fun AccountManager(
                                 }
                             }
                         }
-                        Row(Modifier.fillMaxWidth().padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.VisibilityOff, contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
                             Text("Hide online / last seen", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = a.hideOnline, onCheckedChange = { onToggle(a.id, "hide_online", it) })
                         }
-                        Row(Modifier.fillMaxWidth().padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.DoneAll, contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = ReadBlue)
+                            Spacer(Modifier.width(10.dp))
                             Text("Read receipts (blue ticks)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = a.readReceipts, onCheckedChange = { onToggle(a.id, "read_receipts", it) })
                         }
                         if (a.id !in hidQr && a.state == "qr" && a.qr.isNotEmpty()) {
                             val bmp = remember(a.qr) { qrBitmap(a.qr) }
-                            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Image(
-                                    bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
-                                    modifier = Modifier.size(240.dp).clip(RoundedCornerShape(12.dp)).background(Color.White).padding(8.dp)
-                                )
-                                Spacer(Modifier.height(6.dp))
+                            Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    color = Color.White, shape = RoundedCornerShape(20.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shadowElevation = 3.dp
+                                ) {
+                                    Image(
+                                        bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
+                                        modifier = Modifier.size(248.dp).padding(14.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
                                 Text(
                                     "On the phone with WhatsApp: Settings > Linked devices > Link a device, then scan this code from another screen or phone.",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             if (adding) {
                 OutlinedTextField(
                     newName, { newName = it }, singleLine = true, label = { Text("Account name") },
@@ -796,8 +1052,13 @@ fun AccountManager(
                     }) { Text("Add") }
                 }
             } else {
-                TextButton(onClick = { adding = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add account")
+                FilledTonalButton(
+                    onClick = { adding = true },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(8.dp))
+                    Text("Add account", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1110,6 +1371,7 @@ fun MessengerScreen() {
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
+          Box(Modifier.background(topBarBrush())) {
             TopAppBar(
                 navigationIcon = {
                     if (inThread) IconButton(onClick = {
@@ -1139,10 +1401,22 @@ fun MessengerScreen() {
                             )
                         } else if (!inThread) {
                             Row(
-                                Modifier.clip(RoundedCornerShape(8.dp)).clickable { showAccounts = true },
+                                Modifier.clip(RoundedCornerShape(12.dp)).clickable { showAccounts = true }
+                                    .padding(end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(cur?.name ?: "WABaileys", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Box(
+                                    Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.18f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Forum, contentDescription = null,
+                                        tint = topBarText(), modifier = Modifier.size(22.dp))
+                                }
+                                Spacer(Modifier.width(11.dp))
+                                Text(cur?.name ?: "MultiWA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch or manage accounts")
                             }
                         } else Text(
@@ -1240,14 +1514,19 @@ fun MessengerScreen() {
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = topBarColor(), titleContentColor = topBarText(),
+                    containerColor = Color.Transparent, titleContentColor = topBarText(),
                     navigationIconContentColor = topBarText(), actionIconContentColor = topBarText()
                 )
             )
+          }
         },
         floatingActionButton = {
-            if (!inThread && sel != 0 && tab == 0) FloatingActionButton(onClick = { newChat = true; number = ""; msgs = emptyList() }, containerColor = fabColor(), contentColor = Color.White) {
-                Icon(Icons.Filled.Chat, contentDescription = "New chat")
+            if (!inThread && sel != 0 && tab == 0) FloatingActionButton(
+                onClick = { newChat = true; number = ""; msgs = emptyList() },
+                containerColor = fabColor(), contentColor = Color.White,
+                shape = RoundedCornerShape(19.dp), modifier = Modifier.size(60.dp)
+            ) {
+                Icon(Icons.Filled.Chat, contentDescription = "New chat", modifier = Modifier.size(27.dp))
             }
         },
         bottomBar = {
@@ -1283,14 +1562,21 @@ fun MessengerScreen() {
                     (it.mediaType.isEmpty() && it.body.contains(query, ignoreCase = true))
             }).sortedWith(compareByDescending<Conv> { it.pinned }.thenBy { it.archived }.thenByDescending { it.ts })
             if (!inThread && cur != null && !searchOpen) {
-                TabRow(
-                    selectedTabIndex = tab, containerColor = topBarColor(), contentColor = topBarText(),
-                    indicator = { pos -> TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[tab]), color = topBarText()) }
-                ) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, selectedContentColor = topBarText(),
-                        unselectedContentColor = topBarText().copy(alpha = 0.7f), text = { Text("Chats", fontWeight = FontWeight.SemiBold) })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, selectedContentColor = topBarText(),
-                        unselectedContentColor = topBarText().copy(alpha = 0.7f), text = { Text("Status", fontWeight = FontWeight.SemiBold) })
+                Box(Modifier.background(topBarBrush())) {
+                    TabRow(
+                        selectedTabIndex = tab, containerColor = Color.Transparent, contentColor = topBarText(),
+                        indicator = { pos -> TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[tab]), color = topBarText(), height = 3.dp) },
+                        divider = {}
+                    ) {
+                        Tab(selected = tab == 0, onClick = { tab = 0 }, selectedContentColor = topBarText(),
+                            unselectedContentColor = topBarText().copy(alpha = 0.72f),
+                            icon = { Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            text = { Text("Chats", fontWeight = FontWeight.SemiBold) })
+                        Tab(selected = tab == 1, onClick = { tab = 1 }, selectedContentColor = topBarText(),
+                            unselectedContentColor = topBarText().copy(alpha = 0.72f),
+                            icon = { Icon(Icons.Filled.DonutLarge, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            text = { Text("Status", fontWeight = FontWeight.SemiBold) })
+                    }
                 }
             }
             when (cur?.state) {
@@ -1305,11 +1591,19 @@ fun MessengerScreen() {
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            if (error.isEmpty()) "No accounts yet.\nTap + / account menu to add one, then scan its QR code."
-                            else "Starting WhatsApp on this phone…\nFirst start can take a minute. If this stays, log below shows why.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (error.isEmpty()) {
+                            EmptyState(Icons.Filled.Forum, "No accounts yet",
+                                "Tap the account name at the top to add one, then scan its QR code.")
+                        } else {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.height(18.dp))
+                            Text("Starting WhatsApp on this phone…", style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.height(6.dp))
+                            Text("First start can take a minute. If this stays, the log below shows why.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
                         if (error.isNotEmpty()) {
                             Spacer(Modifier.height(16.dp))
                             Text(
@@ -1323,15 +1617,21 @@ fun MessengerScreen() {
                     StatusScreen(url, key, sel)
                 } else if (!inThread) {
                     if (convs.isEmpty()) {
-                        Text(
-                            "No chats on this account yet.\nTap + to start one.",
-                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        EmptyState(Icons.Filled.Chat, "No chats yet",
+                            "Chats on this account will appear here. Tap the green button to start one.",
+                            modifier = Modifier.align(Alignment.Center))
+                    } else if (shownConvs.isEmpty()) {
+                        EmptyState(Icons.Filled.Search, "No matching chats",
+                            "Try a different name or number.",
+                            modifier = Modifier.align(Alignment.Center))
                     } else {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
                             items(shownConvs, key = { it.number }) { c ->
                                 ConvRow(c, url, key, onLong = { chatToDelete = c.number }) { searchOpen = false; query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(start = 82.dp, end = 16.dp)
+                                )
                             }
                         }
                     }
@@ -1362,11 +1662,9 @@ fun MessengerScreen() {
                             }
                         }
                     } else {
-                        Text(
-                            "No messages yet.",
-                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        EmptyState(Icons.Filled.Forum, "No messages yet",
+                            "Send the first message below.",
+                            modifier = Modifier.align(Alignment.Center))
                     }
                 } else {
                     // newest message at the bottom
@@ -1402,12 +1700,36 @@ fun MessengerScreen() {
             onDismissRequest = { attachMenu = false },
             title = { Text("Attach") },
             text = {
-                Column {
-                    TextButton(onClick = { attachMenu = false; picker.launch("*/*") }) { Text("Photo, video, document or file") }
-                    TextButton(onClick = { attachMenu = false; picker.launch("image/webp") }) { Text("Sticker (WebP)") }
-                    TextButton(onClick = { attachMenu = false; tool = "location" }) { Text("Location") }
-                    TextButton(onClick = { attachMenu = false; tool = "contact" }) { Text("Contact") }
-                    TextButton(onClick = { attachMenu = false; tool = "poll" }) { Text("Poll") }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val tiles = listOf(
+                        Triple(Icons.Filled.Photo, "Photo, video, document or file", Color(0xFF7C4DFF)),
+                        Triple(Icons.Filled.EmojiEmotions, "Sticker (WebP)", Color(0xFF00A884)),
+                        Triple(Icons.Filled.LocationOn, "Location", Color(0xFFD32F2F)),
+                        Triple(Icons.Filled.Person, "Contact", Color(0xFF1565C0)),
+                        Triple(Icons.Filled.Poll, "Poll", Color(0xFFEF6C00))
+                    )
+                    tiles.forEachIndexed { i, (icon, label, tint) ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                                attachMenu = false
+                                when (i) {
+                                    0 -> picker.launch("*/*")
+                                    1 -> picker.launch("image/webp")
+                                    2 -> tool = "location"
+                                    3 -> tool = "contact"
+                                    else -> tool = "poll"
+                                }
+                            }.padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape).background(tint),
+                                contentAlignment = Alignment.Center
+                            ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+                            Spacer(Modifier.width(14.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { attachMenu = false }) { Text("Close") } }
@@ -1570,8 +1892,8 @@ fun MessengerScreen() {
                             TextButton(onClick = { actionMsg = null; replyTo = null; editing = m; text = m.body }) { Icon(Icons.Filled.Edit, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Edit") }
                         }
                     }
-                    TextButton(onClick = { actionMsg = null; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/star", JSONObject().put("id", m.id)) }; tick++ } catch (ex: Exception) { error = ex.message ?: "Could not star" } } }) { Text(if (m.starred) "Unstar" else "Star") }
-                    TextButton(onClick = { forwardMsg = m; actionMsg = null }) { Text("Forward") }
+                    TextButton(onClick = { actionMsg = null; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/star", JSONObject().put("id", m.id)) }; tick++ } catch (ex: Exception) { error = ex.message ?: "Could not star" } } }) { Icon(Icons.Filled.Star, contentDescription = null); Spacer(Modifier.width(8.dp)); Text(if (m.starred) "Unstar" else "Star") }
+                    TextButton(onClick = { forwardMsg = m; actionMsg = null }) { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Forward") }
                     TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Icon(Icons.Filled.Delete, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Delete for me") }
                     if (mine && sentOk && !m.deleted) {
                         TextButton(onClick = {

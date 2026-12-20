@@ -37,6 +37,13 @@ function writeStatus(){ try{ const tmp=STATUS+'.tmp';
 process.on('unhandledRejection', e=>{ lastErr=String(e&&e.message||e); log('unhandled:',lastErr); writeStatus(); });
 process.on('uncaughtException', e=>{ lastErr=String(e&&e.message||e); log('uncaught:',lastErr); writeStatus(); });
 setInterval(writeStatus, 10000); writeStatus();
+// Keep bridge.log bounded (it grew forever): trim to the last 256 KB
+// whenever it passes 2 MB, checked hourly and once at startup.
+function trimLog(){ try{ const st=fs.statSync(LOG); if(st.size>2*1024*1024){
+  const fd=fs.openSync(LOG,'r'); const buf=Buffer.alloc(256*1024);
+  fs.readSync(fd,buf,0,buf.length,st.size-buf.length); fs.closeSync(fd);
+  fs.writeFileSync(LOG,buf); } }catch{} }
+trimLog(); setInterval(trimLog, 3600000);
 // control.json stop (NodeService.onDestroy) -> exit process for fresh restart
 setInterval(()=>{ try{ const j=JSON.parse(fs.readFileSync(path.join(DIR,'control.json'),'utf8'));
   if(j.action==='stop'){ log('stop control, exiting'); process.exit(0);} }catch{} }, 2000);

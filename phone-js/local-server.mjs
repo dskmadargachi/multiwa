@@ -12,13 +12,20 @@ fs.mkdirSync(MEDIA_DIR, { recursive: true })
 const DB_FILE = path.join(DATA, 'db.json')
 
 let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], presence: [], presence_watch: [], actions: [], commands: [] }
-try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } } catch {}
-let saveTimer = null
+try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } }
+catch {
+  // A corrupt db.json must not silently wipe every account/chat: fall back
+  // to the last backup snapshot.
+  try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE + '.bak', 'utf8')) }; console.log('db.json unreadable, restored from backup') } catch {}
+}
+let saveTimer = null, lastBak = 0
 function save() {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    try { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE) }
-    catch (e) { console.log('db save error:', e.message) }
+    try {
+      fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE)
+      if (Date.now() - lastBak > 60000) { lastBak = Date.now(); fs.copyFileSync(DB_FILE, DB_FILE + '.bak') }
+    } catch (e) { console.log('db save error:', e.message) }
   }, 150)
 }
 const nextId = (t) => (db.seq[t] = (db.seq[t] || 0) + 1)
@@ -48,7 +55,7 @@ function putMedia(buf, name, mime) {
 function delMedia(k) { if (!k) return; try { fs.unlinkSync(mediaPath(k)) } catch {} try { fs.unlinkSync(mediaPath(k) + '.json') } catch {} }
 const mediaExists = (k) => !!k && fs.existsSync(mediaPath(k))
 
-const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'sender', 'sender_name']
+const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'starred', 'sender', 'sender_name']
 const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
 const accById = (id) => db.accounts.find((a) => a.id === Number(id))
 
@@ -136,9 +143,12 @@ function handle(req, res, url, raw) {
       if (m.account_id !== acc || m.number === 'status') continue
       if (!latest.has(m.number) || latest.get(m.number).id < m.id) latest.set(m.number, m)
     }
+    const unreadBy = new Map()
+    for (const u of db.messages)
+      if (u.account_id === acc && u.direction === 'in' && !u.read_at) unreadBy.set(u.number, (unreadBy.get(u.number) || 0) + 1)
     const convs = [...latest.values()].sort((a, b) => b.id - a.id).map((m) => ({
       number: m.number, body: m.body, direction: m.direction, media_type: m.media_type, ts: m.created_at,
-      unread: db.messages.filter((u) => u.account_id === acc && u.number === m.number && u.direction === 'in' && !u.read_at).length,
+      unread: unreadBy.get(m.number) || 0,
       pinned: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.pinned,
       archived: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.archived,
       avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.number)?.media_key || null,
@@ -162,6 +172,7 @@ function handle(req, res, url, raw) {
     if (!num || !Number(body.account)) return json({ error: 'account and number required' }, 400)
     const acc = accById(body.account)
     const unread = db.messages.filter((m) => m.account_id === Number(body.account) && m.number === num && m.direction === 'in' && !m.read_at)
+    if (!unread.length) return json({ ok: true })
     for (const m of unread) m.read_at = now
     // blue ticks only if this account's read-receipts toggle is ON
     if (acc && acc.read_receipts !== false && num !== 'status') {
@@ -221,8 +232,9 @@ function handle(req, res, url, raw) {
     const acc = Number(url.searchParams.get('account')) || 0
     const num = norm(url.searchParams.get('number'))
     if (!acc || !num) return json({ error: 'account and number required' }, 400)
-    db.presence_watch = db.presence_watch.filter((w) => !(w.account_id === acc && w.number === num))
-    db.presence_watch.push({ account_id: acc, number: num, until: now + 90000 }); save()
+    const watch = db.presence_watch.find((w) => w.account_id === acc && w.number === num)
+    if (watch) { if (watch.until - now < 60000) { watch.until = now + 90000; save() } }
+    else { db.presence_watch.push({ account_id: acc, number: num, until: now + 90000 }); save() }
     const r = db.presence.find((x) => x.account_id === acc && x.number === num)
     let state = 'unknown'
     if (r) {
@@ -365,7 +377,7 @@ function handle(req, res, url, raw) {
     db.messages.push(f); save(); return json({ ok: true, id: f.id })
   }
   if (req.method === 'POST' && p === '/api/broadcast') {
-    const acc = accById(body.account); const nums = (Array.isArray(body.numbers) ? body.numbers : []).map(norm).filter((n) => n.length >= 10).slice(0, 256)
+    const acc = accById(body.account); const nums = (Array.isArray(body.numbers) ? body.numbers : []).map(norm).filter((n) => n.length >= 10).slice(0, 100)
     const msg = String(body.message || '').slice(0, 4000)
     if (!acc || !nums.length || !msg) return json({ error: 'account, numbers and message required' }, 400)
     for (const n of nums) db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'out', number: n,
@@ -420,6 +432,12 @@ function handle(req, res, url, raw) {
       commands = pc.map((c) => ({ id: c.id, account_id: c.account_id, kind: c.kind, payload: c.payload || {} }))
     }
     db.presence_watch = db.presence_watch.filter((w) => w.until >= now)
+    if (now - (db.last_cleanup || 0) > 3600000) {
+      db.last_cleanup = now
+      const weekAgo = now - 7 * 24 * 3600 * 1000
+      db.actions = db.actions.filter((a) => a.status === 'pending' || a.status === 'sending' || a.created_at >= weekAgo)
+      db.commands = db.commands.filter((c) => c.status === 'pending' || c.status === 'sending' || c.created_at >= weekAgo)
+    }
     save()
     return json({ accounts, jobs, watch: db.presence_watch.map((w) => ({ account_id: w.account_id, number: w.number })), actions, commands })
   }
@@ -469,8 +487,13 @@ function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/relay/status') {
     if (!['sent', 'failed'].includes(body.status)) return json({ error: 'bad status' }, 400)
     const m = db.messages.find((x) => x.id === Number(body.id) && x.direction === 'out')
-    if (m) { m.status = body.status; m.error = body.error ? String(body.error).slice(0, 300) : null
-      m.updated_at = now; if (body.wa_id) m.wa_id = String(body.wa_id).slice(0, 80); save() }
+    if (m) {
+      if (body.status === 'failed' && body.retry && (m.attempts || 0) < 5) {
+        m.attempts = (m.attempts || 0) + 1; m.status = 'pending'
+      } else m.status = body.status
+      m.error = body.error ? String(body.error).slice(0, 300) : null
+      m.updated_at = now; if (body.wa_id) m.wa_id = String(body.wa_id).slice(0, 80); save()
+    }
     return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/command-done') {
@@ -502,6 +525,8 @@ function handle(req, res, url, raw) {
     if (!inNum) return json({ error: 'bad number' }, 400)
     const acc = accById(body.account)
     if (!acc) return json({ error: 'unknown account' }, 400)
+    if (body.wa_id && db.messages.some((m) => m.account_id === acc.id && m.wa_id === String(body.wa_id)))
+      return json({ ok: true, duplicate: true })
     db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'in', number: inNum,
       body: String(body.body || '').slice(0, 4000), status: 'received', created_at: now, updated_at: now,
       media_key: body.media_key || null, media_type: body.media_type || null, media_name: body.media_name || null,
@@ -511,8 +536,9 @@ function handle(req, res, url, raw) {
       sender: body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null,
       sender_name: body.sender_name ? String(body.sender_name).slice(0, 60) : null, view_once: body.view_once ? 1 : 0, read_at: null })
     if (inNum !== 'status' && body.chat_name) {
-      db.chat_meta = db.chat_meta.filter((c) => !(c.account_id === acc.id && c.number === inNum))
-      db.chat_meta.push({ account_id: acc.id, number: inNum, name: String(body.chat_name).slice(0, 80), updated_at: now })
+      let c = db.chat_meta.find((x) => x.account_id === acc.id && x.number === inNum)
+      if (!c) { c = { account_id: acc.id, number: inNum }; db.chat_meta.push(c) }
+      c.name = String(body.chat_name).slice(0, 80); c.updated_at = now
     }
     save(); return json({ ok: true })
   }
@@ -522,8 +548,9 @@ function handle(req, res, url, raw) {
     for (const g of body.groups.slice(0, 300)) {
       const gid = norm('g:' + String(g.id || '').split('@')[0])
       if (gid.length < 8) continue
-      db.chat_meta = db.chat_meta.filter((c) => !(c.account_id === accId && c.number === gid))
-      db.chat_meta.push({ account_id: accId, number: gid, name: String(g.name || '').slice(0, 80), updated_at: now })
+      let c = db.chat_meta.find((x) => x.account_id === accId && x.number === gid)
+      if (!c) { c = { account_id: accId, number: gid }; db.chat_meta.push(c) }
+      c.name = String(g.name || '').slice(0, 80); c.updated_at = now
     }
     save(); return json({ ok: true })
   }

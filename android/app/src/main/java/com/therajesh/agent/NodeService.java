@@ -18,6 +18,8 @@ public class NodeService extends Service {
   private android.net.wifi.WifiManager.WifiLock wifi;
   private final Handler h = new Handler(Looper.getMainLooper());
   private boolean startedOnce = false;
+  private long startedAt = 0;
+  private int healthFails = 0;
 
   public IBinder onBind(Intent i) { return null; }
   public static void start(Context c) {
@@ -53,6 +55,7 @@ public class NodeService extends Service {
     }
     if (startedOnce) return START_STICKY;   // duplicate start: Node already running in this process
     startedOnce = true;
+    startedAt = System.currentTimeMillis();
     try {  // keep CPU awake so the WhatsApp socket survives screen-off (battery cost)
       PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
       wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rajesh:whatsapp");
@@ -73,8 +76,44 @@ public class NodeService extends Service {
     } catch (Exception ignored) {}
     NodeBridge.start(this);
 
-    h.postDelayed(new Runnable() { public void run() { refreshNote(); h.postDelayed(this, 15000); } }, 15000);
+    h.postDelayed(new Runnable() { public void run() { refreshNote(); healthCheck(); h.postDelayed(this, 15000); } }, 15000);
     return START_STICKY;
+  }
+
+  // Watchdog: if the embedded Node process hangs or dies while this
+  // service stays alive, WhatsApp would silently stay offline forever.
+  // Probe the on-phone local server; after ~1 minute of failures (and a
+  // 90s grace period at startup for extraction/first boot), restart the
+  // whole :node process so Baileys reconnects by itself.
+  private void healthCheck() {
+    if (System.currentTimeMillis() - startedAt < 90000) return;
+    new Thread(new Runnable() { public void run() {
+      boolean ok = false;
+      java.net.HttpURLConnection c = null;
+      try {
+        c = (java.net.HttpURLConnection) new java.net.URL("http://127.0.0.1:18765/").openConnection();
+        c.setConnectTimeout(3000); c.setReadTimeout(3000);
+        ok = c.getResponseCode() == 200;
+      } catch (Exception ignored) {
+      } finally { if (c != null) c.disconnect(); }
+      if (ok) { healthFails = 0; return; }
+      healthFails++;
+      try { NodeBridge.appendBridgeLog(NodeService.this, "watchdog: local server not answering (" + healthFails + ")"); } catch (Throwable ignored) {}
+      if (healthFails >= 4) {
+        healthFails = 0;
+        try {
+          Intent i = new Intent(NodeService.this, NodeService.class);
+          PendingIntent pi = PendingIntent.getService(NodeService.this, 9, i,
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+          AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+          if (am != null) am.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 4000, pi);
+        } catch (Exception ignored) {}
+        stopSelf();
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+          public void run() { android.os.Process.killProcess(android.os.Process.myPid()); }
+        }, 2500);
+      }
+    } }).start();
   }
 
   private void refreshNote() {
