@@ -40,8 +40,65 @@ setInterval(writeStatus, 10000); writeStatus();
 // control.json stop (NodeService.onDestroy) -> exit process for fresh restart
 setInterval(()=>{ try{ const j=JSON.parse(fs.readFileSync(path.join(DIR,'control.json'),'utf8'));
   if(j.action==='stop'){ log('stop control, exiting'); process.exit(0);} }catch{} }, 2000);
+
+// Android Agent lesson (wa-baileys.js): embedded Node 18.20.4 without ICU.
+// whatsapp-rust-bridge does new TextDecoder('utf-8',{fatal:true}) at import
+// and throws on the phone, killing Baileys import before any QR, while the
+// local server still runs -> account forever "offline", no QR. Install the
+// same polyfills BEFORE importing relay/Baileys.
+function installNode18Polyfills(){
+  try{ const NativeTD=globalThis.TextDecoder; let ok=false;
+    try{ new NativeTD('utf-8',{ignoreBOM:true,fatal:true}); ok=true; }catch{}
+    if(!ok){
+      const validUtf8=(b,allowIncomplete)=>{ for(let i=0;i<b.length;){ const c=b[i];
+        if(c<0x80){i++;continue;} let need,min;
+        if((c&0xe0)===0xc0){need=1;min=0x80;} else if((c&0xf0)===0xe0){need=2;min=0x800;}
+        else if((c&0xf8)===0xf0){need=3;min=0x10000;} else return -1;
+        if(i+need>=b.length) return allowIncomplete?i:-1;
+        let cp=c&(0x7f>>(need+1));
+        for(let j=1;j<=need;j++){ if((b[i+j]&0xc0)!==0x80) return -1; cp=(cp<<6)|(b[i+j]&0x3f); }
+        if(cp<min||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff)) return -1; i+=need+1; } return b.length; };
+      class TextDecoderNoICU{ constructor(label='utf-8',opts={}){ this.encoding=String(label).toLowerCase();
+          this.fatal=!!(opts&&opts.fatal); this.ignoreBOM=!!(opts&&opts.ignoreBOM); this._pending=new Uint8Array(0);
+          try{ this._inner=new NativeTD(label,{ignoreBOM:this.ignoreBOM}); }catch{ this._inner=new NativeTD('utf-8'); } }
+        decode(input,opts={}){ if(input===undefined){ this._pending=new Uint8Array(0); return ''; }
+          let bytes=input instanceof Uint8Array?input:ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
+          if(this._pending.length){ const m=new Uint8Array(this._pending.length+bytes.length); m.set(this._pending); m.set(bytes,this._pending.length); bytes=m; this._pending=new Uint8Array(0); }
+          const stream=!!(opts&&opts.stream);
+          if(this.fatal&&/utf-?8/.test(this.encoding)){ const ok2=validUtf8(bytes,stream);
+            if(ok2<0) throw new TypeError('The encoded data was not valid for encoding utf-8');
+            if(stream&&ok2<bytes.length){ this._pending=bytes.slice(ok2); bytes=bytes.slice(0,ok2); } }
+          let out=this._inner.decode(bytes);
+          if(!this.ignoreBOM&&out.charCodeAt(0)===0xfeff) out=out.slice(1); return out; } }
+      Object.defineProperty(globalThis,'TextDecoder',{value:TextDecoderNoICU,configurable:true,writable:true});
+    }
+  }catch(e){ log('TextDecoder polyfill failed:',e.message); }
+  try{ const wc=require('node:crypto').webcrypto;
+    if(wc&&wc.subtle&&globalThis.crypto!==wc) Object.defineProperty(globalThis,'crypto',{value:wc,configurable:true,writable:true}); }catch{}
+  try{
+    if(typeof globalThis.atob!=='function') globalThis.atob=(x)=>Buffer.from(String(x),'base64').toString('binary');
+    if(typeof globalThis.btoa!=='function') globalThis.btoa=(x)=>Buffer.from(String(x),'binary').toString('base64');
+    if(typeof URL.canParse!=='function') URL.canParse=(u,b)=>{ try{ new URL(u,b); return true; }catch{ return false; } };
+    const A=Array.prototype;
+    if(!A.toSorted) A.toSorted=function(f){ return [...this].sort(f); };
+    if(!A.toReversed) A.toReversed=function(){ return [...this].reverse(); };
+    if(!A.toSpliced) A.toSpliced=function(...a){ const c=[...this]; c.splice(...a); return c; };
+    if(!A.findLast) A.findLast=function(f,t){ for(let i=this.length-1;i>=0;i--) if(f.call(t,this[i],i,this)) return this[i]; return undefined; };
+    if(!A.findLastIndex) A.findLastIndex=function(f,t){ for(let i=this.length-1;i>=0;i--) if(f.call(t,this[i],i,this)) return i; return -1; };
+    if(!Promise.withResolvers) Promise.withResolvers=function(){ let resolve,reject; const promise=new Promise((res,rej)=>{resolve=res;reject=rej;}); return {promise,resolve,reject}; };
+    if(!Object.groupBy) Object.groupBy=function(items,cb){ const o=Object.create(null); let i=0; for(const v of items){ const k=cb(v,i++); (o[k]||(o[k]=[])).push(v); } return o; };
+    if(typeof Symbol!=='undefined'&&typeof Symbol.dispose!=='symbol') Symbol.dispose=Symbol.for('Symbol.dispose');
+    if(typeof Symbol!=='undefined'&&typeof Symbol.asyncDispose!=='symbol') Symbol.asyncDispose=Symbol.for('Symbol.asyncDispose');
+  }catch{}
+  // WASM SIMD probe (Agent): if SIMD validates but cannot compile, force
+  // whatsapp-rust-bridge non-SIMD build before Baileys import.
+  try{ const simd=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]);
+    if(WebAssembly.validate(simd)){ try{ new WebAssembly.Module(simd); }catch{ process.env.WHATSAPP_RUST_BRIDGE_FORCE_NOSIMD='1'; log('WASM SIMD compile failed, forcing no-SIMD'); } }
+  }catch{}
+}
+
 (async () => {
-  if (!globalThis.crypto) { try { globalThis.crypto = require('node:crypto').webcrypto; } catch {} }
+  installNode18Polyfills();
   log('MultiWA phone Node starting', process.version, 'data', DATA, 'tmp', TMP_DIR);
   const srv = await import('./local-server.mjs');
   await srv.startLocalServer(18765);

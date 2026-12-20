@@ -3,6 +3,8 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
+  Browsers,
   downloadMediaMessage,
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
@@ -141,42 +143,71 @@ async function applyPresence(id, s) {
   // last-seen privacy follows the same toggle (WhatsApp privacy setting)
   try { if (s.sock.updatePrivacySettings) await s.sock.updatePrivacySettings({ lastSeen: s.hideOnline ? 'none' : 'all' }) } catch {}
 }
+async function fetchVersion() {
+  // Android Agent lesson: fetchLatestBaileysVersion has NO timeout; if DNS/TLS
+  // stalls on the phone, startSession hung forever, session stayed "offline"
+  // and no QR ever appeared (sync loop never retries an existing session).
+  // Prefer live WA Web revision, 8s cap each, fall back to built-in version.
+  let version
+  for (const [label, fn] of [['WA Web', fetchLatestWaWebVersion], ['Baileys', fetchLatestBaileysVersion]]) {
+    if (typeof fn !== 'function') continue
+    try {
+      const r = await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timed out after 8s')), 8000))])
+      if (r?.version && r.isLatest) { console.log(`WA version ${r.version.join('.')} (${label})`); return r.version }
+      if (r?.version && !version) version = r.version
+    } catch (e) { console.log(`${label} version fetch failed: ${e.message}`) }
+  }
+  return version
+}
 async function startSession(id, name) {
   let s = sessions.get(id)
   if (!s) {
-    s = { sock: null, status: 'offline', qr: null, stopped: false, name, hideOnline: false, readReceipts: true }
+    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, error: '' }
     sessions.set(id, s)
   }
+  if (s.starting) return
+  s.starting = true; s.status = 'connecting'; s.error = ''
+  try {
+  fs.mkdirSync(authDir(id), { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(authDir(id))
-  const { version } = await fetchLatestBaileysVersion()
+  const version = await fetchVersion()
   const sock = makeWASocket({
-    version,
+    ...(version ? { version } : {}),
     auth: state,
     logger: pino({ level: 'silent' }),
-    browser: [s.name || `MultiWA ${id}`, 'Chrome', '1.0.0'], // shows in Linked devices
+    // Standard tuple like Android Agent: custom OS name (account name) can
+    // make WhatsApp reject/close before sending a QR.
+    browser: (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
     markOnlineOnConnect: !s.hideOnline, // hide-online toggle
+    printQRInTerminal: false, syncFullHistory: false, generateHighQualityLinkPreview: false,
+    connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock
+  console.log(`[${id}] socket created - waiting for QR`)
 
   sock.ev.on('creds.update', saveCreds)
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (s.sock !== sock) return // old socket
-    if (qr) { s.status = 'qr'; s.qr = qr }
+    if (qr) { s.status = 'qr'; s.qr = qr; s.error = ''; console.log(`[${id}] QR ready`) }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; console.log(`[${id}] connected`)
+      s.status = 'online'; s.qr = null; s.error = ''; console.log(`[${id}] connected`)
       applyPresence(id, s)
       syncGroups(id, sock).catch(() => {})
       s.groupTimer && clearInterval(s.groupTimer)
       s.groupTimer = setInterval(() => syncGroups(id, sock).catch(() => {}), 30 * 60 * 1000)
     }
     if (connection === 'close') {
-      s.status = 'offline'
-      if (s.stopped) return
       const code = lastDisconnect?.error?.output?.statusCode
+      const detail = 'code ' + code + (lastDisconnect?.error?.message ? ': ' + lastDisconnect.error.message : '')
+      console.log(`[${id}] connection closed - ${detail}`)
+      s.status = 'connecting'; s.qr = null; s.error = detail
+      if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
         fs.rmSync(authDir(id), { recursive: true, force: true })
         setTimeout(() => startSession(id, s.name), 1000) // fresh QR
+      } else if (code === DisconnectReason.restartRequired) {
+        setTimeout(() => startSession(id, s.name), 500) // normal after QR scan
       } else {
         setTimeout(() => startSession(id, s.name), 3000)
       }
@@ -303,6 +334,12 @@ async function startSession(id, name) {
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
   })
+  } catch (e) {
+    // Never leave a dead session blocking retry: log, mark error, retry.
+    s.status = 'connecting'; s.error = e.message || String(e)
+    console.log(`[${id}] start error: ${s.error} - retry in 5s`)
+    if (!s.stopped) setTimeout(() => startSession(id, s.name), 5000)
+  } finally { s.starting = false }
 }
 
 // fetch profile pictures for numbers the Worker says are missing/stale (max 5 per cycle)
@@ -501,7 +538,7 @@ async function send(id, job) {
 while (true) {
   try {
     const states = {}
-    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null }
+    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '' }
 
     const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states })
     const wanted = new Set(accounts.map((a) => String(a.id)))

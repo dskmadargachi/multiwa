@@ -83,7 +83,7 @@ function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/accounts') {
     return json({ accounts: db.accounts.slice().sort((a, b) => a.id - b.id).map((a) => {
       const state = a.relay_seen && now - a.relay_seen < LIVE_MS ? a.status : 'offline'
-      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }
+      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }
     }) })
   }
   if (req.method === 'POST' && p === '/api/accounts') {
@@ -386,7 +386,7 @@ function handle(req, res, url, raw) {
     const states = body.states || {}
     for (const [id, st] of Object.entries(states)) {
       const a = accById(id); if (!a) continue
-      a.status = st.status; a.qr = st.qr || null; a.relay_seen = now
+      a.status = st.status; a.qr = st.qr || null; a.error = st.error || ''; a.relay_seen = now
     }
     const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
       .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }))

@@ -37,6 +37,11 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,7 +97,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.Calendar
 
-data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true)
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val error: String = "")
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
@@ -654,6 +659,43 @@ fun qrBitmap(text: String, size: Int = 640): Bitmap {
     return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
 }
 
+@Composable
+fun LogDialog(statusText: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var refresh by remember { mutableIntStateOf(0) }
+    var copied by remember { mutableStateOf(false) }
+    val logText = remember(refresh) { "MultiWA v1.2\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Log") },
+        text = {
+            Column {
+                Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp)) {
+                    SelectionContainer {
+                        Text(logText, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.verticalScroll(rememberScrollState()))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { clipboard.setText(AnnotatedString(logText)); copied = true }) {
+                Text(if (copied) "Copied" else "Copy Log")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { refresh++; copied = false }) { Text("Refresh") }
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountManager(
@@ -670,6 +712,8 @@ fun AccountManager(
     var confirmLogout by remember { mutableStateOf<Acc?>(null) }
     var menuFor by remember { mutableStateOf<Int?>(null) }
     var openQr by remember { mutableStateOf<Int?>(null) }
+    var hidQr by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var showLog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
@@ -688,13 +732,13 @@ fun AccountManager(
                             Column(Modifier.weight(1f)) {
                                 Text(a.name, fontWeight = if (a.id == selected) FontWeight.Bold else FontWeight.Normal)
                                 Text(
-                                    when (a.state) { "online" -> "Online"; "qr" -> "Needs linking - tap Link"; else -> "Offline" },
+                                    when (a.state) { "online" -> "Online"; "qr" -> "Scan the QR below to link"; "connecting" -> "Connecting to WhatsApp… QR coming" + if (a.error.isNotEmpty()) " (" + a.error + ")" else ""; else -> "Offline - starting…" },
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (a.id == selected) Icon(Icons.Filled.Check, contentDescription = "Current", tint = MaterialTheme.colorScheme.primary)
                             if (a.state == "qr" && a.qr.isNotEmpty()) {
-                                TextButton(onClick = { openQr = if (openQr == a.id) null else a.id }) { Icon(Icons.Filled.QrCode2, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (openQr == a.id) "Hide QR" else "Link") }
+                                TextButton(onClick = { hidQr = if (a.id in hidQr) hidQr - a.id else hidQr + a.id }) { Icon(Icons.Filled.QrCode2, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (a.id in hidQr) "Link" else "Hide QR") }
                             }
                             Box {
                                 IconButton(onClick = { menuFor = a.id }) { Icon(Icons.Filled.MoreVert, contentDescription = "Account options") }
@@ -702,6 +746,7 @@ fun AccountManager(
                                     DropdownMenuItem(text = { Text("Profile") }, onClick = { menuFor = null; onProfile(a.id) }, leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name }, leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") }, leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Log") }, onClick = { menuFor = null; showLog = true }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
                                     DropdownMenuItem(
                                         text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
@@ -719,7 +764,7 @@ fun AccountManager(
                             Text("Read receipts (blue ticks)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = a.readReceipts, onCheckedChange = { onToggle(a.id, "read_receipts", it) })
                         }
-                        if (openQr == a.id && a.state == "qr" && a.qr.isNotEmpty()) {
+                        if (a.id !in hidQr && a.state == "qr" && a.qr.isNotEmpty()) {
                             val bmp = remember(a.qr) { qrBitmap(a.qr) }
                             Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Image(
@@ -758,6 +803,10 @@ fun AccountManager(
         }
     }
 
+    if (showLog) LogDialog(
+        statusText = if (accounts.isEmpty()) "No accounts" else accounts.joinToString("\n") { it.name + ": " + it.state + if (it.error.isNotEmpty()) " (" + it.error + ")" else "" },
+        onClose = { showLog = false }
+    )
     renaming?.let { a ->
         AlertDialog(
             onDismissRequest = { renaming = null },
@@ -811,6 +860,7 @@ fun MessengerScreen() {
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var listMenu by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
     var tool by remember { mutableStateOf("") }                    // location | contact | poll | newgroup
     var showGroupInfo by remember { mutableStateOf(false) }
@@ -880,7 +930,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 accounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true)) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optString("error", "")) }
                 }
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
@@ -1116,6 +1166,7 @@ fun MessengerScreen() {
                                     when (cur.state) {
                                         "online" -> "${cur.name} is online"
                                         "qr" -> "${cur.name} needs linking"
+                                        "connecting" -> "${cur.name} is connecting…"
                                         else -> "${cur.name} is offline"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
@@ -1162,6 +1213,8 @@ fun MessengerScreen() {
                                     scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } })
                                 DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
                                     scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } })
+                                DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
                                     leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) })
                             }
@@ -1175,6 +1228,8 @@ fun MessengerScreen() {
                             DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
                                 DropdownMenuItem(text = { Text("Accounts") }, onClick = { listMenu = false; showAccounts = true },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" })
                                 DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" })
                                 DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" })
@@ -1240,6 +1295,7 @@ fun MessengerScreen() {
             }
             when (cur?.state) {
                 "qr" -> Notice("This account needs linking. Tap the account name at the top, then Link, and scan the QR code.")
+                "connecting" -> Notice("Connecting to WhatsApp… QR code is coming. Tap the account name at the top to see it.")
                 "offline" -> Notice("This account is offline. Messages wait in the queue until the relay is running.")
             }
 
@@ -1403,6 +1459,12 @@ fun MessengerScreen() {
         )
     }
     profileFor?.let { id -> ProfileDialog(url, key, id) { profileFor = null } }
+
+    if (showLog) LogDialog(
+        statusText = (cur?.let { it.name + ": " + it.state + if (it.error.isNotEmpty()) " (" + it.error + ")" else "" } ?: "No account selected") +
+            if (error.isNotEmpty()) "\n" + error else "",
+        onClose = { showLog = false }
+    )
 
     if (showAccounts) {
         AccountManager(
