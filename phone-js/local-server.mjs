@@ -1,0 +1,548 @@
+// Local replacement for the Cloudflare Worker: same HTTP API, but runs
+// INSIDE the phone (embedded Node) and stores everything in app-private
+// files. No Cloudflare, no external server. Bound to 127.0.0.1 only.
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+
+const DATA = process.env.DATA_DIR || path.join(process.cwd(), 'data')
+const MEDIA_DIR = path.join(DATA, 'media')
+fs.mkdirSync(MEDIA_DIR, { recursive: true })
+const DB_FILE = path.join(DATA, 'db.json')
+
+let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], presence: [], presence_watch: [], actions: [], commands: [] }
+try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } } catch {}
+let saveTimer = null
+function save() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    try { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE) }
+    catch (e) { console.log('db save error:', e.message) }
+  }, 150)
+}
+const nextId = (t) => (db.seq[t] = (db.seq[t] || 0) + 1)
+
+export const APP_KEY = 'local-app'
+export const RELAY_KEY = 'local-relay'
+const LIVE_MS = 30000
+const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
+const COMMANDS = ['group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing']
+const DEFAULT_CC = process.env.DEFAULT_CC || '91'
+const norm = (s) => {
+  s = String(s || '').trim()
+  if (s.startsWith('g:')) return 'g:' + s.slice(2).replace(/[^0-9-]/g, '')
+  if (s === 'status') return 'status'
+  const n = s.replace(/\D/g, '')
+  return n.length === 10 ? DEFAULT_CC + n : n
+}
+const MAX_MEDIA = 25 * 1024 * 1024
+const mediaPath = (k) => path.join(MEDIA_DIR, k)
+const mediaMeta = (k) => { try { return JSON.parse(fs.readFileSync(mediaPath(k) + '.json', 'utf8')) } catch { return null } }
+function putMedia(buf, name, mime) {
+  const key = crypto.randomUUID()
+  fs.writeFileSync(mediaPath(key), buf)
+  fs.writeFileSync(mediaPath(key) + '.json', JSON.stringify({ mime, name }))
+  return key
+}
+function delMedia(k) { if (!k) return; try { fs.unlinkSync(mediaPath(k)) } catch {} try { fs.unlinkSync(mediaPath(k) + '.json') } catch {} }
+const mediaExists = (k) => !!k && fs.existsSync(mediaPath(k))
+
+const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'sender', 'sender_name']
+const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
+const accById = (id) => db.accounts.find((a) => a.id === Number(id))
+
+function handle(req, res, url, raw) {
+  const p = url.pathname, now = Date.now()
+  const json = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)) }
+  if (req.method === 'GET' && (p === '/' || p === '/index.html'))
+    return json({ ok: true, service: 'MultiWA on-phone local server' })
+  const key = req.headers['x-api-key'] || ''
+  const expected = p.startsWith('/api/relay/') ? RELAY_KEY : APP_KEY
+  if (key !== expected) return json({ error: 'unauthorized' }, 401)
+
+  // media upload/download
+  if (req.method === 'POST' && (p === '/api/relay/media' || p === '/api/media')) {
+    if (!raw.length) return json({ error: 'empty' }, 400)
+    if (raw.length > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
+    const k = putMedia(raw, (url.searchParams.get('name') || 'file').slice(0, 120), url.searchParams.get('mime') || 'application/octet-stream')
+    return json({ ok: true, key: k })
+  }
+  const mm = p.match(/^\/api\/(?:relay\/)?media\/([0-9a-f-]{36})$/)
+  if (req.method === 'GET' && mm) {
+    if (!mediaExists(mm[1])) return json({ error: 'expired or not found' }, 404)
+    const meta = mediaMeta(mm[1]) || {}
+    res.writeHead(200, { 'content-type': meta.mime || 'application/octet-stream', 'cache-control': 'private, max-age=86400' })
+    return res.end(fs.readFileSync(mediaPath(mm[1])))
+  }
+
+  let body = {}
+  if (raw.length && req.method !== 'GET' && req.method !== 'DELETE') { try { body = JSON.parse(raw.toString()) } catch {} }
+
+  // accounts
+  if (req.method === 'GET' && p === '/api/accounts') {
+    return json({ accounts: db.accounts.slice().sort((a, b) => a.id - b.id).map((a) => {
+      const state = a.relay_seen && now - a.relay_seen < LIVE_MS ? a.status : 'offline'
+      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }
+    }) })
+  }
+  if (req.method === 'POST' && p === '/api/accounts') {
+    const name = String(body.name || '').trim().slice(0, 40)
+    if (!name) return json({ error: 'name required' }, 400)
+    const a = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, read_receipts: true }
+    db.accounts.push(a); save()
+    return json({ ok: true, id: a.id })
+  }
+  const am = p.match(/^\/api\/accounts\/(\d+)(\/command)?$/)
+  if (am) {
+    const id = Number(am[1])
+    if (req.method === 'DELETE' && !am[2]) {
+      for (const m of db.messages.filter((x) => x.account_id === id)) delMedia(m.media_key)
+      db.messages = db.messages.filter((x) => x.account_id !== id)
+      db.avatars = db.avatars.filter((x) => x.account_id !== id)
+      db.actions = db.actions.filter((x) => x.account_id !== id)
+      db.commands = db.commands.filter((x) => x.account_id !== id)
+      db.presence = db.presence.filter((x) => x.account_id !== id)
+      db.presence_watch = db.presence_watch.filter((x) => x.account_id !== id)
+      db.chat_meta = db.chat_meta.filter((x) => x.account_id !== id)
+      db.accounts = db.accounts.filter((x) => x.id !== id); save()
+      return json({ ok: true })
+    }
+    if ((req.method === 'PATCH' || req.method === 'POST') && !am[2]) {
+      const a = accById(id); if (!a) return json({ error: 'account not found' }, 404)
+      if (body.name !== undefined) { const nm = String(body.name || '').trim().slice(0, 40); if (!nm) return json({ error: 'name required' }, 400); a.name = nm }
+      if (body.hide_online !== undefined) a.hide_online = !!body.hide_online
+      if (body.read_receipts !== undefined) a.read_receipts = !!body.read_receipts
+      save(); return json({ ok: true, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false })
+    }
+    if (req.method === 'POST' && am[2]) {
+      if (!['logout', 'restart'].includes(body.command)) return json({ error: 'bad command' }, 400)
+      const a = accById(id); if (a) a.command = body.command; save()
+      return json({ ok: true })
+    }
+  }
+
+  if (req.method === 'GET' && p === '/api/messages') {
+    const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200)
+    const acc = Number(url.searchParams.get('account')) || 0
+    const rows = db.messages.filter((m) => !acc || m.account_id === acc).sort((a, b) => b.id - a.id).slice(0, limit)
+    return json({ messages: rows.map(pubMsg) })
+  }
+  if (req.method === 'GET' && p === '/api/conversations') {
+    const acc = Number(url.searchParams.get('account')) || 0
+    if (!acc) return json({ error: 'account required' }, 400)
+    const latest = new Map()
+    for (const m of db.messages) {
+      if (m.account_id !== acc || m.number === 'status') continue
+      if (!latest.has(m.number) || latest.get(m.number).id < m.id) latest.set(m.number, m)
+    }
+    const convs = [...latest.values()].sort((a, b) => b.id - a.id).map((m) => ({
+      number: m.number, body: m.body, direction: m.direction, media_type: m.media_type, ts: m.created_at,
+      unread: db.messages.filter((u) => u.account_id === acc && u.number === m.number && u.direction === 'in' && !u.read_at).length,
+      pinned: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.pinned,
+      archived: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.archived,
+      avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.number)?.media_key || null,
+      name: db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.name || null,
+      sender: m.sender ?? null, sender_name: m.sender_name ?? null, status: m.status,
+    }))
+    return json({ conversations: convs })
+  }
+  if (req.method === 'GET' && p === '/api/thread') {
+    const acc = Number(url.searchParams.get('account')) || 0
+    const num = norm(url.searchParams.get('number'))
+    const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 300)
+    if (!acc || !num) return json({ error: 'account and number required' }, 400)
+    const rows = db.messages.filter((m) => m.account_id === acc && m.number === num).sort((a, b) => b.id - a.id).slice(0, limit)
+    return json({ messages: rows.map(pubMsg),
+      avatar: db.avatars.find((a) => a.account_id === acc && a.number === num)?.media_key || null,
+      name: db.chat_meta.find((c) => c.account_id === acc && c.number === num)?.name || null })
+  }
+  if (req.method === 'POST' && p === '/api/thread/read') {
+    const num = norm(body.number)
+    if (!num || !Number(body.account)) return json({ error: 'account and number required' }, 400)
+    const acc = accById(body.account)
+    const unread = db.messages.filter((m) => m.account_id === Number(body.account) && m.number === num && m.direction === 'in' && !m.read_at)
+    for (const m of unread) m.read_at = now
+    // blue ticks only if this account's read-receipts toggle is ON
+    if (acc && acc.read_receipts !== false && num !== 'status') {
+      const keys = unread.filter((m) => m.wa_id).slice(-50).map((m) => ({ wa_id: m.wa_id, sender: m.sender || null }))
+      if (keys.length) db.actions.push({ id: nextId('actions'), account_id: acc.id, number: num, kind: 'read', target_id: unread[unread.length-1].id, text: JSON.stringify(keys), status: 'pending', created_at: now })
+    }
+    save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/thread/delete') {
+    const num = norm(body.number), acc = Number(body.account)
+    if (!num || !acc) return json({ error: 'account and number required' }, 400)
+    const files = db.messages.filter((m) => m.account_id === acc && m.number === num && m.media_key)
+    files.forEach((m) => delMedia(m.media_key))
+    db.messages = db.messages.filter((m) => !(m.account_id === acc && m.number === num))
+    db.actions = db.actions.filter((a) => !(a.account_id === acc && a.number === num))
+    db.presence = db.presence.filter((a) => !(a.account_id === acc && a.number === num))
+    db.presence_watch = db.presence_watch.filter((a) => !(a.account_id === acc && a.number === num))
+    save(); return json({ ok: true, deleted: files.length })
+  }
+  if (req.method === 'POST' && p === '/api/messages/react') {
+    const m = db.messages.find((x) => x.id === Number(body.id))
+    if (!m) return json({ error: 'message not found' }, 404)
+    const emoji = String(body.emoji || '').slice(0, 8)
+    m.my_reaction = emoji || null
+    db.actions.push({ id: nextId('actions'), account_id: m.account_id, number: m.number, kind: 'react', target_id: m.id, text: emoji, status: 'pending', created_at: now })
+    save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/messages/edit') {
+    const m = db.messages.find((x) => x.id === Number(body.id))
+    const text = String(body.text || '').trim()
+    if (!m || m.direction !== 'out') return json({ error: 'only your own messages can be edited' }, 400)
+    if (['pending', 'sending', 'failed'].includes(m.status)) return json({ error: 'message is not sent yet' }, 400)
+    if (!text || text.length > 4000) return json({ error: 'invalid text' }, 400)
+    if (now - m.created_at > 14 * 60 * 1000) return json({ error: 'WhatsApp only allows editing for 15 minutes' }, 400)
+    m.body = text; m.edited = 1
+    db.actions.push({ id: nextId('actions'), account_id: m.account_id, number: m.number, kind: 'edit', target_id: m.id, text, status: 'pending', created_at: now })
+    save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/messages/revoke') {
+    const m = db.messages.find((x) => x.id === Number(body.id))
+    if (!m || m.direction !== 'out') return json({ error: 'only your own messages can be deleted for everyone' }, 400)
+    if (!['sent', 'delivered', 'read'].includes(m.status)) return json({ error: 'message is not sent yet' }, 400)
+    delMedia(m.media_key)
+    Object.assign(m, { deleted: 1, body: '', media_key: null, media_type: null, reply_text: null })
+    db.actions.push({ id: nextId('actions'), account_id: m.account_id, number: m.number, kind: 'revoke', target_id: m.id, text: null, status: 'pending', created_at: now })
+    save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/messages/delete') {
+    const id = Number(body.id)
+    if (!id) return json({ error: 'id required' }, 400)
+    const m = db.messages.find((x) => x.id === id)
+    if (m?.media_key) delMedia(m.media_key)
+    db.messages = db.messages.filter((x) => x.id !== id); save()
+    return json({ ok: true })
+  }
+  if (req.method === 'GET' && p === '/api/presence') {
+    const acc = Number(url.searchParams.get('account')) || 0
+    const num = norm(url.searchParams.get('number'))
+    if (!acc || !num) return json({ error: 'account and number required' }, 400)
+    db.presence_watch = db.presence_watch.filter((w) => !(w.account_id === acc && w.number === num))
+    db.presence_watch.push({ account_id: acc, number: num, until: now + 90000 }); save()
+    const r = db.presence.find((x) => x.account_id === acc && x.number === num)
+    let state = 'unknown'
+    if (r) {
+      const age = now - r.updated_at
+      if (r.state === 'composing' || r.state === 'recording') state = age < 12000 ? r.state : 'available'
+      else if (r.state === 'available' || r.state === 'paused') state = 'available'
+      else if (r.state === 'unavailable') state = 'offline'
+    }
+    return json({ state, last_seen: r?.last_seen || null })
+  }
+  if (req.method === 'GET' && p === '/api/groups') {
+    const acc = Number(url.searchParams.get('account')) || 0
+    return json({ groups: db.chat_meta.filter((c) => c.account_id === acc && c.number.startsWith('g:'))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name))).map((c) => ({ number: c.number, name: c.name })) })
+  }
+  if (req.method === 'GET' && p === '/api/statuses') {
+    const acc = Number(url.searchParams.get('account')) || 0
+    if (!acc) return json({ error: 'account required' }, 400)
+    const old = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && m.created_at < now - 24 * 3600 * 1000)
+    old.forEach((m) => delMedia(m.media_key))
+    if (old.length) { const ids = new Set(old.map((m) => m.id)); db.messages = db.messages.filter((m) => !ids.has(m.id)); save() }
+    const rows = db.messages.filter((m) => m.account_id === acc && m.number === 'status').sort((a, b) => a.id - b.id)
+      .map((m) => ({ ...pubMsg(m),
+        name: db.chat_meta.find((c) => c.account_id === acc && c.number === m.sender)?.name || null,
+        avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.sender)?.media_key || null }))
+    return json({ statuses: rows })
+  }
+  if (req.method === 'POST' && p === '/api/status/post') {
+    const acc = accById(body.account)
+    if (!acc) return json({ error: 'unknown account' }, 400)
+    const text = typeof body.text === 'string' ? body.text.slice(0, 700) : ''
+    const mkey = body.media_key ? String(body.media_key) : null
+    if (!mkey && !text.trim()) return json({ error: 'empty status' }, 400)
+    let mtype = null, mname = null
+    if (mkey) {
+      if (!/^[0-9a-f-]{36}$/.test(mkey) || !mediaExists(mkey)) return json({ error: 'media expired or not found' }, 400)
+      mtype = body.media_type === 'video' ? 'video' : 'image'
+      mname = body.media_name ? String(body.media_name).slice(0, 120) : null
+    } else mname = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#075E54'
+    const m = { id: nextId('messages'), account_id: acc.id, direction: 'out', number: 'status', body: text, status: 'pending',
+      created_at: now, updated_at: now, media_key: mkey, media_type: mtype, media_name: mname,
+      media_mime: body.media_mime ? String(body.media_mime).slice(0, 100) : null }
+    db.messages.push(m); save()
+    return json({ ok: true, id: m.id })
+  }
+  if (req.method === 'POST' && p === '/api/messages/special') {
+    const n = norm(body.number), kind = String(body.kind || '')
+    if (!SPECIAL[kind]) return json({ error: 'unknown message kind' }, 400)
+    if (n === 'status' || !(n.startsWith('g:') ? n.length >= 8 && n.length <= 40 : n.length >= 10 && n.length <= 15)) return json({ error: 'invalid number' }, 400)
+    const acc = accById(body.account)
+    if (!acc) return json({ error: 'unknown account' }, 400)
+    let data
+    if (kind === 'location') {
+      const lat = Number(body.lat), lng = Number(body.lng)
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return json({ error: 'invalid location' }, 400)
+      data = { lat, lng, name: String(body.name || '').slice(0, 100) }
+    } else if (kind === 'contact') {
+      const name = String(body.name || '').trim().slice(0, 80), vcard = String(body.vcard || '').slice(0, 2000)
+      if (!name || !vcard.includes('BEGIN:VCARD')) return json({ error: 'invalid contact' }, 400)
+      data = { name, vcard }
+    } else {
+      const q = String(body.q || '').trim().slice(0, 200)
+      const options = (Array.isArray(body.options) ? body.options : []).map((o) => String(o).trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+      if (!q || options.length < 2) return json({ error: 'a poll needs a question and at least 2 options' }, 400)
+      data = { q, options, multi: !!body.multi }
+    }
+    const m = { id: nextId('messages'), account_id: acc.id, direction: 'out', number: n, body: JSON.stringify(data),
+      status: 'pending', created_at: now, updated_at: now, media_type: kind }
+    db.messages.push(m); save()
+    return json({ ok: true, id: m.id })
+  }
+  if (req.method === 'POST' && p === '/api/commands') {
+    const kind = String(body.kind || '')
+    if (!COMMANDS.includes(kind)) return json({ error: 'unknown command' }, 400)
+    const acc = accById(body.account)
+    if (!acc) return json({ error: 'unknown account' }, 400)
+    const payload = body.payload && typeof body.payload === 'object' ? body.payload : {}
+    if (JSON.stringify(payload).length > 4000) return json({ error: 'payload too large' }, 400)
+    db.commands = db.commands.filter((c) => c.created_at >= now - 24 * 3600 * 1000)
+    const c = { id: nextId('commands'), account_id: acc.id, kind, payload, status: 'pending', result: null, error: null, created_at: now }
+    db.commands.push(c); save()
+    return json({ ok: true, id: c.id })
+  }
+  const cm = p.match(/^\/api\/commands\/(\d+)$/)
+  if (req.method === 'GET' && cm) {
+    const c = db.commands.find((x) => x.id === Number(cm[1]))
+    if (!c) return json({ error: 'not found' }, 404)
+    if ((c.status === 'sending' || c.status === 'pending') && now - c.created_at > 90000) {
+      c.status = 'failed'; c.error = c.error || 'The account is offline'; save()
+    }
+    const result = c.result ? JSON.parse(JSON.stringify(c.result)) : null
+    if (c.kind === 'group_info' && result?.participants) {
+      for (const pt of result.participants) {
+        pt.name = db.chat_meta.find((x) => x.account_id === c.account_id && x.number === pt.number)?.name ||
+          db.messages.filter((m) => m.account_id === c.account_id && m.sender === pt.number && m.sender_name)
+            .sort((a, b) => b.id - a.id)[0]?.sender_name || pt.name
+      }
+    }
+    return json({ status: c.status, result, error: c.error || null })
+  }
+  if (req.method === 'POST' && p === '/api/messages') {
+    const n = norm(body.number)
+    const msg = typeof body.message === 'string' ? body.message : ''
+    const mkey = body.media_key ? String(body.media_key) : null
+    if (n === 'status') return json({ error: 'use /api/status/post' }, 400)
+    if (n.startsWith('g:') ? n.length < 8 || n.length > 40 : n.length < 10 || n.length > 15) return json({ error: 'invalid number' }, 400)
+    if (msg.length > 4000) return json({ error: 'invalid message' }, 400)
+    if (!mkey && !msg.trim()) return json({ error: 'invalid message' }, 400)
+    const acc = accById(body.account)
+    if (!acc) return json({ error: 'unknown account' }, 400)
+    if (mkey && (!/^[0-9a-f-]{36}$/.test(mkey) || !mediaExists(mkey))) return json({ error: 'media expired or not found' }, 400)
+    let replyId = null, replyWa = null, replyText = null
+    if (body.reply_id) {
+      const rm = db.messages.find((m) => m.id === Number(body.reply_id) && m.account_id === acc.id && m.number === n)
+      if (rm) { replyId = rm.id; replyWa = rm.wa_id || null
+        replyText = (SPECIAL[rm.media_type] || rm.body || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[rm.media_type] || 'File')).slice(0, 120) }
+    }
+    const mtype = mkey ? (['image', 'video', 'audio', 'document', 'sticker'].includes(body.media_type) ? body.media_type : 'document') : null
+    const m = { id: nextId('messages'), account_id: acc.id, direction: 'out', number: n, body: msg, status: 'pending',
+      created_at: now, updated_at: now, media_key: mkey, media_type: mtype,
+      media_name: body.media_name ? String(body.media_name).slice(0, 120) : null,
+      media_mime: body.media_mime ? String(body.media_mime).slice(0, 100) : null,
+      reply_id: replyId, reply_wa_id: replyWa, reply_text: replyText, ptt: mtype === 'audio' && body.ptt ? 1 : 0 }
+    db.messages.push(m); save()
+    return json({ ok: true, id: m.id })
+  }
+
+  if (req.method === 'POST' && p === '/api/messages/star') {
+    const m = db.messages.find((x) => x.id === Number(body.id)); if (!m) return json({ error: 'not found' }, 404)
+    m.starred = m.starred ? 0 : 1; save(); return json({ ok: true, starred: !!m.starred })
+  }
+  if (req.method === 'POST' && p === '/api/messages/forward') {
+    const m = db.messages.find((x) => x.id === Number(body.id)); const n = norm(body.number)
+    if (!m || !n) return json({ error: 'message and number required' }, 400)
+    let mk = null
+    if (m.media_key && mediaExists(m.media_key)) mk = putMedia(fs.readFileSync(mediaPath(m.media_key)), m.media_name || 'file', m.media_mime || 'application/octet-stream')
+    const f = { id: nextId('messages'), account_id: m.account_id, direction: 'out', number: n, body: m.body || '',
+      status: 'pending', created_at: now, updated_at: now, media_key: mk, media_type: m.media_type || null,
+      media_name: m.media_name || null, media_mime: m.media_mime || null, forwarded: 1 }
+    db.messages.push(f); save(); return json({ ok: true, id: f.id })
+  }
+  if (req.method === 'POST' && p === '/api/broadcast') {
+    const acc = accById(body.account); const nums = (Array.isArray(body.numbers) ? body.numbers : []).map(norm).filter((n) => n.length >= 10).slice(0, 256)
+    const msg = String(body.message || '').slice(0, 4000)
+    if (!acc || !nums.length || !msg) return json({ error: 'account, numbers and message required' }, 400)
+    for (const n of nums) db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'out', number: n,
+      body: msg, status: 'pending', created_at: now, updated_at: now })
+    save(); return json({ ok: true, sent_to: nums.length })
+  }
+  if (req.method === 'POST' && p === '/api/chat/meta') {
+    const acc = Number(body.account), num = norm(body.number)
+    if (!acc || !num) return json({ error: 'account and number required' }, 400)
+    let c = db.chat_meta.find((x) => x.account_id === acc && x.number === num)
+    if (!c) { c = { account_id: acc, number: num }; db.chat_meta.push(c) }
+    if (body.pinned !== undefined) c.pinned = !!body.pinned
+    if (body.archived !== undefined) c.archived = !!body.archived
+    save(); return json({ ok: true, pinned: !!c.pinned, archived: !!c.archived })
+  }
+  // ---------- relay ----------
+  if (req.method === 'POST' && p === '/api/relay/sync') {
+    const states = body.states || {}
+    for (const [id, st] of Object.entries(states)) {
+      const a = accById(id); if (!a) continue
+      a.status = st.status; a.qr = st.qr || null; a.relay_seen = now
+    }
+    const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
+      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false }))
+    for (const a of db.accounts) a.command = null
+    for (const m of db.messages)
+      if (m.direction === 'out' && m.status === 'sending' && m.updated_at < now - 120000) { m.status = 'pending'; m.updated_at = now }
+    const online = Object.keys(states).map(Number).filter((id) => states[id].status === 'online')
+    let jobs = [], actions = [], commands = []
+    if (online.length) {
+      const pending = db.messages.filter((m) => m.direction === 'out' && m.status === 'pending' && online.includes(m.account_id))
+        .sort((a, b) => a.id - b.id).slice(0, 20)
+      for (const m of pending) { m.status = 'sending'; m.updated_at = now }
+      jobs = pending.map((m) => {
+        const q = m.reply_wa_id ? db.messages.find((x) => x.wa_id === m.reply_wa_id && x.account_id === m.account_id) : null
+        const j = { id: m.id, account_id: m.account_id, number: m.number, body: m.body, media_key: m.media_key || null,
+          media_type: m.media_type || null, media_name: m.media_name || null, media_mime: m.media_mime || null,
+          ptt: m.ptt || 0, reply_wa_id: m.reply_wa_id || null, reply_text: m.reply_text || null,
+          reply_dir: q?.direction || null, reply_sender: q?.sender || null }
+        if (m.number === 'status')
+          j.recipients = [...new Set(db.messages.filter((x) => x.account_id === m.account_id && x.number !== 'status' && !x.number.startsWith('g:')).map((x) => x.number))].slice(0, 500)
+        return j
+      })
+      for (const a of db.actions) if (a.status === 'sending' && a.created_at < now - 120000) a.status = 'pending'
+      const pa = db.actions.filter((a) => a.status === 'pending' && online.includes(a.account_id)).sort((a, b) => a.id - b.id).slice(0, 20)
+      for (const a of pa) a.status = 'sending'
+      actions = pa.map((a) => { const m = db.messages.find((x) => x.id === a.target_id) || {}
+        return { id: a.id, account_id: a.account_id, number: a.number, kind: a.kind, text: a.text, wa_id: m.wa_id || null, direction: m.direction || null, sender: m.sender || null } })
+      for (const c of db.commands) if (c.status === 'sending' && c.created_at < now - 120000) { c.status = 'failed'; c.error = 'The relay did not answer' }
+      const pc = db.commands.filter((c) => c.status === 'pending' && online.includes(c.account_id)).sort((a, b) => a.id - b.id).slice(0, 10)
+      for (const c of pc) c.status = 'sending'
+      commands = pc.map((c) => ({ id: c.id, account_id: c.account_id, kind: c.kind, payload: c.payload || {} }))
+    }
+    db.presence_watch = db.presence_watch.filter((w) => w.until >= now)
+    save()
+    return json({ accounts, jobs, watch: db.presence_watch.map((w) => ({ account_id: w.account_id, number: w.number })), actions, commands })
+  }
+  if (req.method === 'POST' && p === '/api/relay/avatar-todo') {
+    const seen = new Map()
+    for (const m of db.messages) {
+      if (m.direction === 'in' && m.number !== 'status' && !m.number.startsWith('g:')) seen.set(m.account_id + ':' + m.number, { account_id: m.account_id, number: m.number })
+      if (m.number === 'status' && m.sender) seen.set(m.account_id + ':' + m.sender, { account_id: m.account_id, number: m.sender })
+    }
+    const todo = [...seen.values()].filter((x) => {
+      const a = db.avatars.find((v) => v.account_id === x.account_id && v.number === x.number)
+      return !a || a.checked_at < now - 3 * 24 * 3600 * 1000
+    }).slice(0, 5)
+    return json({ todo })
+  }
+  if (req.method === 'POST' && p === '/api/relay/avatar') {
+    const num = String(body.number || '').replace(/\D/g, ''), accId = Number(body.account)
+    if (!num || !accId) return json({ error: 'account and number required' }, 400)
+    const mk = body.media_key ? String(body.media_key) : null
+    if (mk && !/^[0-9a-f-]{36}$/.test(mk)) return json({ error: 'invalid media key' }, 400)
+    const old = db.avatars.find((a) => a.account_id === accId && a.number === num)
+    if (old?.media_key && old.media_key !== mk) delMedia(old.media_key)
+    db.avatars = db.avatars.filter((a) => !(a.account_id === accId && a.number === num))
+    db.avatars.push({ account_id: accId, number: num, media_key: mk, checked_at: now }); save()
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/ack') {
+    if (!['delivered', 'read'].includes(body.status) || !body.wa_id) return json({ error: 'bad ack' }, 400)
+    for (const m of db.messages) {
+      if (m.account_id !== Number(body.account) || m.wa_id !== String(body.wa_id) || m.direction !== 'out') continue
+      if (body.status === 'read' && ['sent', 'delivered'].includes(m.status)) { m.status = 'read'; m.updated_at = now }
+      if (body.status === 'delivered' && m.status === 'sent') { m.status = 'delivered'; m.updated_at = now }
+    }
+    save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/presence') {
+    const num = norm(body.number)
+    if (!num || !Number(body.account) || !body.state) return json({ error: 'bad presence' }, 400)
+    const prev = db.presence.find((x) => x.account_id === Number(body.account) && x.number === num)
+    const st = String(body.state).slice(0, 20)
+    const ls = body.last_seen ? Number(body.last_seen) * (Number(body.last_seen) < 1e11 ? 1000 : 1)
+      : (st === 'unavailable' ? now : prev?.last_seen ?? null)
+    db.presence = db.presence.filter((x) => !(x.account_id === Number(body.account) && x.number === num))
+    db.presence.push({ account_id: Number(body.account), number: num, state: st, updated_at: now, last_seen: ls }); save()
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/status') {
+    if (!['sent', 'failed'].includes(body.status)) return json({ error: 'bad status' }, 400)
+    const m = db.messages.find((x) => x.id === Number(body.id) && x.direction === 'out')
+    if (m) { m.status = body.status; m.error = body.error ? String(body.error).slice(0, 300) : null
+      m.updated_at = now; if (body.wa_id) m.wa_id = String(body.wa_id).slice(0, 80); save() }
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/command-done') {
+    const c = db.commands.find((x) => x.id === Number(body.id))
+    if (c) { c.status = body.ok ? 'done' : 'failed'; c.result = body.result || null
+      c.error = body.error ? String(body.error).slice(0, 300) : null; save() }
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/action-done') {
+    const a = db.actions.find((x) => x.id === Number(body.id))
+    if (a) { a.status = body.ok ? 'done' : 'failed'; a.error = body.error ? String(body.error).slice(0, 300) : null; save() }
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/event') {
+    const acc = Number(body.account), wa = String(body.wa_id || '')
+    if (!acc || !wa) return json({ error: 'bad event' }, 400)
+    const m = db.messages.find((x) => x.account_id === acc && x.wa_id === wa)
+    if (m) {
+      if (body.kind === 'reaction') m.reaction = body.text ? String(body.text).slice(0, 8) : null
+      else if (body.kind === 'edit') { m.body = String(body.text || '').slice(0, 4000); m.edited = 1 }
+      else if (body.kind === 'revoke') { m.deleted = 1 } // anti-delete: keep body/media locally
+      save()
+    }
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/incoming') {
+    const rawNum = String(body.number || '')
+    const inNum = rawNum === 'status' ? 'status' : rawNum.startsWith('g:') ? norm(rawNum) : rawNum.replace(/\D/g, '')
+    if (!inNum) return json({ error: 'bad number' }, 400)
+    const acc = accById(body.account)
+    if (!acc) return json({ error: 'unknown account' }, 400)
+    db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'in', number: inNum,
+      body: String(body.body || '').slice(0, 4000), status: 'received', created_at: now, updated_at: now,
+      media_key: body.media_key || null, media_type: body.media_type || null, media_name: body.media_name || null,
+      media_mime: body.media_mime || null, wa_id: body.wa_id ? String(body.wa_id).slice(0, 80) : null,
+      reply_wa_id: body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,
+      reply_text: body.reply_text ? String(body.reply_text).slice(0, 120) : null, ptt: body.ptt ? 1 : 0,
+      sender: body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null,
+      sender_name: body.sender_name ? String(body.sender_name).slice(0, 60) : null, view_once: body.view_once ? 1 : 0, read_at: null })
+    if (inNum !== 'status' && body.chat_name) {
+      db.chat_meta = db.chat_meta.filter((c) => !(c.account_id === acc.id && c.number === inNum))
+      db.chat_meta.push({ account_id: acc.id, number: inNum, name: String(body.chat_name).slice(0, 80), updated_at: now })
+    }
+    save(); return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/groups') {
+    const accId = Number(body.account)
+    if (!accId || !Array.isArray(body.groups)) return json({ error: 'bad groups' }, 400)
+    for (const g of body.groups.slice(0, 300)) {
+      const gid = norm('g:' + String(g.id || '').split('@')[0])
+      if (gid.length < 8) continue
+      db.chat_meta = db.chat_meta.filter((c) => !(c.account_id === accId && c.number === gid))
+      db.chat_meta.push({ account_id: accId, number: gid, name: String(g.name || '').slice(0, 80), updated_at: now })
+    }
+    save(); return json({ ok: true })
+  }
+  return json({ error: 'not found' }, 404)
+}
+
+export function startLocalServer(port) {
+  const server = http.createServer((req, res) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (c) => { size += c.length; if (size <= MAX_MEDIA + 1024 * 1024) chunks.push(c) })
+    req.on('end', () => {
+      try { handle(req, res, new URL(req.url, 'http://127.0.0.1'), Buffer.concat(chunks)) }
+      catch (e) { console.log('local server error:', e.message)
+        if (!res.headersSent) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: e.message })) } }
+    })
+  })
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => {
+    console.log(`local server on 127.0.0.1:${port}, data=${DATA}`)
+    resolve(server)
+  }))
+}

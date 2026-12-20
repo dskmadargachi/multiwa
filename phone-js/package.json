@@ -1,0 +1,15 @@
+{
+  "name": "baileys-messenger",
+  "version": "3.0.0",
+  "main": "main.js",
+  "scripts": {
+    "start": "node main.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.2.2",
+    "pino": "^9.5.0"
+  },
+  "engines": {
+    "node": ">=18.20.4"
+  }
+}
