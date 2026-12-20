@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -387,6 +389,7 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
 
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
+        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("New status") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -406,7 +409,7 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
                 TextButton(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     enabled = !busy
-                ) { Text("Add a photo or video instead") }
+                ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add a photo or video instead") }
                 if (busy) Text("Posting...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Text(
@@ -415,7 +418,7 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { post(null) }, enabled = !busy && text.isNotBlank()) { Text("Post") } },
-        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") } }
+        confirmButton = { TextButton(onClick = { post(null) }, enabled = !busy && text.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Post") } },
+        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
     )
 }
