@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.5-00a884?style=for-the-badge" alt="Version v1.5">
+  <img src="https://img.shields.io/badge/version-v1.6-00a884?style=for-the-badge" alt="Version v1.6">
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-optional%20%26%20encrypted-128c7e?style=for-the-badge" alt="Optional encrypted backup">
@@ -157,10 +157,12 @@ assets/      README banner / diagram SVGs
 
 ## Version
 
-Current release: **MultiWA v1.5** (versionCode 11) — icons on every menu item,
-in-app updater with signature verification, and optional encrypted
-auto-backup of account login + messages + media with restore without QR.
+Current release: **MultiWA v1.6** (versionCode 12) — startup crash fix,
+Settings with server backup + API key, hide double-tick option, icons on
+every menu item, in-app updater with signature verification, and optional
+encrypted auto-backup of account login + messages + media with restore
+without QR.
 
 <p align="center">
-  <sub>MultiWA · by rajeshshop.in · Digital Seva Kendra, Madargachi, Karandighi</sub>
+  <sub>MultiWA · by rajeshshop.in</sub>
 </p>
