@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="How MultiWA works">
+  <defs>
+    <style>
+      .flow { stroke-dasharray: 7 9; animation: flow 1.2s linear infinite; }
+      .bob { animation: bob 3.6s ease-in-out infinite; }
+      .bob2 { animation: bob 3.6s ease-in-out -1.2s infinite; }
+      .bob3 { animation: bob 3.6s ease-in-out -2.4s infinite; }
+      @keyframes flow { to { stroke-dashoffset: -32; } }
+      @keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+      text { font-family: 'Segoe UI', Arial, sans-serif; }
+    </style>
+  </defs>
+  <rect width="1200" height="300" rx="24" fill="#0b141a"/>
+  <text x="600" y="52" font-size="30" font-weight="800" fill="#e9edef" text-anchor="middle">How it works</text>
+  <!-- box 1 phone app -->
+  <g class="bob">
+    <rect x="60" y="96" width="300" height="140" rx="20" fill="#1f2c34" stroke="#00a884" stroke-width="2"/>
+    <rect x="92" y="122" width="52" height="84" rx="10" fill="none" stroke="#25d366" stroke-width="4"/>
+    <circle cx="118" cy="194" r="4" fill="#25d366"/>
+    <text x="252" y="140" font-size="24" font-weight="700" fill="#e9edef" text-anchor="middle">MultiWA app</text>
+    <text x="252" y="172" font-size="17" fill="#8696a0" text-anchor="middle">chat UI + accounts</text>
+    <text x="252" y="198" font-size="17" fill="#8696a0" text-anchor="middle">on your phone</text>
+  </g>
+  <path class="flow" d="M372 166 H448" stroke="#25d366" stroke-width="5" stroke-linecap="round"/>
+  <path d="M448 166 l-16 -9 v18 z" fill="#25d366"/>
+  <!-- box 2 embedded node -->
+  <g class="bob2">
+    <rect x="462" y="96" width="300" height="140" rx="20" fill="#1f2c34" stroke="#00a884" stroke-width="2"/>
+    <circle cx="532" cy="166" r="34" fill="none" stroke="#25d366" stroke-width="4"/>
+    <path d="M518 150 l28 16 l-28 16 z" fill="#25d366"/>
+    <text x="662" y="140" font-size="24" font-weight="700" fill="#e9edef" text-anchor="middle">Embedded Node</text>
+    <text x="662" y="172" font-size="17" fill="#8696a0" text-anchor="middle">Baileys relay runs</text>
+    <text x="662" y="198" font-size="17" fill="#8696a0" text-anchor="middle">inside the APK</text>
+  </g>
+  <path class="flow" d="M774 166 H850" stroke="#25d366" stroke-width="5" stroke-linecap="round"/>
+  <path d="M850 166 l-16 -9 v18 z" fill="#25d366"/>
+  <!-- box 3 whatsapp -->
+  <g class="bob3">
+    <rect x="864" y="96" width="300" height="140" rx="20" fill="#1f2c34" stroke="#00a884" stroke-width="2"/>
+    <path d="M934 132 a34 34 0 1 1 11 24 l-20 7 l6 -19 a34 34 0 0 1 3 -12z" fill="#25d366"/>
+    <text x="1064" y="140" font-size="24" font-weight="700" fill="#e9edef" text-anchor="middle">WhatsApp</text>
+    <text x="1064" y="172" font-size="17" fill="#8696a0" text-anchor="middle">linked-device session</text>
+    <text x="1064" y="198" font-size="17" fill="#8696a0" text-anchor="middle">per account (QR)</text>
+  </g>
+  <text x="600" y="274" font-size="18" fill="#8696a0" text-anchor="middle">Optional encrypted server backup (default off) · in-app updater · no voice/video calling</text>
+</svg>

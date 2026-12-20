@@ -920,13 +920,15 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
                 val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/backup/settings")) }
                 enabled = j.optBoolean("enabled"); hasKey = j.optBoolean("has_key")
                 val err = j.optString("last_error", "")
+                val pendingMedia = j.optInt("pending_media", 0)
                 val okAt = j.optLong("last_ok", 0)
                 status = when {
                     err.isNotEmpty() -> "Last try failed: $err (it retries by itself)"
                     okAt > 0 -> "Last backup: " + SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(okAt))
                     enabled -> "On - first backup will run shortly"
                     else -> "Off - messages stay only on this phone"
-                }
+                } + if (enabled && pendingMedia > 0) " ($pendingMedia media file(s) waiting to upload)" else ""
+
             } catch (e: Exception) { status = e.message ?: "Could not load backup settings" }
         }
     }
@@ -938,11 +940,11 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "Optional. When on, messages (including deleted and view-once) and your account login are saved encrypted on your own server, so after reinstall or a new phone they come back without scanning QR again. When off, everything stays only on this phone.",
+                    "Optional. When on, EVERYTHING backs up automatically: your account login, messages (including deleted and view-once), and photos/videos/files - all encrypted on your own server. After reinstall or a new phone, enter the same key and everything comes back without scanning QR again. The button below forces a backup right now. When off, everything stays only on this phone.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Server backup", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Text("Auto backup (account + messages + media)", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                     Switch(checked = enabled, onCheckedChange = { v ->
                         enabled = v
                         scope.launch {

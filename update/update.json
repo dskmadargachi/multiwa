@@ -1,7 +1,7 @@
 {
   "versionName": "1.5",
   "versionCode": 11,
-  "apkUrl": "https://muse.ai/files/1494821673714907/1146765098171897/xbr3vew6gjxpp2osdkm8p95o/multiwa.apk",
-  "sha256": "9abdf166e9e8bfd008d1a8f9a7a2fd308c7def80e503ea66292c49ed25d17c7c",
-  "notes": "Icons on every menu/dialog item + in-app updater (Check for update). Same-signed APK, installs over v1.4."
+  "apkUrl": "https://muse.ai/files/1494821673714907/1187680536993715/ic9rzs1mucdl61e323eeqb7y/multiwa.apk",
+  "sha256": "d80059e4389d7589bda9c68f135c5c5e5e1b4fd99f6bd80a4f2ac1eec86c481a",
+  "notes": "MultiWA v1.5: icons on every menu item, in-app updater with signature verification, optional encrypted auto-backup of account login + messages + media (restore without QR)."
 }

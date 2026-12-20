@@ -3,7 +3,9 @@ package com.example.messenger
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.content.pm.PackageManager
 import android.os.Build
+import java.security.MessageDigest
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -127,6 +129,47 @@ private fun openInstallPrompt(ctx: Context, apk: File) {
         .setDataAndType(uri, "application/vnd.android.package-archive")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     ctx.startActivity(intent)
+}
+
+
+/**
+ * Verify a downloaded APK before offering Install: same package, strictly
+ * newer versionCode, and the SAME signing certificate as the installed app.
+ * A differently-signed APK can never install over this one (Android would
+ * demand an uninstall first) - say so clearly instead of failing cryptically.
+ * Returns null when OK, else a plain-language problem.
+ */
+fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
+    val pm = ctx.packageManager
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+    else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+    val info = pm.getPackageArchiveInfo(apk.absolutePath, flags)
+        ?: return "The downloaded file is not a valid app package. Please download again."
+    if (info.packageName != ctx.packageName)
+        return "This update is for a different app (${info.packageName}). It will not be installed."
+    val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt()
+    else @Suppress("DEPRECATION") info.versionCode
+    if (code <= curCode)
+        return "This download (v${info.versionName}) is not newer than your app. Nothing to install."
+    fun certHashes(pi: android.content.pm.PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= 28)
+            pi.signingInfo?.apkContentsSigners?.toList() ?: emptyList()
+        else @Suppress("DEPRECATION") (pi.signatures?.toList() ?: emptyList())
+        return sigs.map { sig ->
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+    val installed = try { pm.getPackageInfo(ctx.packageName, flags) } catch (e: Exception) { null }
+    if (installed != null) {
+        val mine = certHashes(installed)
+        val theirs = certHashes(info)
+        if (mine.isNotEmpty() && theirs.isNotEmpty() && mine.intersect(theirs).isEmpty())
+            return "This update was signed with a different key, so Android cannot install it over " +
+                "your app (it would ask you to uninstall first). It will not be installed. " +
+                "Please tell RajeshShop - the update file on the server is wrong."
+    }
+    return null
 }
 
 private fun canInstall(ctx: Context): Boolean =
@@ -253,7 +296,9 @@ fun UpdateDialog(onClose: () -> Unit) {
                                     withContext(Dispatchers.IO) {
                                         downloadApk(u.apkUrl, dest) { p -> progress = p }
                                     }
-                                    downloaded = dest
+                                    val problem = verifyUpdateApk(ctx, dest, curCode)
+                                    if (problem != null) { dest.delete(); error = problem }
+                                    else downloaded = dest
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {

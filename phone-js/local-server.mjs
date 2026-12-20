@@ -402,7 +402,9 @@ async function handle(req, res, url, raw) {
     const b = backupCfg()
     return json({ enabled: !!b.enabled, url: b.url, has_key: !!b.key,
       last_ok: b.last_ok || 0, last_error: b.last_error || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
-      sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0 })
+      sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0,
+      last_media_backup: b.last_media_backup || 0,
+      pending_media: db.messages.filter((m) => m.media_key && !m.backup_media_key && mediaExists(m.media_key)).length })
   }
   if (req.method === 'POST' && p === '/api/backup/settings') {
     const b = backupCfg()
@@ -747,6 +749,7 @@ async function syncBackup(manual = false) {
             '&mime=' + encodeURIComponent(m.media_mime || meta.mime || 'application/octet-stream'),
             { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(m.media_key)) })
           m.backup_media_key = (await up.json()).key
+          b.last_media_backup = Date.now()
         }
         const acc = accById(m.account_id)
         batch.push({ uid: m.backup_uid || `${b.device_id}:${m.account_id}:${m.id}`,
