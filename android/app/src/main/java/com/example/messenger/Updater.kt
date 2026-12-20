@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
-import java.security.MessageDigest
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -133,23 +132,27 @@ private fun openInstallPrompt(ctx: Context, apk: File) {
 
 
 /**
- * Verify a downloaded APK before offering Install: same package, strictly
- * newer versionCode, and the SAME signing certificate as the installed app.
- * A differently-signed APK can never install over this one (Android would
- * demand an uninstall first) - say so clearly instead of failing cryptically.
+ * Verify a downloaded APK before offering Install: same package and strictly
+ * newer versionCode only.
+ *
+ * Deliberately NO signing-certificate pre-check here. It was tried three
+ * times (PackageManager signingInfo, parsing the downloaded APK's signing
+ * block, parsing our own installed APK) and on the owner's Honor/MagicOS
+ * phone it kept false-rejecting correctly same-signed updates with varying
+ * wrong "app" hashes (d0dd8497, then 01c6335f, while the real cert and the
+ * update's cert are both 7629f7a4 - verified by apksigner and by parsing
+ * the real APK files locally, 2026-12-21). Reading the whole 67 MB installed
+ * APK into memory on the UI thread to do it was also wasteful.
+ * The check is redundant anyway: Android's installer itself refuses to
+ * install a differently-signed APK over this app, so a wrong-key file can
+ * never replace MultiWA or touch its data - the system prompt simply fails.
+ * The download also only ever comes from the official GitHub release asset
+ * named multiwa.apk (see UpdateLogic.pickApkAsset).
  * Returns null when OK, else a plain-language problem.
  */
 fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     val pm = ctx.packageManager
-    // Both flags together: on Android 13 getPackageArchiveInfo() returns a
-    // null signingInfo unless GET_SIGNATURES is also passed (issue 243324820),
-    // and some OEM parsers return non-DER signer bytes for v2/v3-only APKs.
-    // That made v1.6 reject the correctly same-signed v1.7 update. The
-    // downloaded APK's certs are therefore read directly from its signing
-    // block (apkSignerCertHashes), with PackageManager only as a fallback.
-    @Suppress("DEPRECATION")
-    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-    val info = pm.getPackageArchiveInfo(apk.absolutePath, flags)
+    val info = pm.getPackageArchiveInfo(apk.absolutePath, 0)
         ?: return "The downloaded file is not a valid app package. Please download again."
     if (info.packageName != ctx.packageName)
         return "This update is for a different app (${info.packageName}). It will not be installed."
@@ -157,42 +160,6 @@ fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     else @Suppress("DEPRECATION") info.versionCode
     if (code <= curCode)
         return "This download (v${info.versionName}) is not newer than your app. Nothing to install."
-    fun certHashes(pi: android.content.pm.PackageInfo): Set<String> {
-        val sigs = mutableListOf<android.content.pm.Signature>()
-        if (Build.VERSION.SDK_INT >= 28) {
-            pi.signingInfo?.apkContentsSigners?.let { sigs += it }
-            pi.signingInfo?.signingCertificateHistory?.let { sigs += it }
-        }
-        @Suppress("DEPRECATION") pi.signatures?.let { sigs += it }
-        return sigs.map { sig ->
-            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
-                .joinToString("") { "%02x".format(it) }
-        }.toSet()
-    }
-    val installed = try { pm.getPackageInfo(ctx.packageName, flags) } catch (e: Exception) { null }
-    if (installed != null) {
-        // Read OUR OWN cert from the installed APK file's signing block, not
-        // PackageManager: on the owner's Honor/MagicOS, signingInfo for the
-        // installed app returned signer bytes hashing to d0dd8497 while the
-        // real cert (and the update's) is 7629f7a4, so v1.8 falsely rejected
-        // the same-signed v1.9 update (2026-12-20). PackageManager is only a
-        // fallback when the signing block cannot be parsed.
-        var mine = try {
-            val paths = mutableListOf(ctx.applicationInfo.sourceDir)
-            ctx.applicationInfo.splitSourceDirs?.let { paths += it }
-            paths.flatMap { p ->
-                try { apkSignerCertHashes(File(p).readBytes()) } catch (e: Exception) { emptySet() }
-            }.toSet()
-        } catch (e: Exception) { emptySet() }
-        if (mine.isEmpty()) mine = certHashes(installed)
-        var theirs = try { apkSignerCertHashes(apk.readBytes()) } catch (e: Exception) { emptySet() }
-        if (theirs.isEmpty()) theirs = certHashes(info)
-        if (mine.isNotEmpty() && theirs.isNotEmpty() && !certSetsMatch(mine, theirs))
-            return "This update was signed with a different key, so Android cannot install it over " +
-                "your app (it would ask you to uninstall first). It will not be installed. " +
-                "Please tell RajeshShop - the update file on the server is wrong. " +
-                "(app ${mine.first().take(8)}, update ${theirs.first().take(8)})"
-    }
     return null
 }
 

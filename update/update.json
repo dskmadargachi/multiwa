@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/1172344145195341/vjyqvezbfmxv6kmrfcgcxhqb/multiwa.apk",
-  "notes": "MultiWA v1.11: PIN pad Unlock button removed (auto unlock, pad fixed), tidy three-dot menu, Settings Worker address + API key collapse with Edit, auto backup checkboxes (Messages+Photos on, Videos off by default), Add account keyboard fix.",
-  "sha256": "d50fb2ff599ee9215fe4f32c4ac9475af4f0e00f2a10e2efa22572c2c7068776",
-  "versionCode": 17,
-  "versionName": "1.11"
+  "apkUrl": "https://muse.ai/files/1494821673714907/988153904163237/ravyqk36u6gj98h4464nwtl6/multiwa.apk",
+  "notes": "MultiWA v1.12: updater false different-key rejection removed (package + newer version check only, Android installer enforces signature).",
+  "sha256": "c40abd585b91573c20b5a3140cd7154978b6494395f417cb082464446a6eae77",
+  "versionCode": 18,
+  "versionName": "1.12"
 }
