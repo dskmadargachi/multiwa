@@ -1,0 +1,5 @@
+android/app/src/main/jniLibs/
+android/app/src/main/assets/nodejs-project.zip
+android/local.properties
+**/build/
+.gradle/
