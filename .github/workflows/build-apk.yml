@@ -57,7 +57,7 @@ jobs:
           grep -rlF '[\p{Cc}\p{Zl}\p{Zp}]' node_modules --include='*.js' --include='*.cjs' --include='*.mjs' | while read -r f; do
             sed -i 's|\[\\p{Cc}\\p{Zl}\\p{Zp}\]|[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]|g' "$f"
             echo "patched no-ICU regex in $f"
-          done
+          done || true
           if grep -rF '\p{' node_modules --include='*.js' --include='*.cjs' --include='*.mjs' | grep -v 'emoji-regex'; then
             echo 'ERROR: unicode property escape found in bundled JS (no-ICU phone Node will crash)'
             exit 1
