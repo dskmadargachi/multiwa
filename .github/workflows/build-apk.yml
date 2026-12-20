@@ -54,6 +54,14 @@ jobs:
           set -euo pipefail
           cd phone-js
           npm install --ignore-scripts --legacy-peer-deps --omit=optional --no-audit --no-fund
+          grep -rlF '[\p{Cc}\p{Zl}\p{Zp}]' node_modules --include='*.js' --include='*.cjs' --include='*.mjs' | while read -r f; do
+            sed -i 's|\[\\p{Cc}\\p{Zl}\\p{Zp}\]|[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]|g' "$f"
+            echo "patched no-ICU regex in $f"
+          done
+          if grep -rF '\p{' node_modules --include='*.js' --include='*.cjs' --include='*.mjs' | grep -v 'emoji-regex'; then
+            echo 'ERROR: unicode property escape found in bundled JS (no-ICU phone Node will crash)'
+            exit 1
+          fi
           rm -rf node_modules/sharp node_modules/@img node_modules/@types node_modules/detect-libc node_modules/semver
           find node_modules -name "*.md" -delete
           find node_modules -name "*.map" -delete
@@ -99,10 +107,29 @@ jobs:
           name: multiwa-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publish to Releases (direct download link)
+      - name: Publish same-signed release (from update/update.json)
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          if [ ! -f update/update.json ]; then
+            echo "No update/update.json - skipping release publish."
+            exit 0
+          fi
+          VN=$(python3 -c "import json;print(json.load(open('update/update.json'))['versionName'])")
+          VC=$(python3 -c "import json;print(json.load(open('update/update.json'))['versionCode'])")
+          URL=$(python3 -c "import json;print(json.load(open('update/update.json'))['apkUrl'])")
+          SHA=$(python3 -c "import json;print(json.load(open('update/update.json'))['sha256'])")
+          TAG="v$VN"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - skipping."
+            exit 0
+          fi
+          curl -fL --retry 3 "$URL" -o multiwa.apk
+          echo "$SHA  multiwa.apk" | sha256sum -c -
+          gh release create "$TAG" multiwa.apk \
+            --title "MultiWA v$VN" \
+            --notes "versionCode: $VC
+          MultiWA v$VN - same-signed update APK (installs over the previous version; never uninstall).
+          Commit ${GITHUB_SHA::7}"
           gh release delete apk-latest --yes --cleanup-tag || true
-          gh release create apk-latest android/app/build/outputs/apk/debug/app-debug.apk \
-            --title "MultiWA v1.0 APK" --notes "Baileys runs inside the phone (embedded Node). No Worker/Termux/server. Commit ${GITHUB_SHA::7}"
