@@ -95,6 +95,7 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Podcasts
@@ -108,6 +109,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -899,7 +902,7 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var refresh by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v1.8\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    val logText = remember(refresh) { "MultiWA v1.9\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -942,31 +945,75 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
     var busy by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var accountRows by remember { mutableStateOf(listOf<String>()) }
+    var serverState by remember { mutableStateOf("checking") }
+    var cardLines by remember { mutableStateOf(listOf<Pair<String, String>>()) }
+    fun fmtIst(ms: Long): String {
+        if (ms <= 0) return "No backup yet"
+        val f = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault())
+        f.timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        return f.format(Date(ms))
+    }
     fun refresh() {
         scope.launch {
             try {
+                serverState = "checking"
                 val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/backup/settings")) }
                 enabled = j.optBoolean("enabled"); hasKey = j.optBoolean("has_key")
+                // Real server check (connected / wrong key / not connected + counts)
+                val chk = try {
+                    withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/check", JSONObject())) }
+                        .optJSONObject("server")
+                } catch (e: Exception) { null }
+                val state = chk?.optString("state", "not_connected") ?: "not_connected"
+                serverState = state
+                val serverSessions = chk?.optJSONArray("sessions")
+                val sessByName = mutableMapOf<String, Long>()
+                if (serverSessions != null) for (i in 0 until serverSessions.length()) {
+                    val s = serverSessions.getJSONObject(i)
+                    sessByName[s.optString("account_name")] = s.optLong("updated_at", 0)
+                }
                 val rows = j.optJSONArray("accounts")
                 accountRows = if (rows == null) emptyList() else List(rows.length()) { i ->
                     val r = rows.getJSONObject(i)
-                    r.optString("name", "Account") + ": " + when {
-                        !enabled -> "backup off"
-                        r.optBoolean("server_setup") -> "set up on server"
-                        else -> "setting up on server…"
+                    val nm = r.optString("name", "Account")
+                    val at = sessByName[nm] ?: r.optLong("last_session_backup", 0)
+                    nm + " — " + when {
+                        !enabled -> "Backup off"
+                        at > 0 -> "Backed up · " + fmtIst(at)
+                        r.optBoolean("server_setup") -> "Backed up"
+                        else -> "Not backed up yet"
                     }
                 }
+                val lastAt = maxOf(j.optLong("last_ok", 0), chk?.optLong("last_message_at", 0) ?: 0,
+                    sessByName.values.maxOrNull() ?: 0)
+                val sessCount = serverSessions?.length() ?: 0
+                cardLines = listOf(
+                    "Server" to when (state) {
+                        "connected" -> "Connected"
+                        "wrong_key" -> "Wrong key"
+                        "no_key" -> "No key saved"
+                        else -> "Not connected"
+                    },
+                    "Last backup" to fmtIst(lastAt),
+                    "Accounts backed up" to if (state == "connected") "$sessCount" else "—",
+                    "Messages backed up" to if (state == "connected") "${chk?.optInt("messages", 0) ?: 0}" else "—",
+                    "Media backed up" to if (state == "connected") "${chk?.optInt("media", 0) ?: 0}" else "—",
+                    "Pending upload" to "${j.optInt("pending_media", 0)} media",
+                    "Restore available" to when {
+                        state != "connected" -> "—"
+                        sessCount > 0 -> "Yes ($sessCount account${if (sessCount == 1) "" else "s"})"
+                        else -> "No backup on server"
+                    }
+                )
                 val err = j.optString("last_error", "")
-                val pendingMedia = j.optInt("pending_media", 0)
-                val okAt = j.optLong("last_ok", 0)
+                val note = j.optString("restore_note", "")
                 status = when {
+                    note.isNotEmpty() -> note
                     err.isNotEmpty() -> "Last try failed: $err (it retries by itself)"
-                    okAt > 0 -> "Last backup: " + SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(okAt))
-                    enabled -> "On - first backup will run shortly"
-                    else -> "Off - messages stay only on this phone"
-                } + if (enabled && pendingMedia > 0) " ($pendingMedia media file(s) waiting to upload)" else ""
-
-            } catch (e: Exception) { status = e.message ?: "Could not load backup settings" }
+                    !enabled -> "Off - messages stay only on this phone"
+                    else -> ""
+                }
+            } catch (e: Exception) { status = e.message ?: "Could not load backup settings"; serverState = "not_connected" }
         }
     }
     LaunchedEffect(Unit) { refresh() }
@@ -1007,15 +1054,50 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (accountRows.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Backup status", Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, softWrap = false)
+                            Icon(
+                                if (serverState == "connected") Icons.Filled.Check else Icons.Filled.Warning,
+                                contentDescription = null, modifier = Modifier.size(18.dp),
+                                tint = if (serverState == "connected") MaterialTheme.colorScheme.primary
+                                       else MaterialTheme.colorScheme.error
+                            )
+                            IconButton(onClick = { refresh() }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Check backup status",
+                                    modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        val rowIcons = listOf(Icons.Filled.CloudUpload, Icons.Filled.Timer, Icons.Filled.Person,
+                            Icons.Filled.Chat, Icons.Filled.Photo, Icons.Filled.CloudUpload, Icons.Filled.Refresh)
+                        cardLines.forEachIndexed { i, (label, value) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(rowIcons.getOrElse(i) { Icons.Filled.Backup }, contentDescription = null,
+                                    modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+                                Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                         accountRows.forEach { row ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp),
+                                Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(16.dp),
                                     tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(8.dp))
                                 Text(row, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1453,6 +1535,8 @@ fun MessengerScreen() {
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
     var showBackup by remember { mutableStateOf(false) }
+    var showPin by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(PinLock.isSet(ctx)) }
     var showUpdate by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -1497,6 +1581,25 @@ fun MessengerScreen() {
     val scope = rememberCoroutineScope()
     val cur = accounts.find { it.id == sel }
     val inThread = openNumber != null || newChat
+
+    // PIN lock: lock on open (initial state) and on resume after
+    // 1 minute in the background. No PIN set = never locks.
+    DisposableEffect(ctx) {
+        var pausedAt = 0L
+        val activity = ctx as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> pausedAt = System.currentTimeMillis()
+                Lifecycle.Event.ON_RESUME -> {
+                    if (PinLock.isSet(ctx) && pausedAt > 0 &&
+                        System.currentTimeMillis() - pausedAt > PinLock.RESUME_LOCK_MS) locked = true
+                }
+                else -> {}
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
 
     LaunchedEffect(error) { if (error.isNotEmpty() && !error.contains("127.0.0.1")) snack.showSnackbar(error) }
 
@@ -1852,6 +1955,8 @@ fun MessengerScreen() {
                                     leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Server backup") }, onClick = { listMenu = false; showBackup = true },
                                     leadingIcon = { Icon(Icons.Filled.Backup, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("PIN lock") }, onClick = { listMenu = false; showPin = true },
+                                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") }, onClick = { listMenu = false; showUpdate = true },
                                     leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" }, leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) })
@@ -1880,7 +1985,29 @@ fun MessengerScreen() {
             }
         },
         bottomBar = {
-            if (inThread) {
+            if (!inThread) {
+                // WhatsApp-style bottom navigation (no Calls tab: Baileys
+                // cannot do voice/video calling). Scaffold keeps the FAB
+                // and chat list clear of this bar; NavigationBar handles
+                // the system safe area.
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    NavigationBarItem(
+                        selected = tab == 0, onClick = { tab = 0 },
+                        icon = {
+                            BadgedBox(badge = {
+                                val unread = convs.sumOf { it.unread }
+                                if (unread > 0) Badge { Text(if (unread > 99) "99+" else "$unread") }
+                            }) { Icon(Icons.Filled.Chat, contentDescription = "Chats") }
+                        },
+                        label = { Text("Chats", maxLines = 1, softWrap = false) }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1, onClick = { tab = 1 },
+                        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status") },
+                        label = { Text("Status", maxLines = 1, softWrap = false) }
+                    )
+                }
+            } else {
                 val target = openNumber ?: number
                 Composer(
                     number, { number = it }, showNumber = newChat,
@@ -1911,24 +2038,6 @@ fun MessengerScreen() {
                 convTitle(it.number, it.name).contains(query, ignoreCase = true) || it.number.contains(query) ||
                     (it.mediaType.isEmpty() && it.body.contains(query, ignoreCase = true))
             }).sortedWith(compareByDescending<Conv> { it.pinned }.thenBy { it.archived }.thenByDescending { it.ts })
-            if (!inThread && cur != null && !searchOpen) {
-                Box(Modifier.background(topBarBrush())) {
-                    TabRow(
-                        selectedTabIndex = tab, containerColor = Color.Transparent, contentColor = topBarText(),
-                        indicator = { pos -> TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(pos[tab]), color = topBarText(), height = 3.dp) },
-                        divider = {}
-                    ) {
-                        Tab(selected = tab == 0, onClick = { tab = 0 }, selectedContentColor = topBarText(),
-                            unselectedContentColor = topBarText().copy(alpha = 0.72f),
-                            icon = { Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                            text = { Text("Chats", fontWeight = FontWeight.SemiBold) })
-                        Tab(selected = tab == 1, onClick = { tab = 1 }, selectedContentColor = topBarText(),
-                            unselectedContentColor = topBarText().copy(alpha = 0.72f),
-                            icon = { Icon(Icons.Filled.DonutLarge, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                            text = { Text("Status", fontWeight = FontWeight.SemiBold) })
-                    }
-                }
-            }
             when (cur?.state) {
                 "qr" -> Notice("This account needs linking. Tap the account name at the top, then Link, and scan the QR code.")
                 "connecting" -> Notice("Connecting to WhatsApp… QR code is coming. Tap the account name at the top to see it.")
@@ -1988,11 +2097,93 @@ fun MessengerScreen() {
                 } else if (msgs.isEmpty()) {
                     if (newChat) {
                         Column(Modifier.fillMaxSize()) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Person, contentDescription = null,
+                                            modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Chat with a new number", fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedTextField(
+                                        number, { number = it.filter { c -> c.isDigit() || c == '+' }.take(16) },
+                                        singleLine = true,
+                                        label = { Text("Mobile number") },
+                                        placeholder = { Text("9876543210") },
+                                        supportingText = { Text("10-digit number: +91 is added automatically") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        enabled = !sending && number.filter { it.isDigit() }.length >= 10,
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                        onClick = {
+                                            val digits = number.filter { it.isDigit() }
+                                            val normalized = if (digits.length == 10) "91$digits" else digits
+                                            if (normalized.length < 11 || normalized.length > 15) {
+                                                error = "Enter a valid mobile number."
+                                            } else scope.launch {
+                                                sending = true
+                                                try {
+                                                    val r = runCommand(url, key, sel, "check_number",
+                                                        JSONObject().put("number", normalized))
+                                                    if (r.optBoolean("exists")) {
+                                                        openNumber = r.optString("number", normalized)
+                                                        threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
+                                                        newChat = false; msgs = emptyList()
+                                                    } else error = "This number is not on WhatsApp."
+                                                } catch (e: CancellationException) { throw e }
+                                                catch (e: Exception) { error = e.message ?: "Could not check the number" }
+                                                sending = false
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (sending) "Checking..." else "Start chat", maxLines = 1, softWrap = false,
+                                            fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                             TextButton(onClick = { tool = "newgroup" }, modifier = Modifier.padding(horizontal = 8.dp)) {
                                 Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("New group")
                             }
+                            if (convs.isNotEmpty()) {
+                                Text("Recent chats", modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                                    items(convs.filter { !it.number.startsWith("g:") }.take(20), key = { "r" + it.number }) { c ->
+                                        Row(
+                                            Modifier.fillMaxWidth().clickable {
+                                                openNumber = c.number; threadName = c.name; threadAvatar = c.avatar
+                                                presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
+                                            }.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Avatar(c.number, c.avatar, url, key,
+                                                initials = if (c.name.isNotBlank()) c.name.take(1).uppercase() else c.number.takeLast(2))
+                                            Spacer(Modifier.width(12.dp))
+                                            Column {
+                                                Text(convTitle(c.number, c.name), fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("+" + c.number, style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                }
+                            }
                             Text(
-                                "Type a number below and send the first message" + if (groups.isNotEmpty()) ", or pick a group:" else ".",
+                                if (groups.isNotEmpty()) "Or pick a group:" else "Or type a message below after entering the number.",
                                 modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             LazyColumn(Modifier.fillMaxSize()) {
@@ -2210,6 +2401,10 @@ fun MessengerScreen() {
     )
 
     if (showBackup) BackupDialog(url, key) { showBackup = false }
+
+    if (showPin) PinSettingsDialog { showPin = false }
+
+    if (locked) PinLockScreen { locked = false }
 
     if (showUpdate) UpdateDialog { showUpdate = false }
 

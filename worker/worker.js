@@ -614,6 +614,26 @@ export default {
         await db.prepare('DELETE FROM backup_sessions WHERE account_name = ?').bind(name).run()
         return json({ ok: true })
       }
+      // Backup status for the app Settings card: counts and times only,
+      // never message/session content. Same backup-key auth as above.
+      if (req.method === 'GET' && p === '/api/backup/status') {
+        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
+          account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
+        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_messages (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL,
+          account_name TEXT, direction TEXT, number TEXT, body TEXT, status TEXT,
+          created_at INTEGER, updated_at INTEGER, media_key TEXT, media_type TEXT,
+          media_name TEXT, media_mime TEXT, reply_text TEXT, reaction TEXT,
+          my_reaction TEXT, edited INTEGER, deleted INTEGER, ptt INTEGER,
+          view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
+        const { results: sessions } = await db.prepare(
+          'SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
+        const msg = await db.prepare(
+          `SELECT COUNT(*) AS n, SUM(CASE WHEN media_key IS NOT NULL THEN 1 ELSE 0 END) AS media,
+                  MAX(updated_at) AS last_at FROM backup_messages`).first()
+        return json({ ok: true, sessions,
+          messages: msg?.n || 0, media: msg?.media || 0, last_message_at: msg?.last_at || 0 })
+      }
 
       // ---------- Baileys relay ----------
       // One call per cycle: relay reports each running session's state,

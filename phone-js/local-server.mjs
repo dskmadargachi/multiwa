@@ -34,7 +34,7 @@ export const APP_KEY = 'local-app'
 export const RELAY_KEY = 'local-relay'
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
-const COMMANDS = ['pairing_code', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing']
+const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
 const norm = (s) => {
   s = String(s || '').trim()
@@ -405,10 +405,13 @@ async function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/backup/settings') {
     const b = backupCfg()
     return json({ enabled: !!b.enabled, url: b.url, has_key: !!b.key,
-      last_ok: b.last_ok || 0, last_error: b.last_error || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
+      last_ok: b.last_ok || 0, last_error: b.last_error || '', restore_note: b.restore_note || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
       sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0,
       last_media_backup: b.last_media_backup || 0,
       pending_media: db.messages.filter((m) => m.media_key && !m.backup_media_key && mediaExists(m.media_key)).length,
+      messages_total: db.messages.length,
+      media_total: db.messages.filter((m) => m.media_key).length,
+      server: b.server_status || null,
       accounts: db.accounts.map((a) => ({ name: a.name,
         server_setup: !!(b.session_state && b.session_state[a.name]),
         last_session_backup: (b.session_state && b.session_state[a.name] && b.session_state[a.name].at) || 0 })) })
@@ -423,6 +426,26 @@ async function handle(req, res, url, raw) {
     if (b.enabled) syncBackup().catch(() => {})
     return json({ ok: true, enabled: !!b.enabled, has_key: !!b.key })
   }
+  if (req.method === 'POST' && p === '/api/backup/check') {
+    // Real server check for the Settings status card: distinguishes
+    // connected / wrong key / not connected, with server counts.
+    const b = backupCfg()
+    let state = 'no_key', data = null
+    if (b.key) {
+      try {
+        const r = await fetch(b.url + '/api/backup/status', {
+          headers: { 'x-api-key': b.key }, signal: AbortSignal.timeout(15000) })
+        if (r.status === 401) state = 'wrong_key'
+        else if (!r.ok) state = 'not_connected'
+        else { state = 'connected'; data = await r.json() }
+      } catch { state = 'not_connected' }
+    }
+    b.server_status = { state, at: Date.now(),
+      sessions: data?.sessions || [], messages: data?.messages || 0,
+      media: data?.media || 0, last_message_at: data?.last_message_at || 0 }
+    save()
+    return json({ ok: state === 'connected', server: b.server_status })
+  }
   if (req.method === 'POST' && p === '/api/backup/sync') {
     const r = await syncBackup(true)
     const b = backupCfg()
@@ -430,11 +453,34 @@ async function handle(req, res, url, raw) {
       enabled: !!b.enabled, has_key: !!b.key, last_ok: b.last_ok || 0, last_error: b.last_error || '' })
   }
   // ---------- relay ----------
+  if (req.method === 'POST' && p === '/api/relay/creds-changed') {
+    // Signal keys advanced: refresh the encrypted session backup soon,
+    // so a later restore never rolls back to stale key state.
+    scheduleSessionPush()
+    return json({ ok: true })
+  }
+  if (req.method === 'POST' && p === '/api/relay/logged-out') {
+    // WhatsApp invalidated this device session (401). Tombstone its
+    // identity and delete the server backup so auto-restore can never
+    // resurrect the dead session in a logout loop.
+    const acc = accById(body.account)
+    if (acc) {
+      const b = backupCfg()
+      const meId = localCreds(acc)?.me?.id || acc.last_me_id || ''
+      if (meId) { b.tombstones = b.tombstones || {}; b.tombstones[meId] = Date.now() }
+      acc.error = 'WhatsApp logged this device out. Scan the QR code or use phone-number login to link again.'
+      save()
+      deleteSessionBackup(acc.name).catch(() => {})
+      console.log('logged-out tombstone recorded for account', acc.name)
+    }
+    return json({ ok: true })
+  }
   if (req.method === 'POST' && p === '/api/relay/sync') {
     const states = body.states || {}
     for (const [id, st] of Object.entries(states)) {
       const a = accById(id); if (!a) continue
       a.status = st.status; a.qr = st.qr || null; a.error = st.error || ''; a.relay_seen = now
+      if (st.me) a.last_me_id = st.me
     }
     const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
       .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick }))
@@ -646,32 +692,52 @@ function decryptSession(blob, passphrase) {
   const plain = Buffer.concat([decipher.update(Buffer.from(j.data, 'base64')), decipher.final()])
   return JSON.parse(plain.toString('utf8'))
 }
-function collectAuth(acc) {
+function collectAuthOnce(acc) {
   const dir = path.join(AUTH_ROOT, String(acc.id))
   let names
   try { names = fs.readdirSync(dir) } catch { return null }
   const files = {}
-  let total = 0, linked = false
+  let total = 0, creds = null
   for (const name of names) {
     if (!/^[A-Za-z0-9._-]+\.json$/.test(name)) continue
-    const content = fs.readFileSync(path.join(dir, name), 'utf8')
+    let content
+    try { content = fs.readFileSync(path.join(dir, name), 'utf8') } catch { return null }
     total += content.length
     if (total > MAX_SESSION_PLAIN) return null
     if (name === 'creds.json') {
-      try { linked = !!JSON.parse(content)?.me?.id } catch { return null }
+      try { creds = JSON.parse(content) } catch { return null }
     }
     files[name] = content
   }
-  if (!linked || !files['creds.json']) return null
-  return { v: 1, account_name: acc.name, hide_online: !!acc.hide_online,
-    read_receipts: acc.read_receipts !== false, hide_double_tick: !!acc.hide_double_tick, files }
+  if (!creds?.me?.id || !files['creds.json']) return null
+  return { v: 2, account_name: acc.name, hide_online: !!acc.hide_online,
+    read_receipts: acc.read_receipts !== false, hide_double_tick: !!acc.hide_double_tick,
+    // Identity + freshness inside the encrypted blob: restore uses these
+    // to refuse duplicate-identity and known-dead (tombstoned) sessions.
+    me_id: creds.me.id, backed_up_at: Date.now(),
+    counters: { nextPreKeyId: creds.nextPreKeyId || 0,
+      firstUnuploadedPreKeyId: creds.firstUnuploadedPreKeyId || 0,
+      accountSyncCounter: creds.accountSyncCounter || 0 },
+    files }
 }
-function localLinked(acc) {
-  try {
-    const creds = JSON.parse(fs.readFileSync(path.join(AUTH_ROOT, String(acc.id), 'creds.json'), 'utf8'))
-    return !!creds?.me?.id
-  } catch { return false }
+function collectAuth(acc) {
+  // Baileys writes auth files one by one (atomic per file, not per set).
+  // Read twice; only back up a snapshot whose file set is stable, so
+  // creds and Signal keys in the blob belong to the same moment.
+  const a = collectAuthOnce(acc)
+  if (!a) return null
+  const b = collectAuthOnce(acc)
+  if (!b) return null
+  const ha = crypto.createHash('sha256').update(JSON.stringify(a.files)).digest('hex')
+  const hb = crypto.createHash('sha256').update(JSON.stringify(b.files)).digest('hex')
+  return ha === hb ? b : null // changed mid-read: next sync will capture it
 }
+function localCreds(acc) {
+  try { return JSON.parse(fs.readFileSync(path.join(AUTH_ROOT, String(acc.id), 'creds.json'), 'utf8')) }
+  catch { return null }
+}
+function localLinked(acc) { return !!localCreds(acc)?.me?.id }
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms))
 async function pushSessions(b, manual) {
   b.session_state = b.session_state || {}
   let pushed = 0
@@ -681,7 +747,9 @@ async function pushSessions(b, manual) {
     const hash = crypto.createHash('sha256').update(JSON.stringify(plain.files)).digest('hex')
     const prev = b.session_state[acc.name]
     if (prev?.hash === hash) continue
-    if (!manual && prev?.at && Date.now() - prev.at < 5 * 60 * 1000) continue
+    // No time throttle: a snapshot up to 5 minutes stale, restored after
+    // keys advanced, gets the device logged out by WhatsApp. The hash
+    // check above already prevents needless uploads.
     await backupFetch(b, '/api/backup/session', { method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ account_name: acc.name, blob: encryptSession(plain, b.key) }) })
@@ -698,30 +766,76 @@ async function pullSessions(b) {
   for (const row of j.sessions || []) {
     const name = String(row.account_name || '').slice(0, 40)
     if (!name || !row.blob) continue
-    let acc = db.accounts.find((a) => a.name === name)
-    if (acc && localLinked(acc)) continue
     let plain
     try { plain = decryptSession(row.blob, b.key) }
     catch { throw new Error('session backup could not be opened - wrong backup key?') }
     if (!plain?.files?.['creds.json']) continue
+    let blobCreds = null
+    try { blobCreds = JSON.parse(plain.files['creds.json']) } catch { continue }
+    const meId = plain.me_id || blobCreds?.me?.id || ''
+    if (!meId) continue
+    let acc = db.accounts.find((a) => a.name === name)
+    // Guard 1: never restore over an account that is already linked here.
+    if (acc && localLinked(acc)) continue
+    // Guard 2: never create a second live copy of the same WhatsApp
+    // device identity under a different account name. Two sockets with
+    // the same creds fight (440 connectionReplaced) and WhatsApp then
+    // logs the device out (401) - the exact failure Rajesh hit.
+    const dup = db.accounts.find((a) => a !== acc && localCreds(a)?.me?.id === meId)
+    if (dup) {
+      b.restore_note = `Restore skipped: this WhatsApp account is already linked here as "${dup.name}".`
+      console.log('session restore skipped: identity already linked as', dup.name)
+      continue
+    }
+    // Guard 3: a session WhatsApp already logged out (401) is dead
+    // forever. Never resurrect a backup taken before that logout.
+    const tomb = (b.tombstones || {})[meId]
+    if (tomb && (!plain.backed_up_at || plain.backed_up_at <= tomb)) {
+      b.restore_note = 'Restore skipped: WhatsApp already logged that session out. Link again with QR or phone number.'
+      console.log('session restore skipped: tombstoned dead session for', name)
+      continue
+    }
     if (!acc) {
       acc = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0,
         command: null, created_at: Date.now(),
         hide_online: !!plain.hide_online, read_receipts: plain.read_receipts !== false, hide_double_tick: !!plain.hide_double_tick }
       db.accounts.push(acc)
     }
+    // Pause the relay socket for this account first, so its in-memory
+    // creds cannot be written back over the restored files, then swap
+    // the whole auth folder atomically (creds + keys together).
+    acc.command = 'pause'; save()
+    for (let i = 0; i < 34 && acc.status !== 'paused'; i++) await sleepMs(300)
+    if (acc.status !== 'paused') {
+      // Single-socket guarantee: never swap creds under a live socket.
+      // That is how the restored copy and the old copy ended up connected
+      // at once -> 401 conflict -> device logged out.
+      acc.command = 'restart'; save()
+      b.restore_note = 'Restore postponed: the account connection did not stop in time. Tap Restore from server again.'
+      console.log('session restore aborted: socket did not pause for', name)
+      continue
+    }
     const dir = path.join(AUTH_ROOT, String(acc.id))
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.mkdirSync(dir, { recursive: true })
+    const tmpDir = dir + '.restore-tmp'
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    fs.mkdirSync(tmpDir, { recursive: true })
     for (const [fname, content] of Object.entries(plain.files)) {
       if (!/^[A-Za-z0-9._-]+\.json$/.test(fname) || typeof content !== 'string') continue
-      fs.writeFileSync(path.join(dir, fname), content)
+      fs.writeFileSync(path.join(tmpDir, fname), content)
     }
+    fs.writeFileSync(path.join(tmpDir, '.restored'), String(Date.now()))
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.renameSync(tmpDir, dir)
     acc.command = 'restart' // relay reconnects with the restored session, no QR
+    acc.error = ''
     b.session_state = b.session_state || {}
     b.session_state[name] = { hash: crypto.createHash('sha256')
       .update(JSON.stringify(plain.files)).digest('hex'), at: Date.now() }
+    if (plain.backed_up_at && Date.now() - plain.backed_up_at > 24 * 3600 * 1000)
+      b.restore_note = 'Account restored from an old backup. If WhatsApp logs it out, link again with QR or phone number.'
+    else b.restore_note = ''
     restored++
+    save()
   }
   if (restored) { b.sessions_restored = (b.sessions_restored || 0) + restored; save() }
   return restored
@@ -735,6 +849,20 @@ async function deleteSessionBackup(name) {
 }
 
 let backupBusy = false
+let sessionPushTimer = null
+function scheduleSessionPush() {
+  if (sessionPushTimer) return
+  sessionPushTimer = setTimeout(async () => {
+    sessionPushTimer = null
+    const b = backupCfg()
+    if (!b.enabled || !b.key) return
+    if (backupBusy) { scheduleSessionPush(); return }
+    backupBusy = true
+    try { await pushSessions(b, false); b.last_ok = Date.now(); save() }
+    catch (e) { b.last_error = e.message || String(e); save(); console.log('session backup push failed:', b.last_error) }
+    finally { backupBusy = false }
+  }, 5000)
+}
 async function backupFetch(b, path, opts = {}) {
   const r = await fetch(b.url + path, { ...opts, signal: AbortSignal.timeout(30000),
     headers: { 'x-api-key': b.key, ...(opts.headers || {}) } })

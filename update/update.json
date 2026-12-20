@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/3402604369930357/wfayqlofghb23yill4w7saa1/multiwa.apk",
-  "notes": "MultiWA v1.8: updater signature-check fix (same-signed updates no longer wrongly rejected).",
-  "sha256": "cadcb2ae899cfcd443456a38b8a88a7f40c848124ffa46f4c96e49ad9459080b",
-  "versionCode": 14,
-  "versionName": "1.8"
+  "apkUrl": "https://muse.ai/files/1494821673714907/1470727365144226/8f9ausu4zcec738lqt86zlyi/multiwa.apk",
+  "notes": "MultiWA v1.9: restore/logout conflict fix, backup status card, bottom navigation, new-chat number entry, PIN lock.",
+  "sha256": "04192f1a4800984ec031ea91e5ef942faac724d15a4045b5834101319fefa66d",
+  "versionCode": 15,
+  "versionName": "1.9"
 }

@@ -189,10 +189,13 @@ async function fetchVersion() {
 // A fixed 3-second retry forever hammers WhatsApp (ban risk), drains the
 // battery, and fights any other session that replaced this one.
 function reconnectDelay(s, code) {
+  if (s.forceDelay) { const d = s.forceDelay; s.forceDelay = 0; return d }
   if (s.manualRestart) return 1000
   if (code === DisconnectReason.restartRequired) return 800 // normal after QR scan
   if (code === DisconnectReason.forbidden) return 10 * 60 * 1000 // restricted: back right off
-  if (code === DisconnectReason.connectionReplaced) return 2 * 60 * 1000 // another session won; do not fight it
+  // 440 conflict: another copy of this session is connected. Never wipe
+  // auth for this, and back off harder each time instead of fighting it.
+  if (code === DisconnectReason.connectionReplaced) return Math.min(15 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(s.attempts || 0, 3))
   const base = Math.min(5 * 60 * 1000, 3000 * 2 ** Math.min(s.attempts || 0, 7))
   return Math.round(base * (0.75 + Math.random() * 0.5))
 }
@@ -209,7 +212,10 @@ function scheduleReconnect(id, s, code) {
 async function startSession(id, name, opts = {}) {
   let s = sessions.get(id)
   if (!s) {
-    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0 }
+    // appliedHide starts false (= last-seen visible, WhatsApp default) so
+    // first connect does NOT push updateLastSeenPrivacy('all') and undo a
+    // hide choice made in WhatsApp itself / before a restore.
+    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0, appliedHide: false, logoutCount: 0 }
     sessions.set(id, s)
   }
   // Apply the owner's toggles BEFORE connecting, so a hide-online account
@@ -217,6 +223,7 @@ async function startSession(id, name, opts = {}) {
   if (opts.hideOnline !== undefined) s.hideOnline = !!opts.hideOnline
   if (opts.readReceipts !== undefined) s.readReceipts = opts.readReceipts !== false
   if (opts.hideDoubleTick !== undefined) s.hideDoubleTick = !!opts.hideDoubleTick
+  if (s.paused) { s.status = 'paused'; return } // restore in progress: do not touch auth folder
   if (s.starting) return
   s.starting = true; s.status = 'connecting'; s.error = ''
   if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
@@ -242,13 +249,46 @@ async function startSession(id, name, opts = {}) {
   s.sock = sock
   console.log(`[${id}] socket created - waiting for QR`)
 
-  sock.ev.on('creds.update', saveCreds)
+  // creds.update -> save, then tell the local server (debounced) so the
+  // encrypted session backup is refreshed within seconds, not up to
+  // 5 minutes later. A stale snapshot restored after Signal keys have
+  // advanced is exactly how a restored account gets logged out by
+  // WhatsApp (401) after its first message.
+  // Guard: a paused/replaced socket must never write its in-memory creds
+  // over a just-restored auth folder.
+  sock.ev.on('creds.update', () => {
+    if (s.sock !== sock || s.paused) return
+    saveCreds()
+    if (!state.creds?.me?.id) return
+    const nowMs = Date.now()
+    if (nowMs - (s.lastCredsNotify || 0) < 15000) {
+      if (!s.credsNotifyTimer) s.credsNotifyTimer = setTimeout(() => {
+        s.credsNotifyTimer = null; s.lastCredsNotify = Date.now()
+        relay('/api/relay/creds-changed', { account: Number(id) }).catch(() => {})
+      }, 15000)
+      return
+    }
+    s.lastCredsNotify = nowMs
+    relay('/api/relay/creds-changed', { account: Number(id) }).catch(() => {})
+  })
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (s.sock !== sock) return // old socket
-    if (qr) { s.status = 'qr'; s.qr = qr; s.error = ''; console.log(`[${id}] QR ready`) }
+    if (qr) { s.status = 'qr'; s.qr = qr; if (!s.logoutNotice) s.error = ''; console.log(`[${id}] QR ready`) }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; s.error = ''; s.attempts = 0; console.log(`[${id}] connected`)
+      s.status = 'online'; s.qr = null; s.error = ''; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
+      // Restored session: upload a fresh batch of pre-keys so peers never
+      // reuse pre-keys the pre-restore session may already have consumed.
+      try {
+        const marker = `${authDir(id)}/.restored`
+        if (fs.existsSync(marker)) {
+          fs.rmSync(marker, { force: true })
+          ;(async () => {
+            try { await sock.uploadPreKeys(30); console.log(`[${id}] fresh pre-keys uploaded after restore`) }
+            catch (e) { console.log(`[${id}] pre-key upload after restore failed: ${e.message}`) }
+          })()
+        }
+      } catch {}
       applyPresence(id, s)
       // groupFetchAllParticipating is heavy: at most once per 30 minutes,
       // not on every reconnect flap.
@@ -267,12 +307,28 @@ async function startSession(id, name, opts = {}) {
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
       if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
-        // Session is dead on WhatsApp's side: wipe it and offer a fresh QR.
-        // (Normal disconnects never wipe auth, so no repeated re-linking.)
+        // 401 loggedOut: WhatsApp has invalidated this device session
+        // (unlinked from the phone, or a stale/duplicate session was
+        // rejected). It can NEVER reconnect - wipe auth, tell the local
+        // server to tombstone + delete the server session backup (else
+        // the next backup sync resurrects the dead session in a loop),
+        // and offer a fresh QR/pairing link.
+        // (Normal disconnects 440/515/network never wipe auth.)
+        console.log(`[${id}] logged out by WhatsApp (401) - session invalid, re-link required`)
+        s.error = 'WhatsApp logged this device out. Scan the QR code or use phone-number login to link again.'
+        s.logoutNotice = true
+        relay('/api/relay/logged-out', { account: Number(id) }).catch(() => {})
         fs.rmSync(authDir(id), { recursive: true, force: true })
-        s.attempts = 0; s.appliedHide = undefined
+        s.appliedHide = false
+        // Clean re-link state, not a tight loop: first 401 -> fresh QR
+        // soon; repeated 401s (pairing keeps failing) back off hard.
+        s.logoutCount = (s.logoutCount || 0) + 1
+        s.forceDelay = s.logoutCount <= 1 ? 1500 : Math.min(5 * 60 * 1000, 30000 * 2 ** (s.logoutCount - 2))
+        if (s.logoutCount > 1) s.error = 'Linking failed (WhatsApp refused). Wait a minute, then scan the fresh QR code or use phone-number login.'
         scheduleReconnect(id, s, DisconnectReason.restartRequired)
       } else {
+        if (code === DisconnectReason.connectionReplaced)
+          s.error = 'Another copy of this session connected (conflict). This copy is waiting instead of fighting it.'
         scheduleReconnect(id, s, code)
       }
     }
@@ -469,6 +525,14 @@ async function doCommand(c) {
       throw new Error('WhatsApp refused the pairing code. Check the number is on WhatsApp and try again.')
     }
   }
+  if (c.kind === 'check_number') {
+    if (!s || s.status !== 'online') throw new Error('Account is offline. Wait until it is online, then try again.')
+    let num = String(c.payload?.number || '').replace(/\D/g, '')
+    if (num.length === 10) num = '91' + num
+    if (num.length < 11 || num.length > 15) throw new Error('Enter a valid mobile number.')
+    const [r] = await s.sock.onWhatsApp(`${num}@s.whatsapp.net`)
+    return { exists: !!r?.exists, number: r?.jid ? r.jid.split('@')[0] : num }
+  }
   if (!s || s.status !== 'online') throw new Error('account offline')
   const sock = s.sock, p = c.payload || {}
   const meNum = (sock.user?.id || '').split(':')[0].split('@')[0]
@@ -642,7 +706,7 @@ const sendQueues = new Map() // account -> ordered job queue
 while (true) {
   try {
     const states = {}
-    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '' }
+    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', me: s.sock?.user?.id || null }
 
     const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states })
     const wanted = new Set(accounts.map((a) => String(a.id)))
@@ -650,7 +714,19 @@ while (true) {
     for (const a of accounts) {
       const id = String(a.id)
       const s = sessions.get(id)
-      if (!s) { startSession(id, a.name, { hideOnline: a.hide_online, readReceipts: a.read_receipts, hideDoubleTick: a.hide_double_tick }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue }
+      if (!s) {
+        // A brand-new account may already carry a command (pause during
+        // restore): create the session, then fall through to apply it
+        // instead of dropping the command and starting a socket that
+        // fights the restore.
+        if (a.command === 'pause') {
+          sessions.set(id, { sock: null, status: 'paused', qr: null, stopped: false, paused: true, name: a.name,
+            hideOnline: !!a.hide_online, readReceipts: a.read_receipts !== false, hideDoubleTick: !!a.hide_double_tick,
+            error: '', attempts: 0, appliedHide: false, logoutCount: 0 })
+          continue
+        }
+        startSession(id, a.name, { hideOnline: a.hide_online, readReceipts: a.read_receipts, hideDoubleTick: a.hide_double_tick }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue
+      }
       s.name = a.name
       const hide = !!a.hide_online
       const hideTick = !!a.hide_double_tick
@@ -663,14 +739,25 @@ while (true) {
           // command would be lost. Wipe the dead session and re-link.
           try { s.sock?.end(undefined) } catch {}
           fs.rmSync(authDir(id), { recursive: true, force: true })
-          s.attempts = 0; s.appliedHide = undefined; s.manualRestart = true
+          s.attempts = 0; s.appliedHide = false; s.manualRestart = true
           scheduleReconnect(id, s, DisconnectReason.restartRequired)
         }
       }
+      if (a.command === 'pause') {
+        // Restore is about to swap the auth folder: end the socket and
+        // stay down (no reconnect, no creds writes) until 'restart'.
+        s.paused = true; s.status = 'paused'; s.qr = null
+        if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
+        if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
+        if (s.sock) { const old = s.sock; s.sock = null; try { old.end(undefined) } catch {} }
+        console.log(`[${id}] paused for session restore`)
+      }
       if (a.command === 'restart') {
+        const wasPaused = s.paused
+        s.paused = false
         s.manualRestart = true; s.attempts = 0
-        if (s.sock) { try { s.sock.end(new Error('restart')) } catch {} } // close handler reconnects fast
-        else scheduleReconnect(id, s, DisconnectReason.restartRequired)
+        if (wasPaused || !s.sock) scheduleReconnect(id, s, DisconnectReason.restartRequired)
+        else { try { s.sock.end(new Error('restart')) } catch {} } // close handler reconnects fast
       }
     }
     for (const id of [...sessions.keys()]) if (!wanted.has(id)) await stopSession(id)
