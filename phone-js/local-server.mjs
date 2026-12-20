@@ -430,7 +430,7 @@ async function handle(req, res, url, raw) {
   // ---------- optional server backup (default OFF) ----------
   if (req.method === 'GET' && p === '/api/backup/settings') {
     const b = backupCfg()
-    return json({ enabled: !!b.enabled, url: b.url, has_key: !!b.key,
+    return json({ enabled: b.enabled !== false, url: b.url, has_key: !!b.key, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true,
       last_ok: b.last_ok || 0, last_error: b.last_error || '', restore_note: b.restore_note || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
       sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0,
       last_media_backup: b.last_media_backup || 0,
@@ -445,12 +445,17 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/backup/settings') {
     const b = backupCfg()
     if (body.enabled !== undefined) b.enabled = !!body.enabled
+    for (const k of ['backup_messages','backup_photos','backup_videos']) if (body[k] !== undefined) b[k] = !!body[k]
     if (typeof body.key === 'string' && body.key.trim()) b.key = body.key.trim()
     if (body.clear_key) b.key = ''
-    if (typeof body.url === 'string' && /^(https:\/\/|http:\/\/127\.0\.0\.1(:\d+)?(\/|$))/.test(body.url.trim())) b.url = body.url.trim().replace(/\/$/, '')
+    if (typeof body.url === 'string' && body.url.trim()) {
+      const u = body.url.trim().replace(/\/$/, '')
+      if (!/^https:\/\/[^\s]+$/.test(u) && !/^http:\/\/127\.0\.0\.1(:\d+)?$/.test(u)) return json({ ok: false, error: 'Worker address must start with https://' }, 400)
+      b.url = u
+    }
     b.next_try = 0; b.fails = 0; save()
     if (b.enabled) syncBackup().catch(() => {})
-    return json({ ok: true, enabled: !!b.enabled, has_key: !!b.key })
+    return json({ ok: true, enabled: b.enabled !== false, has_key: !!b.key, url: b.url, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true })
   }
   if (req.method === 'POST' && p === '/api/backup/check') {
     // Real server check for the Settings status card: distinguishes
@@ -702,7 +707,7 @@ async function handle(req, res, url, raw) {
 // view-once messages are backed up with their local copies, per the app's
 // anti-delete / view-once features. The key is never logged or returned.
 function backupCfg() {
-  if (!db.backup) db.backup = { enabled: false, url: 'https://wa-messenger.openapps.workers.dev',
+  if (!db.backup) db.backup = { enabled: true, backup_messages: true, backup_photos: true, backup_videos: false, url: 'https://wa-messenger.openapps.workers.dev',
     key: '', device_id: crypto.randomUUID(), last_push: 0, last_pull: 0, last_ok: 0, last_error: '', next_try: 0, fails: 0 }
   return db.backup
 }
@@ -925,6 +930,14 @@ async function syncBackup(manual = false) {
   let pushed = 0, pulled = 0, sessionsRestored = 0
   try {
     sessionsRestored = await pullSessions(b)
+    const wantMessages = b.backup_messages !== false
+    const wantMedia = (m) => {
+      const t = m.media_type || (String(m.media_mime || '').startsWith('image/') ? 'image' : String(m.media_mime || '').startsWith('video/') ? 'video' : '')
+      if (t === 'image') return b.backup_photos !== false
+      if (t === 'video') return b.backup_videos === true
+      return true
+    }
+    if (wantMessages) {
     // push new/changed messages in batches (upsert by uid on the server)
     const since = Math.max(0, (b.last_push || 0) - 120000)
     const todo = db.messages.filter((m) => (m.updated_at || m.created_at) > since)
@@ -933,7 +946,7 @@ async function syncBackup(manual = false) {
     for (let i = 0; i < todo.length; i += 100) {
       const batch = []
       for (const m of todo.slice(i, i + 100)) {
-        if (m.media_key && !m.backup_media_key && mediaExists(m.media_key)) {
+        if (m.media_key && !m.backup_media_key && mediaExists(m.media_key) && wantMedia(m)) {
           const meta = mediaMeta(m.media_key) || {}
           const up = await backupFetch(b, '/api/backup/media?name=' + encodeURIComponent(m.media_name || meta.name || 'file') +
             '&mime=' + encodeURIComponent(m.media_mime || meta.mime || 'application/octet-stream'),
@@ -945,7 +958,7 @@ async function syncBackup(manual = false) {
         batch.push({ uid: m.backup_uid || `${b.device_id}:${m.account_id}:${m.id}`,
           account_name: acc?.name || '', direction: m.direction, number: m.number, body: m.body || '',
           status: m.status, created_at: m.created_at, updated_at: m.updated_at || m.created_at,
-          media_key: m.backup_media_key || null, media_type: m.media_type || null,
+          media_key: wantMedia(m) ? (m.backup_media_key || null) : null, media_type: m.media_type || null,
           media_name: m.media_name || null, media_mime: m.media_mime || null,
           reply_text: m.reply_text || null, reaction: m.reaction || null, my_reaction: m.my_reaction || null,
           edited: m.edited ? 1 : 0, deleted: m.deleted ? 1 : 0, ptt: m.ptt ? 1 : 0,
@@ -976,7 +989,7 @@ async function syncBackup(manual = false) {
           db.accounts.push(acc)
         }
         let mk = null
-        if (m.media_key) {
+        if (m.media_key && wantMedia(m)) {
           try {
             const mr = await backupFetch(b, '/api/backup/media/' + m.media_key)
             mk = putMedia(Buffer.from(await mr.arrayBuffer()), m.media_name || 'file', m.media_mime || 'application/octet-stream')
@@ -1000,6 +1013,7 @@ async function syncBackup(manual = false) {
       b.last_pull = j.last_seq; save()
       if (j.messages.length < 200) break
     }
+    } // wantMessages
     await pushSessions(b, manual)
     b.last_ok = Date.now(); b.last_error = ''; b.fails = 0; b.next_try = 0; save()
     return { ok: true, pushed, pulled, sessions_restored: sessionsRestored }

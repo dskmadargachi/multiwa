@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/1045041134608837/cy0t02t7wqzr5z6tflgjwbpe/multiwa.apk",
-  "notes": "MultiWA v1.10: updater own-certificate fix, Baileys synced contacts list and saved names, quick replies, message search, PIN pad.",
-  "sha256": "7a58cf3228183b5de9f8c0aaab0f4535285a2271d7fe71ace0cc9eb8618f6d8d",
-  "versionCode": 16,
-  "versionName": "1.10"
+  "apkUrl": "https://muse.ai/files/1494821673714907/1172344145195341/vjyqvezbfmxv6kmrfcgcxhqb/multiwa.apk",
+  "notes": "MultiWA v1.11: PIN pad Unlock button removed (auto unlock, pad fixed), tidy three-dot menu, Settings Worker address + API key collapse with Edit, auto backup checkboxes (Messages+Photos on, Videos off by default), Add account keyboard fix.",
+  "sha256": "d50fb2ff599ee9215fe4f32c4ac9475af4f0e00f2a10e2efa22572c2c7068776",
+  "versionCode": 17,
+  "versionName": "1.11"
 }

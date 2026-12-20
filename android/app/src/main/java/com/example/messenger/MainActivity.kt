@@ -115,6 +115,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -956,9 +958,15 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
 @Composable
 fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings screen (server backup + API key)
     val scope = rememberCoroutineScope()
-    var enabled by remember { mutableStateOf(false) }
+    var enabled by remember { mutableStateOf(true) }
     var hasKey by remember { mutableStateOf(false) }
     var keyText by remember { mutableStateOf("") }
+    var workerUrl by remember { mutableStateOf("https://wa-messenger.openapps.workers.dev") }
+    var editingCreds by remember { mutableStateOf(true) }
+    var credsLoaded by remember { mutableStateOf(false) }
+    var backupMessages by remember { mutableStateOf(true) }
+    var backupPhotos by remember { mutableStateOf(true) }
+    var backupVideos by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Loading...") }
     var busy by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
@@ -976,7 +984,12 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
             try {
                 serverState = "checking"
                 val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/backup/settings")) }
-                enabled = j.optBoolean("enabled"); hasKey = j.optBoolean("has_key")
+                enabled = j.optBoolean("enabled", true); hasKey = j.optBoolean("has_key")
+                workerUrl = j.optString("url", workerUrl).ifBlank { workerUrl }
+                backupMessages = j.optBoolean("backup_messages", true)
+                backupPhotos = j.optBoolean("backup_photos", true)
+                backupVideos = j.optBoolean("backup_videos", false)
+                if (!credsLoaded) { editingCreds = !hasKey; credsLoaded = true }
                 // Real server check (connected / wrong key / not connected + counts)
                 val chk = try {
                     withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/check", JSONObject())) }
@@ -1034,6 +1047,13 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
             } catch (e: Exception) { status = e.message ?: "Could not load backup settings"; serverState = "not_connected" }
         }
     }
+    fun saveOptions() {
+        scope.launch { try { withContext(Dispatchers.IO) {
+            call(url, key, "POST", "/api/backup/settings", JSONObject()
+                .put("enabled", enabled).put("backup_messages", backupMessages)
+                .put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
+        } } catch (e: Exception) { status = e.message ?: "Save failed" } }
+    }
     LaunchedEffect(Unit) { refresh() }
     AlertDialog(
         onDismissRequest = onClose,
@@ -1042,36 +1062,67 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
+                    "Baileys runs on this phone - no computer or server needed.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text("Server backup", fontWeight = FontWeight.SemiBold)
+                Text(
                     "Optional. When on, your account login, messages (including deleted and view-once) and photos/videos/files back up automatically to your own server, encrypted. After reinstall, enter the same key to restore without QR. When off, everything stays only on this phone.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto backup (account + messages + media)", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                    Switch(checked = enabled, onCheckedChange = { v ->
-                        enabled = v
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("enabled", v))
-                                }
-                                refresh()
-                            } catch (e: Exception) { status = e.message ?: "Failed" }
+                if (editingCreds) {
+                    OutlinedTextField(
+                        workerUrl, { workerUrl = it }, singleLine = true,
+                        label = { Text("Worker address") },
+                        placeholder = { Text("https://wa-messenger.openapps.workers.dev") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        keyText, { keyText = it }, singleLine = true,
+                        label = { Text(if (hasKey) "API key (saved - type to change)" else "API key") },
+                        placeholder = { Text("Paste your server API key") },
+                        visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showKey = !showKey }) {
+                                Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showKey) "Hide API key" else "Show API key")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Worker address + API key saved", Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
+                        TextButton(onClick = { editingCreds = true }) {
+                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp)); Text("Edit", maxLines = 1, softWrap = false)
                         }
-                    })
+                    }
                 }
-                OutlinedTextField(
-                    keyText, { keyText = it }, singleLine = true,
-                    label = { Text(if (hasKey) "API key (saved - type to change)" else "API key") },
-                    placeholder = { Text("Paste your server API key") },
-                    visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (showKey) "Hide API key" else "Show API key")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = enabled, onCheckedChange = { enabled = it; saveOptions() })
+                    Text("Auto backup (account + messages + media)", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                }
+                Text("Customize backup", fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = backupMessages, onCheckedChange = { backupMessages = it; saveOptions() })
+                    Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp)); Text("Messages backup")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = backupPhotos, onCheckedChange = { backupPhotos = it; saveOptions() })
+                    Icon(Icons.Filled.Photo, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp)); Text("Photos backup")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = backupVideos, onCheckedChange = { backupVideos = it; saveOptions() })
+                    Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp)); Text("Videos backup")
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -1133,11 +1184,17 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     busy = true
                     scope.launch {
                         try {
+                            if (!workerUrl.trim().startsWith("https://")) throw Exception("Worker address must start with https://")
                             withContext(Dispatchers.IO) {
                                 call(url, key, "POST", "/api/backup/settings",
-                                    JSONObject().put("enabled", enabled).apply { if (keyText.isNotBlank()) put("key", keyText.trim()) })
+                                    JSONObject().put("enabled", enabled).put("url", workerUrl.trim())
+                                        .put("backup_messages", backupMessages).put("backup_photos", backupPhotos)
+                                        .put("backup_videos", backupVideos)
+                                        .apply { if (keyText.isNotBlank()) put("key", keyText.trim()) })
                             }
+                            if (keyText.isNotBlank()) hasKey = true
                             keyText = ""
+                            if (hasKey) editingCreds = false
                             status = if (enabled) "Saved. Accounts are setting up on the server automatically." else "Saved."
                             refresh()
                         } catch (e: Exception) { status = e.message ?: "Save failed" }
@@ -1145,7 +1202,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     }
                 }) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp)); Text("Save", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp)); Text(if (editingCreds) "Save Worker + API key" else "Save", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(enabled = !busy, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp), onClick = {
@@ -1153,7 +1210,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                         scope.launch {
                             try {
                                 if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled))
+                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
                                 }
                                 keyText = ""
                                 val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
@@ -1173,7 +1230,7 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                         scope.launch {
                             try {
                                 if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true))
+                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
                                 }
                                 keyText = ""; enabled = true
                                 val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
@@ -1349,7 +1406,7 @@ fun AccountManager(
     var showUpdate by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
@@ -1365,7 +1422,7 @@ fun AccountManager(
             }
             Spacer(Modifier.height(14.dp))
 
-            LazyColumn(Modifier.heightIn(max = 460.dp)) {
+            LazyColumn(Modifier.heightIn(max = if (adding) 200.dp else 460.dp)) {
                 items(accounts, key = { it.id }) { a ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1471,9 +1528,11 @@ fun AccountManager(
 
             Spacer(Modifier.height(4.dp))
             if (adding) {
+                val nameFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { nameFocus.requestFocus() }
                 OutlinedTextField(
                     newName, { newName = it }, singleLine = true, label = { Text("Account name") },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { adding = false; newName = "" }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") }
@@ -1973,21 +2032,22 @@ fun MessengerScreen() {
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Contacts") }, onClick = { listMenu = false; showContacts = true },
                                     leadingIcon = { Icon(Icons.Filled.Contacts, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Settings") }, onClick = { listMenu = false; showBackup = true },
-                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Server backup") }, onClick = { listMenu = false; showBackup = true },
-                                    leadingIcon = { Icon(Icons.Filled.Backup, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("PIN lock") }, onClick = { listMenu = false; showPin = true },
-                                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") }, onClick = { listMenu = false; showUpdate = true },
-                                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" }, leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" }, leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" }, leadingIcon = { Icon(Icons.Filled.Podcasts, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Runs on this phone") }, onClick = { listMenu = false },
-                                    leadingIcon = { Icon(Icons.Filled.Smartphone, contentDescription = null) })
+                                HorizontalDivider()
+                                // Settings dialog contains Server backup (same screen);
+                                // one entry only, no duplicate.
+                                DropdownMenuItem(text = { Text("Settings") }, onClick = { listMenu = false; showBackup = true },
+                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("PIN lock") }, onClick = { listMenu = false; showPin = true },
+                                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) })
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") }, onClick = { listMenu = false; showUpdate = true },
+                                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
                             }
                         }
                     }
@@ -2589,7 +2649,7 @@ fun MessengerScreen() {
         AlertDialog(onDismissRequest = { promptKind = "" },
             icon = { Icon(when (promptKind) { "broadcast" -> Icons.Filled.Campaign; "community" -> Icons.Filled.Groups; else -> Icons.Filled.Podcasts }, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text(when (promptKind) { "broadcast" -> "Broadcast message"; "community" -> "New community"; "channel" -> "New channel"; else -> promptKind }) },
-            text = { Column {
+            text = { Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
                 OutlinedTextField(promptText, { promptText = it }, label = { Text(if (promptKind == "broadcast") "Numbers (comma separated)" else "Name") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(promptText2, { promptText2 = it }, label = { Text(if (promptKind == "broadcast") "Message" else "Description (optional)") }, modifier = Modifier.fillMaxWidth())
             } },

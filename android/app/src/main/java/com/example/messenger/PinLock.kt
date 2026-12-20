@@ -171,11 +171,11 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             Spacer(Modifier.height(26.dp))
             PinDots(pin.length)
-            Spacer(Modifier.height(10.dp))
-            if (error.isNotEmpty()) {
-                Text(error, color = MaterialTheme.colorScheme.error,
+            // Fixed-height error slot: showing/hiding the message must never
+            // move the pad up or down.
+            Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(10.dp))
             }
             PinPad(
                 onDigit = { d ->
@@ -187,22 +187,6 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                 },
                 onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) }
             )
-            if (pin.length in 4..5) {
-                Spacer(Modifier.height(14.dp))
-                TextButton(onClick = {
-                    if (PinLock.verify(ctx, pin)) onUnlock()
-                    else {
-                        tries++; pin = ""
-                        error = if (tries >= 5)
-                            "Wrong PIN. Forgot it? Clear MultiWA app data from phone Settings, then restore from server backup."
-                        else "Wrong PIN. Try again."
-                    }
-                }) {
-                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Unlock", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
     }
 }
@@ -240,8 +224,10 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                 Text(stepTitle, fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface)
                 PinDots(entry.length)
-                if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
+                    if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                }
                 PinPad(
                     onDigit = { d -> if (entry.length < 6) { entry += d; msg = "" } },
                     onBackspace = { if (entry.isNotEmpty()) entry = entry.dropLast(1) }
