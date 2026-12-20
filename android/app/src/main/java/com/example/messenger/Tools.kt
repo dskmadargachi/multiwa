@@ -36,6 +36,20 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.RemoveModerator
+import androidx.compose.material.icons.filled.GroupRemove
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -136,7 +150,7 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
                     } catch (e: Exception) {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$lat,$lng")))
                     }
-                }) { Text("Open in Maps") }
+                }) { Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Maps") }
             }
         }
         "contact" -> {
@@ -144,7 +158,7 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
             val num = Regex("TEL[^:]*:([+\\d\\s-]+)").find(data.optString("vcard", ""))?.groupValues?.get(1)?.trim() ?: ""
             Column {
                 SpecialHeader(Icons.Filled.Person, Color(0xFF1565C0), name, num)
-                if (digitsOf(num).length >= 10) TextButton(onClick = { onOpenChat(digitsOf(num)) }) { Text("Message") }
+                if (digitsOf(num).length >= 10) TextButton(onClick = { onOpenChat(digitsOf(num)) }) { Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Message") }
             }
         }
         "poll" -> {
@@ -243,6 +257,7 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
 
     AlertDialog(
         onDismissRequest = onClose,
+        icon = { Icon(Icons.Filled.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Send location") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -252,7 +267,7 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
                         if (ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) fetch()
                         else permission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                     }
-                ) { Text(if (busy) "Finding you..." else "Use my current location") }
+                ) { Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (busy) "Finding you..." else "Use my current location") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(latText, { latText = it }, label = { Text("Latitude") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
@@ -267,9 +282,9 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
             TextButton(
                 enabled = lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0,
                 onClick = { onSend(lat!!, lng!!, name.trim()) }
-            ) { Text("Send") }
+            ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Send") }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
     )
 }
 
@@ -280,6 +295,7 @@ fun ContactDialog(onSend: (String, String) -> Unit, onClose: () -> Unit) {
     val digits = digitsOf(number)
     AlertDialog(
         onDismissRequest = onClose,
+        icon = { Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Send a contact") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -295,9 +311,9 @@ fun ContactDialog(onSend: (String, String) -> Unit, onClose: () -> Unit) {
                     val n = name.trim()
                     onSend(n, "BEGIN:VCARD\nVERSION:3.0\nFN:$n\nTEL;type=CELL;waid=$digits:+$digits\nEND:VCARD")
                 }
-            ) { Text("Send") }
+            ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Send") }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
     )
 }
 
@@ -309,6 +325,7 @@ fun PollDialog(onSend: (String, List<String>, Boolean) -> Unit, onClose: () -> U
     val filled = options.map { it.trim() }.filter { it.isNotEmpty() }
     AlertDialog(
         onDismissRequest = onClose,
+        icon = { Icon(Icons.Filled.Poll, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Create a poll") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,7 +333,7 @@ fun PollDialog(onSend: (String, List<String>, Boolean) -> Unit, onClose: () -> U
                 options.forEachIndexed { i, o ->
                     OutlinedTextField(o, { options[i] = it }, label = { Text("Option ${i + 1}") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-                if (options.size < 12) TextButton(onClick = { options.add("") }) { Text("Add option") }
+                if (options.size < 12) TextButton(onClick = { options.add("") }) { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add option") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(multi, { multi = it })
                     Text("Allow more than one answer")
@@ -324,9 +341,9 @@ fun PollDialog(onSend: (String, List<String>, Boolean) -> Unit, onClose: () -> U
             }
         },
         confirmButton = {
-            TextButton(enabled = question.isNotBlank() && filled.size >= 2, onClick = { onSend(question.trim(), filled, multi) }) { Text("Send") }
+            TextButton(enabled = question.isNotBlank() && filled.size >= 2, onClick = { onSend(question.trim(), filled, multi) }) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Send") }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
     )
 }
 
@@ -339,6 +356,7 @@ fun NewGroupDialog(onCreate: (String, List<String>) -> Unit, onClose: () -> Unit
     val list = numbers.split(Regex("[,;\\s]+")).map { digitsOf(it) }.filter { it.length in 10..15 }
     AlertDialog(
         onDismissRequest = onClose,
+        icon = { Icon(Icons.Filled.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("New group") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -351,8 +369,8 @@ fun NewGroupDialog(onCreate: (String, List<String>) -> Unit, onClose: () -> Unit
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        confirmButton = { TextButton(enabled = name.isNotBlank() && list.isNotEmpty(), onClick = { onCreate(name.trim(), list) }) { Text("Create") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
+        confirmButton = { TextButton(enabled = name.isNotBlank() && list.isNotEmpty(), onClick = { onCreate(name.trim(), list) }) { Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Create") } },
+        dismissButton = { TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
     )
 }
 
@@ -442,15 +460,15 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                                         if (p.optBoolean("admin", false)) {
                                             DropdownMenuItem(text = { Text("Remove admin") }, onClick = {
                                                 menuFor = null; act("group_demote", JSONObject().put("numbers", JSONArray().put(num)))
-                                            })
+                                            }, leadingIcon = { Icon(Icons.Filled.RemoveModerator, contentDescription = null) })
                                         } else {
                                             DropdownMenuItem(text = { Text("Make admin") }, onClick = {
                                                 menuFor = null; act("group_promote", JSONObject().put("numbers", JSONArray().put(num)))
-                                            })
+                                            }, leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null) })
                                         }
                                         DropdownMenuItem(text = { Text("Remove from group", color = MaterialTheme.colorScheme.error) }, onClick = {
                                             menuFor = null; act("group_remove", JSONObject().put("numbers", JSONArray().put(num)))
-                                        })
+                                        }, leadingIcon = { Icon(Icons.Filled.GroupRemove, contentDescription = null, tint = MaterialTheme.colorScheme.error) })
                                     }
                                 }
                             }
@@ -469,7 +487,7 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                         TextButton(enabled = !busy && digitsOf(addNumber).length in 10..15, onClick = {
                             val n = digitsOf(addNumber)
                             act("group_add", JSONObject().put("numbers", JSONArray().put(n))) { addNumber = ""; note = "Member added." }
-                        }) { Text("Add") }
+                        }) { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add") }
                     }
                 }
                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -480,8 +498,8 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                             cb.setPrimaryClip(ClipData.newPlainText("Group invite link", link))
                             note = "Invite link copied: $link"
                         }
-                    }) { Text("Copy invite link") }
-                    TextButton(enabled = !busy, onClick = { confirmLeave = true }) { Text("Leave group", color = MaterialTheme.colorScheme.error) }
+                    }) { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Copy invite link") }
+                    TextButton(enabled = !busy, onClick = { confirmLeave = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Leave group", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
@@ -490,19 +508,21 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
     if (renaming) {
         AlertDialog(
             onDismissRequest = { renaming = false },
+            icon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Rename group") },
             text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
                 TextButton(enabled = renameText.isNotBlank(), onClick = {
                     renaming = false; act("group_rename", JSONObject().put("name", renameText.trim()))
-                }) { Text("Save") }
+                }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { renaming = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
+            icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Leave this group?") },
             text = { Text("You stop receiving its messages. You can be added again by an admin.") },
             confirmButton = {
@@ -514,9 +534,9 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                         catch (e: CancellationException) { throw e }
                         catch (e: Exception) { err = e.message ?: "Could not leave"; busy = false }
                     }
-                }) { Text("Leave", color = MaterialTheme.colorScheme.error) }
+                }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Leave", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
 }
@@ -579,20 +599,21 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
+        icon = { Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Profile" + if (number.isNotBlank()) " (+$number)" else "") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!loaded && err.isEmpty()) Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(name, { name = it }, label = { Text("Name (max 25)") }, singleLine = true, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())
-                Row { TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = { save("profile_name", JSONObject().put("name", name), "Name updated.") }) { Text("Save name") } }
+                Row { TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = { save("profile_name", JSONObject().put("name", name), "Name updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save name") } }
                 OutlinedTextField(about, { about = it }, label = { Text("About") }, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())
-                Row { TextButton(enabled = loaded && !busy, onClick = { save("profile_status", JSONObject().put("text", about), "About updated.") }) { Text("Save about") } }
-                TextButton(enabled = loaded && !busy, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Change profile picture") }
+                Row { TextButton(enabled = loaded && !busy, onClick = { save("profile_status", JSONObject().put("text", about), "About updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save about") } }
+                TextButton(enabled = loaded && !busy, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change profile picture") }
                 if (busy) Text("Working...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Close") } }
+        confirmButton = { TextButton(onClick = onClose, enabled = !busy) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") } }
     )
 }
