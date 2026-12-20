@@ -1,0 +1,108 @@
+name: Build MultiWA APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Embedded Node (nodejs-mobile) + native bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sL -o nodejs-mobile.zip "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip"
+          unzip -q nodejs-mobile.zip -d nodejs-mobile
+          find nodejs-mobile -name "libnode.so" | head
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp nodejs-mobile/bin/arm64-v8a/libnode.so android/app/src/main/jniLibs/arm64-v8a/
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then NDK=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1); fi
+          echo "NDK=$NDK"; test -n "$NDK" && test -d "$NDK"
+          cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++" \
+            -shared -fPIC -O2 -std=c++17 \
+            -Inodejs-mobile/include -Inodejs-mobile/include/node \
+            native-bridge.cpp -o android/app/src/main/jniLibs/arm64-v8a/libnodebridge.so \
+            -Landroid/app/src/main/jniLibs/arm64-v8a -lnode -llog
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Bundle phone JS (Baileys + local server)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd phone-js
+          npm install --ignore-scripts --legacy-peer-deps --omit=optional --no-audit --no-fund
+          rm -rf node_modules/sharp node_modules/@img node_modules/@types node_modules/detect-libc node_modules/semver
+          find node_modules -name "*.md" -delete
+          find node_modules -name "*.map" -delete
+          mkdir -p ../android/app/src/main/assets
+          zip -q -r ../android/app/src/main/assets/nodejs-project.zip \
+            bridge-version.txt main.js local-server.mjs relay.mjs package.json node_modules \
+            -x "node_modules/.package-lock.json"
+          ls -lh ../android/app/src/main/assets/nodejs-project.zip
+
+      - name: Android SDK platform 34 + licenses
+        shell: bash
+        run: |
+          SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build debug APK
+        working-directory: android
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon --console=plain --stacktrace > build.log 2>&1
+          code=$?
+          tail -30 build.log
+          if [ $code -ne 0 ]; then
+            grep -E "^e: |What went wrong|Execution failed|AAPT|Could not resolve|error:" -A3 build.log | head -80
+          fi
+          exit $code
+
+      - name: Verify APK contains Baileys JS + embedded Node
+        run: |
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/nodejs-project.zip|lib/arm64-v8a/libnode.so|lib/arm64-v8a/libnodebridge.so"
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/nodejs-project.zip > /tmp/nodejs-project.zip
+          unzip -l /tmp/nodejs-project.zip | grep -E "main.js|local-server.mjs|relay.mjs|node_modules/@whiskeysockets/baileys/"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: android/build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multiwa-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish to Releases (direct download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk-latest --yes --cleanup-tag || true
+          gh release create apk-latest android/app/build/outputs/apk/debug/app-debug.apk \
+            --title "MultiWA v1.0 APK" --notes "Baileys runs inside the phone (embedded Node). No Worker/Termux/server. Commit ${GITHUB_SHA::7}"
