@@ -1,0 +1,166 @@
+name: Build MultiWA APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # Signing secrets (repo Settings -> Secrets and variables -> Actions).
+      # Values live ONLY in GitHub Secrets, never in this file or the repo.
+      MULTIWA_KEYSTORE_BASE64: ${{ secrets.MULTIWA_KEYSTORE_BASE64 }}
+      MULTIWA_KEYSTORE_PASSWORD: ${{ secrets.MULTIWA_KEYSTORE_PASSWORD }}
+      MULTIWA_KEY_ALIAS: ${{ secrets.MULTIWA_KEY_ALIAS }}
+      MULTIWA_KEY_PASSWORD: ${{ secrets.MULTIWA_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Embedded Node (nodejs-mobile) + native bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sL -o nodejs-mobile.zip "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip"
+          unzip -q nodejs-mobile.zip -d nodejs-mobile
+          find nodejs-mobile -name "libnode.so" | head
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp nodejs-mobile/bin/arm64-v8a/libnode.so android/app/src/main/jniLibs/arm64-v8a/
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then NDK=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1); fi
+          echo "NDK=$NDK"; test -n "$NDK" && test -d "$NDK"
+          cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++" \
+            -shared -fPIC -O2 -std=c++17 \
+            -Inodejs-mobile/include -Inodejs-mobile/include/node \
+            native-bridge.cpp -o android/app/src/main/jniLibs/arm64-v8a/libnodebridge.so \
+            -Landroid/app/src/main/jniLibs/arm64-v8a -lnode -llog
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Bundle phone JS (Baileys + local server)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd phone-js
+          npm install --ignore-scripts --legacy-peer-deps --omit=optional --no-audit --no-fund
+          # Embedded Node 18.20.4 has no ICU: unicode property escapes (\p{...})
+          # are a parse-time SyntaxError on the phone. Versions are pinned in
+          # package.json overrides; patch + guard anyway.
+          grep -rlF '[\p{Cc}\p{Zl}\p{Zp}]' node_modules --include='*.js' --include='*.cjs' --include='*.mjs' | while read -r f; do
+            sed -i 's|\[\\p{Cc}\\p{Zl}\\p{Zp}\]|[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]|g' "$f"
+            echo "patched no-ICU regex in $f"
+          done || true
+          if grep -rF '\p{' node_modules --include='*.js' --include='*.cjs' --include='*.mjs' | grep -v 'emoji-regex'; then
+            echo 'ERROR: unicode property escape found in bundled JS (no-ICU phone Node will crash)'
+            exit 1
+          fi
+          rm -rf node_modules/sharp node_modules/@img node_modules/@types node_modules/detect-libc node_modules/semver
+          find node_modules -name "*.md" -delete
+          find node_modules -name "*.map" -delete
+          mkdir -p ../android/app/src/main/assets
+          zip -q -r ../android/app/src/main/assets/nodejs-project.zip \
+            bridge-version.txt main.js local-server.mjs relay.mjs package.json node_modules \
+            -x "node_modules/.package-lock.json"
+          ls -lh ../android/app/src/main/assets/nodejs-project.zip
+
+      - name: Android SDK platform 34 + licenses
+        shell: bash
+        run: |
+          SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build release APK (unsigned)
+        working-directory: android
+        shell: bash
+        run: |
+          set +e
+          gradle assembleRelease --no-daemon --console=plain --stacktrace > build.log 2>&1
+          code=$?
+          tail -30 build.log
+          if [ $code -ne 0 ]; then
+            grep -E "^e: |What went wrong|Execution failed|AAPT|Could not resolve|error:" -A3 build.log | head -80
+          fi
+          exit $code
+
+      - name: Verify APK contains Baileys JS + embedded Node
+        run: |
+          ls android/app/build/outputs/apk/release/
+          unzip -l android/app/build/outputs/apk/release/app-release-unsigned.apk | grep -E "assets/nodejs-project.zip|lib/arm64-v8a/libnode.so|lib/arm64-v8a/libnodebridge.so"
+          unzip -p android/app/build/outputs/apk/release/app-release-unsigned.apk assets/nodejs-project.zip > /tmp/nodejs-project.zip
+          unzip -l /tmp/nodejs-project.zip | grep -E "main.js|local-server.mjs|relay.mjs|node_modules/@whiskeysockets/baileys/"
+
+      # Owner order 2026-12-21: the APK built HERE in Actions, signed with the
+      # owner key, is the exact file uploaded to the Release.
+      # No locally built APK, no debug-signed APK ever reaches the Release.
+      - name: Sign release APK with permanent MultiWA key
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$MULTIWA_KEYSTORE_BASE64" ] || [ -z "$MULTIWA_KEYSTORE_PASSWORD" ] || [ -z "$MULTIWA_KEY_ALIAS" ] || [ -z "$MULTIWA_KEY_PASSWORD" ]; then
+            echo "ERROR: signing secrets missing. Add MULTIWA_KEYSTORE_BASE64, MULTIWA_KEYSTORE_PASSWORD, MULTIWA_KEY_ALIAS, MULTIWA_KEY_PASSWORD in repo Settings -> Secrets and variables -> Actions. Refusing to publish an unsigned/debug APK."
+            exit 1
+          fi
+          echo "$MULTIWA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/multiwa-release.keystore"
+          APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          "$APKSIGNER" sign \
+            --ks "$RUNNER_TEMP/multiwa-release.keystore" \
+            --ks-pass "pass:$MULTIWA_KEYSTORE_PASSWORD" \
+            --ks-key-alias "$MULTIWA_KEY_ALIAS" \
+            --key-pass "pass:$MULTIWA_KEY_PASSWORD" \
+            --out multiwa.apk \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+          rm -f "$RUNNER_TEMP/multiwa-release.keystore"
+          "$APKSIGNER" verify --print-certs multiwa.apk | tee /tmp/certs.txt
+          ls -lh multiwa.apk
+
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: android/build.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: multiwa-apk
+          path: multiwa.apk
+
+      - name: Publish Actions-built APK to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VN=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts)
+          VC=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' android/app/build.gradle.kts)
+          TAG="v$VN"
+          SHA=$(cut -d' ' -f1 multiwa.apk.sha256)
+          NOTES="versionCode: $VC
+          MultiWA v$VN - built and signed in GitHub Actions with the owner key.
+          SHA-256: $SHA
+          Commit ${GITHUB_SHA::7}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" multiwa.apk --clobber
+            gh release edit "$TAG" --title "MultiWA v$VN" --notes "$NOTES"
+          else
+            gh release create "$TAG" multiwa.apk --title "MultiWA v$VN" --notes "$NOTES"
+          fi
+          gh release delete apk-latest --yes --cleanup-tag || true
