@@ -672,7 +672,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         Spacer(Modifier.width(5.dp))
                         Text(if (m.starred) "Starred - view once" else "View once", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(6.dp)); KeptBadge()
+                        if (!out) { Spacer(Modifier.width(6.dp)); KeptBadge() }
                     }
                 }
                 if (m.deleted && m.body.isEmpty() && m.mediaKey.isEmpty()) {
@@ -811,7 +811,8 @@ fun Composer(
     canSend: Boolean, onSend: () -> Unit,
     barLabel: String = "", onClearBar: () -> Unit = {},
     recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {},
-    onCamera: () -> Unit = {}
+    onCamera: () -> Unit = {},
+    viewOnce: Boolean = false, onToggleViewOnce: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var showQuick by remember { mutableStateOf(false) }
@@ -882,6 +883,21 @@ fun Composer(
                         Text("Recording... tap the red square to send", color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                     }
+                }
+            }
+            if (!showNumber) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(
+                        onClick = onToggleViewOnce,
+                        leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        label = { Text(if (viewOnce) "One view: ON" else "One view") },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = if (viewOnce) WaGreen else inBubble(),
+                            labelColor = if (viewOnce) Color(0xFF002109) else MaterialTheme.colorScheme.onSurface)
+                    )
+                    if (viewOnce) Text("Photo, video or voice only - WhatsApp has no one-view text",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 }
             }
             if (attachment.isNotEmpty()) {
@@ -2040,6 +2056,7 @@ fun MessengerScreen() {
     }
     var tick by remember { mutableIntStateOf(0) }
     var attUri by remember { mutableStateOf<Uri?>(null) }
+    var viewOnceSend by remember { mutableStateOf(false) }
     var attName by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     val snack = remember { SnackbarHostState() }
@@ -2177,11 +2194,11 @@ fun MessengerScreen() {
                     val mkey = uploadBytes(url, key, recName, recMime, f.readBytes())
                     val body = JSONObject().put("account", sel).put("number", target).put("message", "")
                         .put("media_key", mkey).put("media_type", "audio").put("media_name", recName)
-                        .put("media_mime", recMime).put("ptt", true)
+                        .put("media_mime", recMime).put("ptt", true).put("view_once", viewOnceSend)
                     if (rt != null) body.put("reply_id", rt.id)
                     call(url, key, "POST", "/api/messages", body)
                 }
-                replyTo = null; tick++
+                replyTo = null; viewOnceSend = false; tick++
             } catch (e: Exception) { error = e.message ?: "Could not send voice message" }
             sending = false
         }
@@ -2251,11 +2268,16 @@ fun MessengerScreen() {
             return
         }
         val rt = replyTo
+        if (viewOnceSend && attUri == null) {
+            error = "One view works for photo, video and voice only. WhatsApp has no one-view text."
+            return
+        }
         scope.launch {
             sending = true
             try {
                 withContext(Dispatchers.IO) {
                     val body = JSONObject().put("account", sel).put("number", target).put("message", text)
+                        .put("view_once", viewOnceSend)
                     if (rt != null) body.put("reply_id", rt.id)
                     val u = attUri
                     if (u != null) {
@@ -2274,7 +2296,7 @@ fun MessengerScreen() {
                     }
                     call(url, key, "POST", "/api/messages", body)
                 }
-                text = ""; attUri = null; attName = ""; replyTo = null
+                text = ""; attUri = null; attName = ""; replyTo = null; viewOnceSend = false
                 if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
                 tick++
                 launch { snack.showSnackbar("Message queued") }
@@ -2473,6 +2495,7 @@ fun MessengerScreen() {
                         else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
                         else try { micPermission.launch(Manifest.permission.RECORD_AUDIO) } catch (e: Exception) { error = "Microphone permission could not be asked." }
                     },
+                    viewOnce = viewOnceSend, onToggleViewOnce = { viewOnceSend = !viewOnceSend },
                     onCamera = {
                         try {
                             val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")

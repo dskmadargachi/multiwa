@@ -6,6 +6,7 @@ import makeWASocket, {
   fetchLatestWaWebVersion,
   Browsers,
   downloadMediaMessage,
+  normalizeMessageContent,
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import fs from 'node:fs'
@@ -55,7 +56,7 @@ const subscribed = new Map() // presence subscriptions we already made
 const waExistsCache = new Map() // account:number -> { at, exists, jid }
 const MAX_MEDIA = 25 * 1024 * 1024
 const MEDIA_KINDS = {
-  imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio',
+  imageMessage: 'image', videoMessage: 'video', ptvMessage: 'video', audioMessage: 'audio',
   documentMessage: 'document', stickerMessage: 'sticker',
 }
 
@@ -68,7 +69,9 @@ const MEDIA_KINDS = {
 // single wrapper object carrying a nested .message is peeled.
 const WRAPPERS = ['ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2',
   'viewOnceMessageV2Extension', 'documentWithCaptionMessage', 'deviceSentMessage',
-  'botInvokeMessage', 'editedMessage']
+  'botInvokeMessage', 'editedMessage', 'associatedChildMessage', 'spoilerMessage',
+  'groupStatusMessage', 'groupStatusMessageV2', 'pollCreationOptionImageMessage',
+  'audioStickerMessage', 'groupMentionedMessage']
 function unwrap(message) {
   let m = message
   for (let i = 0; i < 6; i++) {
@@ -83,7 +86,8 @@ function unwrap(message) {
 // View-once can be signalled by the wrapper name at any nesting level or by
 // viewOnce:true on the media itself.
 function isViewOnce(message, unwrapped) {
-  if (unwrapped?.imageMessage?.viewOnce || unwrapped?.videoMessage?.viewOnce) return true
+  if (unwrapped?.imageMessage?.viewOnce || unwrapped?.videoMessage?.viewOnce ||
+      unwrapped?.ptvMessage?.viewOnce || unwrapped?.audioMessage?.viewOnce) return true
   let m = message
   for (let i = 0; i < 6 && m && typeof m === 'object'; i++) {
     if (m.viewOnceMessage || m.viewOnceMessageV2 || m.viewOnceMessageV2Extension) return true
@@ -421,9 +425,18 @@ async function startSession(id, name, opts = {}) {
   })
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type !== 'notify') return
+    // 'append' carries offline/retry deliveries. View-once media can arrive
+    // this way (e.g. sent while this linked device was reconnecting) and
+    // was silently dropped by the notify-only filter. Accept recent append
+    // messages only, so history sync cannot flood the chat list; the local
+    // server dedupes by wa_id.
+    if (type !== 'notify' && type !== 'append') return
     for (const m of messages) {
       if (!m.message) continue
+      if (type === 'append') {
+        const ts = Number(m.messageTimestamp || 0) * 1000
+        if (!ts || Date.now() - ts > 30 * 60 * 1000) continue
+      }
       // the other person reacted, edited or deleted a message
       const pm = m.message.protocolMessage || m.message.editedMessage?.message?.protocolMessage
       if (!m.key.fromMe && pm && (pm.type === 0 || pm.type === 14) && pm.key?.id) {
@@ -443,12 +456,13 @@ async function startSession(id, name, opts = {}) {
       // Baileys 7 may give an internal LID; use the real phone-number JID when WhatsApp provides it
       const from = jid.endsWith('@lid') ? (m.key.remoteJidAlt || jid) : jid
       if (m.key.remoteJidAlt && jid.endsWith('@lid')) lidToPn.set(jid, m.key.remoteJidAlt.split('@')[0].split(':')[0])
-      const msg = unwrap(m.message)
+      const msg = unwrap(normalizeMessageContent(m.message) || m.message)
       const text =
         msg.conversation ||
         msg.extendedTextMessage?.text ||
         msg.imageMessage?.caption ||
         msg.videoMessage?.caption ||
+        msg.ptvMessage?.caption ||
         msg.documentMessage?.caption ||
         ''
       const kindKey = Object.keys(MEDIA_KINDS).find((k) => msg[k])
@@ -474,6 +488,7 @@ async function startSession(id, name, opts = {}) {
         // view-once: unwrap() already exposed media; it is downloaded + saved
         // locally below and never deleted after viewing (repeat viewing)
         if (isViewOnce(m.message, msg)) payload.view_once = true
+        if (payload.view_once) console.log(`[${id}] view-once received: wrapper=${Object.keys(m.message).join(',')} inner=${Object.keys(msg).join(',')} kind=${kindKey || 'none'}`)
         const keepViewOnce = sessions.get(String(id))?.keepViewOnce !== false // default ON: kept permanently
         const lm = msg.locationMessage, cm = msg.contactMessage || msg.contactsArrayMessage?.contacts?.[0]
         const pc = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3
@@ -763,9 +778,12 @@ async function send(id, job) {
   const caption = job.body || undefined
   let mimetype = job.media_mime || 'application/octet-stream'
   let content
+  // One-view: Baileys 7.2.4 wraps media in viewOnceMessage when the
+  // content carries viewOnce:true (image/video/audio incl. voice notes).
+  const vo = job.view_once ? { viewOnce: true } : {}
   if (job.media_type === 'sticker') content = { sticker: buf }
-  else if (job.media_type === 'image') content = { image: buf, caption, mimetype }
-  else if (job.media_type === 'video') content = { video: buf, caption, mimetype }
+  else if (job.media_type === 'image') content = { image: buf, caption, mimetype, ...vo }
+  else if (job.media_type === 'video') content = { video: buf, caption, mimetype, ...vo }
   else if (job.media_type === 'audio') {
     if (job.ptt) {
       if (!isOpus(mimetype)) {
@@ -773,8 +791,8 @@ async function send(id, job) {
         if (conv) { buf = conv; mimetype = 'audio/ogg; codecs=opus' }
         else console.log(`[${id}] voice note is not OGG/Opus and ffmpeg is missing: WhatsApp may not play it (Termux: pkg install ffmpeg)`)
       } else mimetype = 'audio/ogg; codecs=opus'
-      content = { audio: buf, mimetype, ptt: true }
-    } else content = { audio: buf, mimetype }
+      content = { audio: buf, mimetype, ptt: true, ...vo }
+    } else content = { audio: buf, mimetype, ...vo }
   } else content = { document: buf, caption, mimetype, fileName: job.media_name || 'file' }
   return s.sock.sendMessage(target, content, opts)
 }

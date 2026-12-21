@@ -436,11 +436,14 @@ async function handle(req, res, url, raw) {
         replyText = (SPECIAL[rm.media_type] || rm.body || ({ image: 'Photo', video: 'Video', audio: 'Audio' }[rm.media_type] || 'File')).slice(0, 120) }
     }
     const mtype = mkey ? (['image', 'video', 'audio', 'document', 'sticker'].includes(body.media_type) ? body.media_type : 'document') : null
+    // WhatsApp one-view supports photo, video and voice/audio only (no text).
+    const viewOnce = body.view_once && ['image', 'video', 'audio'].includes(mtype) ? 1 : 0
     const m = { id: nextId('messages'), account_id: acc.id, direction: 'out', number: n, body: msg, status: 'pending',
       created_at: now, updated_at: now, media_key: mkey, media_type: mtype,
       media_name: body.media_name ? String(body.media_name).slice(0, 120) : null,
       media_mime: body.media_mime ? String(body.media_mime).slice(0, 100) : null,
-      reply_id: replyId, reply_wa_id: replyWa, reply_text: replyText, ptt: mtype === 'audio' && body.ptt ? 1 : 0 }
+      reply_id: replyId, reply_wa_id: replyWa, reply_text: replyText, ptt: mtype === 'audio' && body.ptt ? 1 : 0,
+      view_once: viewOnce }
     db.messages.push(m); save()
     return json({ ok: true, id: m.id })
   }
@@ -638,7 +641,7 @@ async function handle(req, res, url, raw) {
         const q = m.reply_wa_id ? db.messages.find((x) => x.wa_id === m.reply_wa_id && x.account_id === m.account_id) : null
         const j = { id: m.id, account_id: m.account_id, number: m.number, body: m.body, media_key: m.media_key || null,
           media_type: m.media_type || null, media_name: m.media_name || null, media_mime: m.media_mime || null,
-          ptt: m.ptt || 0, reply_wa_id: m.reply_wa_id || null, reply_text: m.reply_text || null,
+          ptt: m.ptt || 0, view_once: m.view_once || 0, reply_wa_id: m.reply_wa_id || null, reply_text: m.reply_text || null,
           reply_dir: q?.direction || null, reply_sender: q?.sender || null }
         if (m.number === 'status')
           j.recipients = [...new Set(db.messages.filter((x) => x.account_id === m.account_id && x.number !== 'status' && !x.number.startsWith('g:')).map((x) => x.number))].slice(0, 500)
