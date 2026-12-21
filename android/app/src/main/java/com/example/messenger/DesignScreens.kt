@@ -209,7 +209,7 @@ fun LogScreen(statusText: String, accountName: String, onAccount: () -> Unit, on
         Column(Modifier.fillMaxSize()) {
             DesignHeader("Engine Log", accountName = accountName, onAccount = onAccount, onBack = onBack)
             Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { clipboard.setText(AnnotatedString(logText)); copied = true },
+                Button(onClick = { try { clipboard.setText(AnnotatedString(logText)); copied = true } catch (e: Exception) { } },
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
                     Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -364,7 +364,7 @@ fun GroupListScreen(
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableIntStateOf(0) } // 0 All, 1 Unread
-    val groups = convs.filter { isGroup(it.number) }
+    val groups = convs.filter { isGroup(it.number) }.distinctBy { it.number }
     val shown = groups.filter {
         (filter == 0 || it.unread > 0) &&
             (query.isBlank() || convTitle(it.number, it.name).contains(query, ignoreCase = true) ||

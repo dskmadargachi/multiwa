@@ -12,12 +12,36 @@ fs.mkdirSync(MEDIA_DIR, { recursive: true })
 const DB_FILE = path.join(DATA, 'db.json')
 
 let db = { seq: {}, accounts: [], messages: [], avatars: [], chat_meta: [], contacts: [], presence: [], presence_watch: [], actions: [], commands: [], backup: null }
-try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) } }
+const loadDb = (f) => { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if (!j || !Array.isArray(j.accounts)) throw new Error('bad db shape'); return j }
+try { db = { ...db, ...loadDb(DB_FILE) } }
 catch {
   // A corrupt db.json must not silently wipe every account/chat: fall back
   // to the last backup snapshot.
-  try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE + '.bak', 'utf8')) }; console.log('db.json unreadable, restored from backup') } catch {}
+  try { db = { ...db, ...loadDb(DB_FILE + '.bak') }; console.log('db.json unreadable, restored from backup') } catch {}
 }
+// Orphan-session recovery (v1.15): if the account list was lost (corrupt
+// db + backup, crash mid-save) but Baileys auth folders still exist on the
+// phone, re-create the account rows with their ORIGINAL ids so the relay
+// reconnects the existing session - no QR re-link, no new account. Only
+// folders whose creds.json holds a linked identity (me.id) are revived;
+// a half-linked QR folder is left alone.
+try {
+  const authRoot = process.env.AUTH_DIR || path.join(DATA, 'auth')
+  for (const entry of fs.readdirSync(authRoot)) {
+    if (!/^\d+$/.test(entry)) continue
+    const id = Number(entry)
+    if (db.accounts.some((a) => a.id === id)) continue
+    let creds = null
+    try { creds = JSON.parse(fs.readFileSync(path.join(authRoot, entry, 'creds.json'), 'utf8')) } catch {}
+    if (!creds?.me?.id) continue
+    db.accounts.push({ id, name: String(creds.me.name || ('MultiWA ' + id)).slice(0, 40),
+      status: 'offline', qr: null, relay_seen: 0, command: null, created_at: Date.now(),
+      hide_online: false, hide_last_seen: false, read_receipts: true, hide_double_tick: false,
+      keep_deleted: true, keep_view_once: true, last_me_id: creds.me.id })
+    db.seq.accounts = Math.max(db.seq.accounts || 0, id)
+    console.log('recovered orphan account row id', id, 'from existing session (no re-link)')
+  }
+} catch {}
 let saveTimer = null, lastBak = 0
 function save() {
   clearTimeout(saveTimer)
@@ -29,6 +53,7 @@ function save() {
   }, 150)
 }
 const nextId = (t) => (db.seq[t] = (db.seq[t] || 0) + 1)
+if (db.accounts.length) save() // persist any orphan recovery above
 
 export const APP_KEY = 'local-app'
 export const RELAY_KEY = 'local-relay'

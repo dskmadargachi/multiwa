@@ -164,7 +164,7 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
                     try {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + Uri.encode(name.ifBlank { "Location" }) + ")")))
                     } catch (e: Exception) {
-                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$lat,$lng")))
+                        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$lat,$lng"))) } catch (e2: Exception) { }
                     }
                 }) { Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Maps") }
             }
@@ -281,7 +281,7 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
                     enabled = !busy,
                     onClick = {
                         if (ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) fetch()
-                        else permission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                        else try { permission.launch(Manifest.permission.ACCESS_FINE_LOCATION) } catch (e: Exception) { err = "Location permission could not be asked." }
                     }
                 ) { Icon(Icons.Filled.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (busy) "Finding you..." else "Use my current location") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -297,7 +297,7 @@ fun LocationDialog(onSend: (Double, Double, String) -> Unit, onClose: () -> Unit
         confirmButton = {
             TextButton(
                 enabled = lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0,
-                onClick = { onSend(lat!!, lng!!, name.trim()) }
+                onClick = { val la = lat; val ln = lng; if (la != null && ln != null) onSend(la, ln, name.trim()) }
             ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Send") }
         },
         dismissButton = { TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
@@ -587,7 +587,7 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
                         Text("Add participants", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                val rows = List(people.length()) { people.getJSONObject(it) }.filter { p ->
+                val rows = List(people.length()) { people.getJSONObject(it) }.distinctBy { it.optString("number") }.filter { p ->
                     memberQuery.isBlank() || p.optString("name", "").contains(memberQuery, ignoreCase = true) ||
                         p.optString("number").contains(memberQuery)
                 }
@@ -752,7 +752,7 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
             scope.launch {
                 busy = true; err = ""; msg = ""
                 try {
-                    val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() } }
+                    val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw Exception("Picture could not be read") }
                     if (bytes.size > 5 * 1024 * 1024) throw Exception("Picture too large (max 5 MB)")
                     val mkey = withContext(Dispatchers.IO) { uploadBytes(url, key, "profile.jpg", ctx.contentResolver.getType(uri) ?: "image/jpeg", bytes) }
                     runCommand(url, key, account, "profile_picture", JSONObject().put("media_key", mkey))
@@ -780,7 +780,7 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
                 Row { TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = { save("profile_name", JSONObject().put("name", name), "Name updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save name") } }
                 OutlinedTextField(about, { about = it }, label = { Text("About") }, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())
                 Row { TextButton(enabled = loaded && !busy, onClick = { save("profile_status", JSONObject().put("text", about), "About updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save about") } }
-                TextButton(enabled = loaded && !busy, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change profile picture") }
+                TextButton(enabled = loaded && !busy, onClick = { try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } catch (e: Exception) { err = "Photo picker could not open." } }) { Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change profile picture") }
                 if (busy) Text("Working...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

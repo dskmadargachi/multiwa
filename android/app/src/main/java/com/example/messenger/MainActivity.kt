@@ -266,7 +266,8 @@ fun openFileBytes(ctx: Context, bytes: ByteArray, name: String, mime: String) {
     file.writeBytes(bytes)
     val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
     val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    ctx.startActivity(Intent.createChooser(i, name))
+    try { ctx.startActivity(Intent.createChooser(i, name)) }
+    catch (e: Exception) { android.widget.Toast.makeText(ctx, "No app can open this file", android.widget.Toast.LENGTH_LONG).show() }
 }
 
 fun call(base: String, key: String, method: String, path: String, body: JSONObject? = null): String {
@@ -1469,16 +1470,17 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                     Spacer(Modifier.height(10.dp))
                     Text("Connected", style = MaterialTheme.typography.headlineMedium)
                 } else if (a.state == "qr" && a.qr.isNotEmpty()) {
-                    val bmp = remember(a.qr) { qrBitmap(a.qr) }
+                    val bmp = remember(a.qr) { try { qrBitmap(a.qr) } catch (e: Exception) { null } }
                     Surface(
                         color = Color.White, shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         shadowElevation = 3.dp
                     ) {
-                        Image(
+                        if (bmp != null) Image(
                             bmp.asImageBitmap(), contentDescription = "QR code to link ${a.name}",
                             modifier = Modifier.size(248.dp).padding(14.dp)
-                        )
+                        ) else Text("QR could not be drawn. Use Pairing code below.",
+                            color = Color.Black, modifier = Modifier.padding(24.dp))
                     }
                 } else {
                     CircularProgressIndicator(Modifier.size(28.dp))
@@ -1526,7 +1528,7 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                             fontSize = 32.sp, fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
+                        TextButton(onClick = { try { clipboard.setText(AnnotatedString(code)) } catch (e: Exception) { } }) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp)); Text("Copy code", maxLines = 1, softWrap = false)
                         }
@@ -1593,7 +1595,7 @@ fun AccountManager(
                     onBack = { adding = false; newName = ""; addedName = "" })
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     val nameFocus = remember { FocusRequester() }
-                    LaunchedEffect(Unit) { if (addedName.isEmpty()) nameFocus.requestFocus() }
+                    LaunchedEffect(Unit) { if (addedName.isEmpty()) try { nameFocus.requestFocus() } catch (e: Exception) { } }
                     Text("Account name", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -1955,7 +1957,7 @@ fun MessengerScreen() {
                 }
                 accounts = List(ra.length()) { i ->
                     ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true)) }
-                }
+                }.distinctBy { it.id }
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
                     convs = emptyList(); msgs = emptyList()
@@ -1975,7 +1977,7 @@ fun MessengerScreen() {
                                 it.optBoolean("pinned", false), it.optBoolean("archived", false)
                             )
                         }
-                    }
+                    }.distinctBy { it.number }
                 } else {
                     val num = openNumber!!
                     val r = withContext(Dispatchers.IO) {
@@ -1984,7 +1986,7 @@ fun MessengerScreen() {
                         j
                     }
                     val a = r.getJSONArray("messages")
-                    msgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }
+                    msgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }.distinctBy { it.id }
                     threadAvatar = if (r.isNull("avatar")) "" else r.optString("avatar", "")
                     if (!r.isNull("name")) threadName = r.optString("name", "")
                     if (!isGroup(num)) {
@@ -2105,7 +2107,7 @@ fun MessengerScreen() {
                     if (rt != null) body.put("reply_id", rt.id)
                     val u = attUri
                     if (u != null) {
-                        val bytes = ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                        val bytes = ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } ?: throw Exception("File could not be read")
                         if (bytes.size > 20 * 1024 * 1024) throw Exception("File too large (max 20 MB)")
                         val mime = ctx.contentResolver.getType(u) ?: "application/octet-stream"
                         val mkey = uploadBytes(url, key, attName, mime, bytes)
@@ -2182,7 +2184,7 @@ fun MessengerScreen() {
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Block contact") }, onClick = {
                                     menuOpen = false
-                                    val num = openNumber!!
+                                    val num = openNumber ?: return@DropdownMenuItem
                                     scope.launch {
                                         try { runCommand(url, key, sel, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
                                         catch (e: CancellationException) { throw e }
@@ -2191,7 +2193,7 @@ fun MessengerScreen() {
                                 }, leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
                                     menuOpen = false
-                                    val num = openNumber!!
+                                    val num = openNumber ?: return@DropdownMenuItem
                                     scope.launch {
                                         try { runCommand(url, key, sel, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
                                         catch (e: CancellationException) { throw e }
@@ -2199,13 +2201,13 @@ fun MessengerScreen() {
                                     }
                                 }, leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) })
                             }
-                            DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber!!; val curP = convs.find { it.number == num }?.pinned ?: false
+                            DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curP = convs.find { it.number == num }?.pinned ?: false
                                 scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber!!; val curA = convs.find { it.number == num }?.archived ?: false
+                            DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curA = convs.find { it.number == num }?.archived ?: false
                                 scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber!!
+                            DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
                                 scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
+                            DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
                                 scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
                                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
@@ -2264,7 +2266,10 @@ fun MessengerScreen() {
                 // cannot do voice/video calling). Scaffold keeps the FAB
                 // and chat list clear of this bar; NavigationBar handles
                 // the system safe area.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.height(64.dp)) {
+                // No fixed height: 64dp clipped icon+label once the system
+                // navigation inset was added inside the bar (owner screenshot
+                // 2026-12-21). NavigationBar sizes itself + insets.
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
@@ -2314,12 +2319,14 @@ fun MessengerScreen() {
                     onMic = {
                         if (recording) stopAndSendVoice()
                         else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
-                        else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        else try { micPermission.launch(Manifest.permission.RECORD_AUDIO) } catch (e: Exception) { error = "Microphone permission could not be asked." }
                     },
                     onCamera = {
-                        val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
-                        val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-                        cameraUri = u; cameraPicker.launch(u)
+                        try {
+                            val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
+                            val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+                            cameraUri = u; cameraPicker.launch(u)
+                        } catch (e: Exception) { error = "Camera could not open on this phone." }
                     }
                 )
             }
@@ -2589,7 +2596,7 @@ fun MessengerScreen() {
                             Column(
                                 Modifier.width(76.dp).clip(RoundedCornerShape(12.dp)).clickable {
                                     attachMenu = false
-                                    when (label) {
+                                    try { when (label) {
                                         "Gallery" -> picker.launch("image/*")
                                         "Camera" -> {
                                             val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
@@ -2602,7 +2609,7 @@ fun MessengerScreen() {
                                         "Contact" -> tool = "contact"
                                         "Poll" -> tool = "poll"
                                         else -> picker.launch("image/webp")
-                                    }
+                                    } } catch (e: Exception) { error = "Could not open that. Try again." }
                                 }.padding(vertical = 10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -2932,7 +2939,7 @@ fun MessengerScreen() {
                         MenuRow(Icons.AutoMirrored.Filled.Forward, "Forward") { forwardMsg = m; actionMsg = null }
                         MenuRow(Icons.Filled.Star, if (m.starred) "Unstar" else "Star") { star() }
                         if (m.body.isNotEmpty()) {
-                            MenuRow(Icons.Filled.ContentCopy, "Copy") { clip.setText(AnnotatedString(m.body)); actionMsg = null }
+                            MenuRow(Icons.Filled.ContentCopy, "Copy") { try { clip.setText(AnnotatedString(m.body)) } catch (e: Exception) { }; actionMsg = null }
                         }
                         MenuRow(Icons.Filled.Delete, "Delete for me", danger = true) { actionMsg = null; msgToDelete = m }
                         if (mine && sentOk && !m.deleted) {

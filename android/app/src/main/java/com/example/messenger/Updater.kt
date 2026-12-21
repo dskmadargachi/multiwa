@@ -123,11 +123,15 @@ private fun downloadApk(url: String, dest: File, onProgress: (Float) -> Unit) {
 }
 
 private fun openInstallPrompt(ctx: Context, apk: File) {
-    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", apk)
-    val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, "application/vnd.android.package-archive")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    ctx.startActivity(intent)
+    try {
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", apk)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(ctx, "Installer could not open. Download the update again.", android.widget.Toast.LENGTH_LONG).show()
+    }
 }
 
 
@@ -307,7 +311,7 @@ fun UpdateDialog(onClose: () -> Unit) {
                         onClick = {
                             if (canInstall(ctx)) {
                                 needPermission = false
-                                openInstallPrompt(ctx, downloaded!!)
+                                downloaded?.let { openInstallPrompt(ctx, it) }
                             } else {
                                 needPermission = true
                                 try {

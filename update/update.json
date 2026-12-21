@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/2410282263131709/35otxqkjam1s9r5qjmehbxxn/multiwa.apk",
-  "notes": "MultiWA v1.14: Stitch design same-to-same UI redo (accounts home, add account QR/pairing, chats search+archived, chat composer+attach sheet, status recent/viewed, settings screen with Backup now/Restore, privacy toggles, PIN tabs, contact/group info, select contact, create group, groups, engine log, media viewer, long-press menu). All functions kept; Baileys 7.2.2; bridge phone-16.",
-  "sha256": "e37121c194b0053266768aa4e238cc07fe53d96fdd8cd159ef8b265fecbd84f3",
-  "versionCode": 20,
-  "versionName": "1.14"
+  "apkUrl": "https://github.com/dskmadargachi/multiwa/releases/download/v1.15/multiwa.apk",
+  "notes": "MultiWA v1.15: crash guards on tap paths, orphan-session account recovery (no re-link), bottom bar icon fix, full crash log head. Baileys 7.2.2; bridge phone-17.",
+  "sha256": "f1b88681de722b02f6f4220a9a22f26c2c86ffe621f50f01960f74d7c34faaa3",
+  "versionCode": 21,
+  "versionName": "1.15"
 }

@@ -461,7 +461,7 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
                 withContext(Dispatchers.IO) {
                     val body = JSONObject().put("account", account).put("text", text)
                     if (uri != null) {
-                        val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw Exception("File could not be read")
                         if (bytes.size > 20 * 1024 * 1024) throw Exception("File too large (max 20 MB)")
                         val mime = ctx.contentResolver.getType(uri) ?: "image/jpeg"
                         val video = mime.startsWith("video")
@@ -503,7 +503,7 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
                     }
                 }
                 TextButton(
-                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    onClick = { try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } catch (e: Exception) { } },
                     enabled = !busy
                 ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add a photo or video instead") }
                 if (busy) Text("Posting...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -80,7 +80,7 @@ suspend fun fetchSyncedContacts(url: String, key: String, sel: Int): List<Synced
         )
         out += SyncedContact(name, number, if (o.isNull("avatar")) "" else o.optString("avatar"))
     }
-    return out.sortedBy { it.name.lowercase() }
+    return out.distinctBy { it.number }.sortedBy { it.name.lowercase() }
 }
 
 @Composable
