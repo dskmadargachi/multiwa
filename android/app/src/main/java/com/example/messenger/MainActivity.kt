@@ -1242,7 +1242,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 val j = withContext(Dispatchers.IO) {
                     JSONObject(call(url, key, "POST", "/api/backup/import", JSONObject(text)))
                 }
-                status = "Restore from file done: ${'$'}{j.optInt("contacts")} contacts, ${'$'}{j.optInt("messages")} messages"
+                status = "Restore from file done: ${j.optInt("contacts")} contacts, ${j.optInt("messages")} messages"
                 refresh()
             } catch (e: Exception) { status = e.message ?: "Restore from file failed" }
             busy = false; busyKind = ""
