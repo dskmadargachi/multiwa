@@ -1343,6 +1343,21 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp)); Text("Restore from file", maxLines = 1, softWrap = false)
                 }
+                Text("Google Drive backup", fontWeight = FontWeight.SemiBold)
+                Text("Save the backup file to Google Drive, or restore from a backup file in Drive. The file picker opens - choose Google Drive there. No extra login inside MultiWA.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = { try { saveFileLauncher.launch("multiwa-backup.json") } catch (e: Exception) { status = "File picker could not open." } }) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Save backup to Google Drive", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = { try { restoreFileLauncher.launch(arrayOf("application/json", "*/*")) } catch (e: Exception) { status = "File picker could not open." } }) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Restore from Google Drive", maxLines = 1, softWrap = false)
+                }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -2410,7 +2425,16 @@ fun MessengerScreen() {
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (cur == null && showFirstRestore) {
+                if (!inThread && tab == 2) {
+                    // Settings must work even with no account added.
+                    BackupDialog(url, key, accountName = cur?.name ?: "", accountNumber = cur?.number ?: "",
+                        onPrivacy = { showPrivacy = true },
+                        onPin = { showPin = true },
+                        onProfile = { if (sel != 0) profileFor = sel },
+                        onUpdate = { showUpdate = true },
+                        onSwitch = { showAccounts = true },
+                        onLog = { showLog = true })
+                } else if (cur == null && showFirstRestore) {
                     // Fresh install / after uninstall: restore BEFORE linking
                     // any account (server backup or local file).
                     BackupDialog(url, key, accountName = "", accountNumber = "",
@@ -2461,14 +2485,6 @@ fun MessengerScreen() {
                     }
                 } else if (!inThread && tab == 1) {
                     StatusScreen(url, key, sel, accountName = cur.name)
-                } else if (!inThread && tab == 2) {
-                    BackupDialog(url, key, accountName = cur.name, accountNumber = cur.number,
-                        onPrivacy = { showPrivacy = true },
-                        onPin = { showPin = true },
-                        onProfile = { if (sel != 0) profileFor = sel },
-                        onUpdate = { showUpdate = true },
-                        onSwitch = { showAccounts = true },
-                        onLog = { showLog = true })
                 } else if (!inThread) {
                     Column(Modifier.fillMaxSize()) {
                         SearchPill(query, { query = it })

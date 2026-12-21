@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -334,6 +335,44 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
                     Column(Modifier.weight(1f)) {
                         Text(if (item.mine) "My status" else item.title, color = Color.White, fontWeight = FontWeight.SemiBold)
                         Text(statusTime.format(Date(item.ts)), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (item.mediaKey.isNotEmpty()) {
+                        val dlCtx = LocalContext.current
+                        val dlScope = rememberCoroutineScope()
+                        var savedStatus by remember(item.mediaKey) { mutableStateOf(false) }
+                        IconButton(onClick = {
+                            dlScope.launch {
+                                try {
+                                    val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + item.mediaKey) }
+                                    withContext(Dispatchers.IO) {
+                                        val video = item.mediaType == "video"
+                                        val ext = if (video) "mp4" else "jpg"
+                                        val mime = item.mediaMime.ifBlank { if (video) "video/mp4" else "image/jpeg" }
+                                        val name = "multiwa_status_" + System.currentTimeMillis() + "." + ext
+                                        if (android.os.Build.VERSION.SDK_INT >= 29) {
+                                            val values = android.content.ContentValues().apply {
+                                                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                                                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                                                    if (video) "Movies/MultiWA" else "Pictures/MultiWA")
+                                            }
+                                            val collection = if (video)
+                                                android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                                                else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                                            val uri = dlCtx.contentResolver.insert(collection, values)
+                                                ?: throw Exception("save failed")
+                                            dlCtx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                                        } else {
+                                            openFileBytes(dlCtx, bytes, name, mime)
+                                        }
+                                    }
+                                    savedStatus = true
+                                    android.widget.Toast.makeText(dlCtx, "Status saved to gallery", android.widget.Toast.LENGTH_SHORT).show()
+                                } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                    android.widget.Toast.makeText(dlCtx, "Could not save status", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }) { Icon(Icons.Filled.Download, contentDescription = if (savedStatus) "Status saved" else "Download status", tint = Color.White) }
                     }
                     if (onDelete != null) {
                         IconButton(onClick = { onDelete(item) }) { Icon(Icons.Filled.Delete, contentDescription = "Delete status", tint = Color.White) }
