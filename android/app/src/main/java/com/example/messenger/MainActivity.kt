@@ -104,8 +104,16 @@ import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TimerOff
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.automirrored.filled.Forward
@@ -267,51 +275,84 @@ fun call(base: String, key: String, method: String, path: String, body: JSONObje
 }
 
 // ---------- theme (WhatsApp look, premium refresh v1.4) ----------
+// Stitch design system v1.13: exact tokens, flat teal header (no gradient).
+val WaGreen = Color(0xFF25D366)
+val WaTeal = Color(0xFF075E54)
+val KeptGreen = Color(0xFF1C695F)
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF008069), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD9FDD3), onPrimaryContainer = Color(0xFF0B3D2E),
-    secondary = Color(0xFF00A884), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD9F2EC), onSecondaryContainer = Color(0xFF0B3D2E),
-    tertiary = Color(0xFF25D366), onTertiary = Color(0xFF06301B),
-    background = Color(0xFFF7F8F7), onBackground = Color(0xFF111B21),
-    surface = Color.White, onSurface = Color(0xFF111B21),
-    surfaceVariant = Color(0xFFF0F2F5), onSurfaceVariant = Color(0xFF5B6B73),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F8F7),
-    surfaceContainer = Color(0xFFF0F2F5), surfaceContainerHigh = Color(0xFFE9EDEF),
-    surfaceContainerHighest = Color(0xFFDFE5E7),
-    outline = Color(0xFFB9C4C9), outlineVariant = Color(0xFFE4E9EB), error = Color(0xFFC13F34)
+    primary = Color(0xFF075E54), onPrimary = Color.White,
+    primaryContainer = Color(0xFFA8F0E3), onPrimaryContainer = Color(0xFF00201C),
+    secondary = Color(0xFF006D2F), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFC5FFC9), onSecondaryContainer = Color(0xFF002109),
+    tertiary = Color(0xFF25D366), onTertiary = Color(0xFF002109),
+    background = Color(0xFFFFFFFF), onBackground = Color(0xFF111B21),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF111B21),
+    surfaceVariant = Color(0xFFF4FFFB), onSurfaceVariant = Color(0xFF556067),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF4FFFB),
+    surfaceContainer = Color(0xFFF4FFFB), surfaceContainerHigh = Color(0xFFE9F3EF),
+    surfaceContainerHighest = Color(0xFFE9F3EF),
+    outline = Color(0xFF6E7880), outlineVariant = Color(0xFFD9E4EC),
+    error = Color(0xFFBA1A1A), onError = Color.White
 )
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF00A884), onPrimary = Color(0xFF04241B),
-    primaryContainer = Color(0xFF005C4B), onPrimaryContainer = Color(0xFFD9FDD3),
-    secondary = Color(0xFF25D366), onSecondary = Color(0xFF06301B),
-    secondaryContainer = Color(0xFF1F2C34), onSecondaryContainer = Color(0xFFE9EDEF),
-    tertiary = Color(0xFF53BDEB), onTertiary = Color(0xFF06222E),
-    background = Color(0xFF0B141A), onBackground = Color(0xFFE9EDEF),
-    surface = Color(0xFF111B21), onSurface = Color(0xFFE9EDEF),
-    surfaceVariant = Color(0xFF1F2C34), onSurfaceVariant = Color(0xFF93A5AE),
-    surfaceContainerLowest = Color(0xFF0B141A), surfaceContainerLow = Color(0xFF131E26),
-    surfaceContainer = Color(0xFF1F2C34), surfaceContainerHigh = Color(0xFF26363F),
-    surfaceContainerHighest = Color(0xFF2E424E),
-    outline = Color(0xFF3B4A54), outlineVariant = Color(0xFF222D34), error = Color(0xFFEE7A70)
+    primary = Color(0xFF25D366), onPrimary = Color(0xFF002109),
+    primaryContainer = Color(0xFF005047), onPrimaryContainer = Color(0xFFA8F0E3),
+    secondary = Color(0xFF8CD4C7), onSecondary = Color(0xFF00201C),
+    secondaryContainer = Color(0xFF003731), onSecondaryContainer = Color(0xFFA8F0E3),
+    tertiary = Color(0xFF53BDEB), onTertiary = Color(0xFF00201C),
+    background = Color(0xFF111B21), onBackground = Color(0xFFE8F2FB),
+    surface = Color(0xFF111B21), onSurface = Color(0xFFE8F2FB),
+    surfaceVariant = Color(0xFF202C33), onSurfaceVariant = Color(0xFFA2ADB5),
+    surfaceContainerLowest = Color(0xFF0B141A), surfaceContainerLow = Color(0xFF111B21),
+    surfaceContainer = Color(0xFF202C33), surfaceContainerHigh = Color(0xFF283238),
+    surfaceContainerHighest = Color(0xFF283238),
+    outline = Color(0xFF88929A), outlineVariant = Color(0xFF283238),
+    error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 
-@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color(0xFF008069)
-@Composable fun topBarBrush(): Brush = if (isSystemInDarkTheme())
-    Brush.horizontalGradient(listOf(Color(0xFF1B2A33), Color(0xFF142128), Color(0xFF0E3A30)))
-else
-    Brush.horizontalGradient(listOf(Color(0xFF00695C), Color(0xFF008069), Color(0xFF00A884)))
-@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE9EDEF) else Color.White
-@Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFEFEAE2)
-@Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005C4B) else Color(0xFFD9FDD3)
-@Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF1F2C34) else Color.White
-@Composable fun fabColor() = Color(0xFF00A884)
-@Composable fun unreadGreen() = if (isSystemInDarkTheme()) Color(0xFF00C853) else Color(0xFF00A884)
+@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color(0xFF075E54)
+@Composable fun topBarBrush(): Brush = Brush.horizontalGradient(listOf(topBarColor(), topBarColor()))
+@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE8F2FB) else Color.White
+@Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFECE5DD)
+@Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005047) else Color(0xFFD9FDD3)
+@Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
+@Composable fun fabColor() = Color(0xFF25D366)
+@Composable fun unreadGreen() = Color(0xFF25D366)
 private val ReadBlue = Color(0xFF53BDEB)
+
+@Composable
+fun KeptBadge() {
+    Surface(color = KeptGreen, shape = RoundedCornerShape(6.dp)) {
+        Text("Kept", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+    }
+}
+
+// Account switcher pill shown in headers (design: avatar + name + expand).
+@Composable
+fun AccountPill(name: String, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(999.dp))
+            .background(Color.White.copy(alpha = 0.16f))
+            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+            .clickable { onClick() }.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(26.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
+            Text(name.trim().take(2).uppercase().ifEmpty { "M" }, color = Color(0xFF002109),
+                fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(name, color = topBarText(), style = MaterialTheme.typography.labelLarge,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
+        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch account",
+            tint = topBarText(), modifier = Modifier.size(18.dp))
+    }
+}
 
 // Stable, friendly colours for initial avatars and group sender names.
 private val AvatarPalette = listOf(
-    Color(0xFF008069) to Color.White, Color(0xFF6A4C93) to Color.White,
+    Color(0xFF075E54) to Color.White, Color(0xFF6A4C93) to Color.White,
     Color(0xFF1565C0) to Color.White, Color(0xFFAD1457) to Color.White,
     Color(0xFFEF6C00) to Color.White, Color(0xFF2E7D32) to Color.White,
     Color(0xFF00838F) to Color.White, Color(0xFF5D4037) to Color.White
@@ -321,7 +362,7 @@ fun avatarColors(seed: String): Pair<Color, Color> =
 @Composable
 fun senderColor(seed: String): Color {
     val dark = isSystemInDarkTheme()
-    val light = listOf(Color(0xFF008069), Color(0xFF6A4C93), Color(0xFF1565C0), Color(0xFFAD1457), Color(0xFFD84315), Color(0xFF2E7D32))
+    val light = listOf(Color(0xFF075E54), Color(0xFF6A4C93), Color(0xFF1565C0), Color(0xFFAD1457), Color(0xFFD84315), Color(0xFF2E7D32))
     val darkC = listOf(Color(0xFF4CCB84), Color(0xFFB39DDB), Color(0xFF64B5F6), Color(0xFFF48FB1), Color(0xFFFFAB91), Color(0xFF81C784))
     val list = if (dark) darkC else light
     return list[seed.hashCode().mod(list.size)]
@@ -329,12 +370,27 @@ fun senderColor(seed: String): Color {
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
+    // System font (no bundled Alatsi/Instrument Sans: offline-safe), design sizes/weights.
+    val typo = Typography(
+        displayLarge = TextStyle(fontSize = 36.sp, fontWeight = FontWeight.Bold, lineHeight = 42.sp),
+        headlineLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp),
+        headlineMedium = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 24.sp),
+        titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp),
+        titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
+        bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 22.sp),
+        bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+        bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+        labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
+        labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 16.sp),
+        labelSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp)
+    )
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        typography = typo,
         shapes = Shapes(
-            extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
-            medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp),
-            extraLarge = RoundedCornerShape(28.dp)
+            extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(8.dp),
+            medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
+            extraLarge = RoundedCornerShape(24.dp)
         ),
         content = content
     )
@@ -344,7 +400,7 @@ fun AppTheme(content: @Composable () -> Unit) {
 fun stateColor(state: String): Color {
     val dark = isSystemInDarkTheme()
     return when (state) {
-        "online" -> if (dark) Color(0xFF4CCB84) else Color(0xFF1B9B54)
+        "online" -> Color(0xFF25D366)
         "qr" -> if (dark) Color(0xFFE0A93A) else Color(0xFFB97A06)
         else -> MaterialTheme.colorScheme.error
     }
@@ -477,7 +533,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
     val out = m.dir == "out"
     // WhatsApp draws a small "tail" on the top corner on the sender's side
     val shape = RoundedCornerShape(
-        topStart = if (out) 12.dp else 2.dp, topEnd = if (out) 2.dp else 12.dp,
+        topStart = if (out) 12.dp else 4.dp, topEnd = if (out) 4.dp else 12.dp,
         bottomEnd = 12.dp, bottomStart = 12.dp
     )
     val inlineMeta = !m.deleted && m.body.isNotEmpty() && m.mediaKey.isEmpty() && m.mediaType.isEmpty()
@@ -520,11 +576,12 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                             tint = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            if (out) "You deleted this message" else "Deleted by sender (kept here)",
+                            if (out) "You deleted this message" else "Sender deleted this message",
                             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.labelSmall
                         )
+                        if (!out) { Spacer(Modifier.width(6.dp)); KeptBadge() }
                     }
                 }
                 if (m.viewOnce) {
@@ -532,8 +589,9 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(14.dp),
                             tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(5.dp))
-                        Text(if (m.starred) "Starred - view once (saved here)" else "View once (saved here)", style = MaterialTheme.typography.labelSmall,
+                        Text(if (m.starred) "Starred - view once" else "View once", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(6.dp)); KeptBadge()
                     }
                 }
                 if (m.deleted && m.body.isEmpty() && m.mediaKey.isEmpty()) {
@@ -748,23 +806,23 @@ fun Composer(
                     Box(
                         Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
                             .background(if (recording) Brush.linearGradient(listOf(Color(0xFFD32F2F), Color(0xFFB71C1C)))
-                                        else Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069))))
+                                        else Brush.linearGradient(listOf(WaGreen, WaGreen)))
                             .clickable { onMic() },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(if (recording) Icons.Filled.Stop else Icons.Filled.Mic, contentDescription = if (recording) "Stop and send voice message" else "Record voice message",
-                            tint = Color.White, modifier = Modifier.size(25.dp))
+                            tint = if (recording) Color.White else Color(0xFF002109), modifier = Modifier.size(25.dp))
                     }
                 } else
                 Box(
                     Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
-                        .background(if (canSend) Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069)))
-                                    else Brush.linearGradient(listOf(Color(0xFF9DB2B9), Color(0xFF7E949C))))
+                        .background(if (canSend) Brush.linearGradient(listOf(WaGreen, WaGreen))
+                                    else Brush.linearGradient(listOf(Color(0xFF9DB2B9), Color(0xFF9DB2B9))))
                         .clickable(enabled = canSend) { onSend() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message",
-                        tint = Color.White, modifier = Modifier.size(24.dp).offset(x = 1.dp))
+                        tint = if (canSend) Color(0xFF002109) else Color.White, modifier = Modifier.size(24.dp).offset(x = 1.dp))
                 }
             }
         }
@@ -813,10 +871,10 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -
     val unread = c.unread > 0
     Row(
         Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong)
-            .padding(start = 16.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(c.number, c.avatar, url, key, size = 52.dp,
+        Avatar(c.number, c.avatar, url, key, size = 48.dp,
             initials = if (c.name.isNotBlank()) c.name.take(1).uppercase() else if (isGroup(c.number)) "G" else c.number.takeLast(2))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -888,7 +946,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -
                         .background(unreadGreen()).padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(if (c.unread > 99) "99+" else c.unread.toString(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(if (c.unread > 99) "99+" else c.unread.toString(), color = Color(0xFF002109), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -922,11 +980,11 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var refresh by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v1.10\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
+    val logText = remember(refresh) { "MultiWA v" + currentVersion(ctx).second + "\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
     AlertDialog(
         onDismissRequest = onClose,
         icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Log") },
+        title = { Text("Engine log") },
         text = {
             Column {
                 Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -943,7 +1001,7 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = { clipboard.setText(AnnotatedString(logText)); copied = true }) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (copied) "Copied" else "Copy Log")
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (copied) "Copied" else "Copy log")
             }
         },
         dismissButton = {
@@ -956,7 +1014,10 @@ fun LogDialog(statusText: String, onClose: () -> Unit) {
 }
 
 @Composable
-fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings screen (server backup + API key)
+fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: () -> Unit = {},
+    onPin: () -> Unit = {}, onProfile: () -> Unit = {}, onUpdate: () -> Unit = {},
+    onClose: () -> Unit) { // Settings screen (server backup + API key)
+    val settingsCtx = LocalContext.current
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(true) }
     var hasKey by remember { mutableStateOf(false) }
@@ -973,6 +1034,9 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
     var accountRows by remember { mutableStateOf(listOf<String>()) }
     var serverState by remember { mutableStateOf("checking") }
     var cardLines by remember { mutableStateOf(listOf<Pair<String, String>>()) }
+    var busyKind by remember { mutableStateOf("") } // backup | restore
+    var confirmRestore by remember { mutableStateOf(false) }
+    var lastBackupLine by remember { mutableStateOf("") }
     fun fmtIst(ms: Long): String {
         if (ms <= 0) return "No backup yet"
         val f = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault())
@@ -1036,6 +1100,9 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                         else -> "No backup on server"
                     }
                 )
+                lastBackupLine = if (lastAt > 0) "Last backup: " + fmtIst(lastAt) + " · Account" +
+                    (if (backupMessages) " + messages" else "") + (if (backupPhotos) " + photos" else "") +
+                    (if (backupVideos) " + videos" else "") else ""
                 val err = j.optString("last_error", "")
                 val note = j.optString("restore_note", "")
                 status = when {
@@ -1061,10 +1128,35 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
         title = { Text("Settings") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Baileys runs on this phone - no computer or server needed.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (accountName.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onProfile() }
+                        .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(48.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
+                            Text(accountName.trim().take(2).uppercase(), color = Color(0xFF002109), fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(accountName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("My profile", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onPrivacy() }) { Text("Switch", maxLines = 1, softWrap = false) }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    listOf(
+                        Triple(Icons.Filled.Lock, "Privacy", onPrivacy),
+                        Triple(Icons.Filled.Lock, "PIN lock", onPin),
+                        Triple(Icons.Filled.SystemUpdate, "Check for update (v" + currentVersion(settingsCtx).second + ")", onUpdate)
+                    ).forEach { (icon, label, act) ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { act() }
+                            .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(14.dp))
+                            Text(label, Modifier.weight(1f))
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
                 Text("Server backup", fontWeight = FontWeight.SemiBold)
                 Text(
                     "Optional. When on, your account login, messages (including deleted and view-once) and photos/videos/files back up automatically to your own server, encrypted. After reinstall, enter the same key to restore without QR. When off, everything stays only on this phone.",
@@ -1105,27 +1197,62 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = enabled, onCheckedChange = { enabled = it; saveOptions() })
-                    Text("Auto backup (account + messages + media)", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Text("Auto backup", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 }
                 Text("Customize backup", fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = backupMessages, onCheckedChange = { backupMessages = it; saveOptions() })
                     Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp)); Text("Messages backup")
+                    Spacer(Modifier.width(8.dp)); Text("Messages")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = backupPhotos, onCheckedChange = { backupPhotos = it; saveOptions() })
                     Icon(Icons.Filled.Photo, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp)); Text("Photos backup")
+                    Spacer(Modifier.width(8.dp)); Text("Photos")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = backupVideos, onCheckedChange = { backupVideos = it; saveOptions() })
                     Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp)); Text("Videos backup")
+                    Spacer(Modifier.width(8.dp)); Text("Videos")
+                }
+                if (lastBackupLine.isNotEmpty()) Text(lastBackupLine,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (busyKind.isNotEmpty()) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = WaGreen)
+                    Text(if (busyKind == "restore") "Restoring…" else "Backing up…",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
+                    onClick = {
+                    busy = true; busyKind = "backup"
+                    scope.launch {
+                        try {
+                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
+                            }
+                            keyText = ""
+                            val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
+                            status = if (j.optBoolean("ok"))
+                                "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
+                            else "Backup failed: " + j.optString("error", "unknown") + " (it retries by itself)"
+                            refresh()
+                        } catch (e: Exception) { status = e.message ?: "Backup failed" }
+                        busy = false; busyKind = ""
+                    }
+                }) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Backup now", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp), onClick = { confirmRestore = true }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Restore", maxLines = 1, softWrap = false)
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1176,6 +1303,10 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Runs on this phone — no computer needed",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("MultiWA · by rajeshshop.in",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {
@@ -1204,48 +1335,6 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp)); Text(if (editingCreds) "Save Worker + API key" else "Save", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(enabled = !busy, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp), onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
-                                }
-                                keyText = ""
-                                val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
-                                status = if (j.optBoolean("ok"))
-                                    "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
-                                else "Backup failed: " + j.optString("error", "unknown") + " (it retries by itself)"
-                                refresh()
-                            } catch (e: Exception) { status = e.message ?: "Backup failed" }
-                            busy = false
-                        }
-                    }) {
-                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp)); Text(if (busy) "Working..." else "Back up now", maxLines = 1, softWrap = false)
-                    }
-                    FilledTonalButton(enabled = !busy, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp), onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                    call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
-                                }
-                                keyText = ""; enabled = true
-                                val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
-                                status = if (j.optBoolean("ok")) "Restore done: ${j.optInt("pulled")} restored" +
-                                    if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
-                                else "Restore failed: " + j.optString("error", "unknown")
-                                refresh()
-                            } catch (e: Exception) { status = e.message ?: "Restore failed" }
-                            busy = false
-                        }
-                    }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp)); Text("Restore", maxLines = 1, softWrap = false)
-                    }
-                }
                 TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp)); Text("Close", maxLines = 1, softWrap = false)
@@ -1253,6 +1342,34 @@ fun BackupDialog(url: String, key: String, onClose: () -> Unit) { // Settings sc
             }
         }
     )
+    if (confirmRestore) {
+        AlertDialog(
+            onDismissRequest = { confirmRestore = false },
+            icon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Restore backup?") },
+            text = { Text("Restore backup? This will bring back your account, messages and media. You will not need to scan QR again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRestore = false; busy = true; busyKind = "restore"
+                    scope.launch {
+                        try {
+                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
+                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
+                            }
+                            keyText = ""; enabled = true
+                            val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
+                            status = if (j.optBoolean("ok")) "Restore complete: ${j.optInt("pulled")} restored" +
+                                if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
+                            else "Restore failed: " + j.optString("error", "unknown")
+                            refresh()
+                        } catch (e: Exception) { status = e.message ?: "Restore failed" }
+                        busy = false; busyKind = ""
+                    }
+                }) { Text("Restore") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } }
+        )
+    }
 }
 
 @Composable
@@ -1297,7 +1414,7 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                 if (a.state == "qr" && a.qr.isNotEmpty()) {
                     val bmp = remember(a.qr) { qrBitmap(a.qr) }
                     Surface(
-                        color = Color.White, shape = RoundedCornerShape(20.dp),
+                        color = Color.White, shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         shadowElevation = 3.dp
                     ) {
@@ -1410,7 +1527,7 @@ fun AccountManager(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                        .background(Color(0xFF063E36)),
+                        .background(WaTeal),
                     contentAlignment = Alignment.Center
                 ) { BrandMark(24.dp) }
                 Spacer(Modifier.width(12.dp))
@@ -1463,12 +1580,10 @@ fun AccountManager(
                                 )
                             }
                             if (a.id == selected) {
-                                Box(
-                                    Modifier.size(26.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Filled.Check, contentDescription = "Current account",
-                                        tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
+                                Surface(color = WaGreen, shape = RoundedCornerShape(999.dp)) {
+                                    Text("Active", color = Color(0xFF002109), fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                                 }
                             }
                             if (a.state == "qr" && a.qr.isNotEmpty()) {
@@ -1482,7 +1597,7 @@ fun AccountManager(
                                     DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") }, leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Log") }, onClick = { menuFor = null; showLog = true }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                     DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Check for update") }, onClick = { menuFor = null; showUpdate = true }, leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                                    DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(androidx.compose.ui.platform.LocalContext.current).second + ")") }, onClick = { menuFor = null; showUpdate = true }, leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
                                     DropdownMenuItem(
                                         text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
                                         onClick = { menuFor = null; confirmDelete = a },
@@ -1516,6 +1631,14 @@ fun AccountManager(
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Switch(checked = a.hideDoubleTick, onCheckedChange = { onToggle(a.id, "hide_double_tick", it) })
+                        }
+                        Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Keep deleted and view-once messages", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            KeptBadge()
                         }
                         if (a.id !in hidQr && a.state != "online") {
                             LinkSection(a, onPairing)
@@ -1927,23 +2050,18 @@ fun MessengerScreen() {
                                 modifier = Modifier.fillMaxWidth()
                             )
                         } else if (!inThread) {
-                            Row(
-                                Modifier.clip(RoundedCornerShape(12.dp)).clickable { showAccounts = true }
-                                    .padding(end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
-                                    Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.18f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(12.dp)),
+                                    Modifier.size(38.dp).clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
                                     contentAlignment = Alignment.Center
-                                ) {
-                                    BrandMark(22.dp)
-                                }
-                                Spacer(Modifier.width(11.dp))
-                                Text(cur?.name ?: "MultiWA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                                ) { BrandMark(22.dp) }
+                                Spacer(Modifier.width(10.dp))
+                                Text("MultiWA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch or manage accounts")
+                                Spacer(Modifier.width(10.dp))
+                                AccountPill(cur?.name ?: "Account") { showAccounts = true }
                             }
                         } else Text(
                             when {
@@ -1979,6 +2097,7 @@ fun MessengerScreen() {
                 },
                 actions = {
                     if (openNumber != null) {
+                        AccountPill(cur?.name ?: "Account") { showAccounts = true }
                         Box {
                             IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -2062,8 +2181,8 @@ fun MessengerScreen() {
         floatingActionButton = {
             if (!inThread && sel != 0 && tab == 0) FloatingActionButton(
                 onClick = { newChat = true; number = ""; msgs = emptyList() },
-                containerColor = fabColor(), contentColor = Color.White,
-                shape = RoundedCornerShape(19.dp), modifier = Modifier.size(60.dp)
+                containerColor = fabColor(), contentColor = Color(0xFF002109),
+                shape = CircleShape, modifier = Modifier.size(56.dp)
             ) {
                 Icon(Icons.Filled.Chat, contentDescription = "New chat", modifier = Modifier.size(27.dp))
             }
@@ -2074,21 +2193,34 @@ fun MessengerScreen() {
                 // cannot do voice/video calling). Scaffold keeps the FAB
                 // and chat list clear of this bar; NavigationBar handles
                 // the system safe area.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
                             BadgedBox(badge = {
                                 val unread = convs.sumOf { it.unread }
-                                if (unread > 0) Badge { Text(if (unread > 99) "99+" else "$unread") }
+                                if (unread > 0) Badge(containerColor = WaGreen, contentColor = Color(0xFF002109)) { Text(if (unread > 99) "99+" else "$unread") }
                             }) { Icon(Icons.Filled.Chat, contentDescription = "Chats") }
                         },
-                        label = { Text("Chats", maxLines = 1, softWrap = false) }
+                        label = { Text("Chats", maxLines = 1, softWrap = false) },
+                        colors = NavigationBarItemDefaults.colors(
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface)
                     )
                     NavigationBarItem(
                         selected = tab == 1, onClick = { tab = 1 },
                         icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status") },
-                        label = { Text("Status", maxLines = 1, softWrap = false) }
+                        label = { Text("Status", maxLines = 1, softWrap = false) },
+                        colors = NavigationBarItemDefaults.colors(
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface)
+                    )
+                    NavigationBarItem(
+                        selected = false, onClick = { showBackup = true },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
+                        label = { Text("Settings", maxLines = 1, softWrap = false) }
                     )
                 }
             } else {
@@ -2344,7 +2476,7 @@ fun MessengerScreen() {
             ) {
                 Box(
                     Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF063E36)),
+                        .background(WaTeal),
                     contentAlignment = Alignment.Center
                 ) { BrandMark(44.dp) }
                 Spacer(Modifier.height(22.dp))
@@ -2390,6 +2522,11 @@ fun MessengerScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
+                Spacer(Modifier.height(28.dp))
+                Text("Runs on this phone — no computer needed", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("MultiWA · by rajeshshop.in", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }
@@ -2403,7 +2540,7 @@ fun MessengerScreen() {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val tiles = listOf(
                         Triple(Icons.Filled.Photo, "Photo, video, document or file", Color(0xFF7C4DFF)),
-                        Triple(Icons.Filled.EmojiEmotions, "Sticker (WebP)", Color(0xFF00A884)),
+                        Triple(Icons.Filled.EmojiEmotions, "Sticker (WebP)", Color(0xFF1C695F)),
                         Triple(Icons.Filled.LocationOn, "Location", Color(0xFFD32F2F)),
                         Triple(Icons.Filled.Person, "Contact", Color(0xFF1565C0)),
                         Triple(Icons.Filled.Poll, "Poll", Color(0xFFEF6C00))
@@ -2488,7 +2625,11 @@ fun MessengerScreen() {
         onClose = { showLog = false }
     )
 
-    if (showBackup) BackupDialog(url, key) { showBackup = false }
+    if (showBackup) BackupDialog(url, key, accountName = cur?.name ?: "",
+        onPrivacy = { showBackup = false; showAccounts = true },
+        onPin = { showBackup = false; showPin = true },
+        onProfile = { if (sel != 0) { showBackup = false; profileFor = sel } },
+        onUpdate = { showBackup = false; showUpdate = true }) { showBackup = false }
 
     if (showPin) PinSettingsDialog { showPin = false }
 
@@ -2617,6 +2758,10 @@ fun MessengerScreen() {
                     }
                     TextButton(onClick = { actionMsg = null; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/star", JSONObject().put("id", m.id)) }; tick++ } catch (ex: Exception) { error = ex.message ?: "Could not star" } } }) { Icon(Icons.Filled.Star, contentDescription = null); Spacer(Modifier.width(8.dp)); Text(if (m.starred) "Unstar" else "Star") }
                     TextButton(onClick = { forwardMsg = m; actionMsg = null }) { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Forward") }
+                    if (m.body.isNotEmpty()) {
+                        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+                        TextButton(onClick = { clip.setText(AnnotatedString(m.body)); actionMsg = null }) { Icon(Icons.Filled.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copy") }
+                    }
                     TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Icon(Icons.Filled.Delete, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Delete for me") }
                     if (mine && sentOk && !m.deleted) {
                         TextButton(onClick = {

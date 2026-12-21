@@ -204,7 +204,7 @@ fun UpdateDialog(onClose: () -> Unit) {
             Icon(Icons.Filled.SystemUpdate, contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary)
         },
-        title = { Text("Check for update") },
+        title = { Text("Check for update (v$curName)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -223,12 +223,12 @@ fun UpdateDialog(onClose: () -> Unit) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("You already have the latest version.", fontWeight = FontWeight.SemiBold)
+                        Text("You are up to date (v$curName)", fontWeight = FontWeight.SemiBold)
                     }
                     update != null -> {
                         val u = update!!
                         Text(
-                            "Update available: MultiWA v${u.versionName}" +
+                            "Update available — MultiWA v${u.versionName}" +
                                 if (u.apkSize > 0) " (${formatBytes(u.apkSize)})" else "",
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleMedium
@@ -301,7 +301,7 @@ fun UpdateDialog(onClose: () -> Unit) {
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (downloading) "Downloading…" else "Download update")
+                        Text(if (downloading) "Downloading…" else "Download & install")
                     }
                     update != null && downloaded != null -> TextButton(
                         onClick = {
@@ -330,7 +330,7 @@ fun UpdateDialog(onClose: () -> Unit) {
                 Spacer(Modifier.width(4.dp))
                 TextButton(onClick = onClose, enabled = !downloading) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Close")
+                    Spacer(Modifier.width(6.dp)); Text("Later")
                 }
             }
         }

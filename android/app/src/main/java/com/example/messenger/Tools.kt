@@ -452,7 +452,10 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                                 )
                                 if (p.optString("name", "").isNotBlank()) Text("+$num", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (p.optBoolean("admin", false)) Text("Admin", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (p.optBoolean("admin", false)) Surface(color = KeptGreen, shape = RoundedCornerShape(6.dp)) {
+                                Text("Admin", style = MaterialTheme.typography.labelSmall, color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                            }
                             if (meAdmin && num != me) {
                                 androidx.compose.foundation.layout.Box {
                                     IconButton(onClick = { menuFor = num }, enabled = !busy) { Icon(Icons.Filled.MoreVert, contentDescription = "Member options") }
@@ -600,10 +603,12 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
         icon = { Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Profile" + if (number.isNotBlank()) " (+$number)" else "") },
+        title = { Text("My profile") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!loaded && err.isEmpty()) Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (number.isNotBlank()) Text("Phone number: +$number", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(name, { name = it }, label = { Text("Name (max 25)") }, singleLine = true, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())
                 Row { TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = { save("profile_name", JSONObject().put("name", name), "Name updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save name") } }
                 OutlinedTextField(about, { about = it }, label = { Text("About") }, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())

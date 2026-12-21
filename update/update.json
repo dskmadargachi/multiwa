@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://muse.ai/files/1494821673714907/988153904163237/ravyqk36u6gj98h4464nwtl6/multiwa.apk",
-  "notes": "MultiWA v1.12: updater false different-key rejection removed (package + newer version check only, Android installer enforces signature).",
-  "sha256": "c40abd585b91573c20b5a3140cd7154978b6494395f417cb082464446a6eae77",
-  "versionCode": 18,
-  "versionName": "1.12"
+  "apkUrl": "https://muse.ai/files/1494821673714907/1827464125224640/c9a6sipxt9bcsbnzn2ytjqlr/multiwa.apk",
+  "notes": "MultiWA v1.13: Stitch design applied (exact light/dark tokens, flat teal header, green FAB/unread, Kept badge, account pill, Chats/Status/Settings tabs), Settings Backup now/Restore with confirm + progress. All functions unchanged; Baileys 7.2.2.",
+  "sha256": "384ebc738b2b26db2bf559ea538b43629c178e11f74e082ea323e1df66db3549",
+  "versionCode": 19,
+  "versionName": "1.13"
 }

@@ -266,13 +266,13 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
     Row(Modifier.widthIn(min = 240.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(46.dp).clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color(0xFF00A884), Color(0xFF008069))))
+                .background(WaGreen)
                 .clickable(enabled = !loading) { toggle() },
             contentAlignment = Alignment.Center
         ) {
             Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = if (playing) "Pause" else "Play",
-                tint = Color.White, modifier = Modifier.size(25.dp))
+                tint = Color(0xFF002109), modifier = Modifier.size(25.dp))
         }
         Spacer(Modifier.size(6.dp))
         Column(Modifier.weight(1f)) {

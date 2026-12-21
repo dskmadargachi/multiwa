@@ -153,12 +153,12 @@ fun StatusScreen(url: String, key: String, account: Int) {
                         }
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(WaGreen)
                                 .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = "Add status",
-                                tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                                tint = Color(0xFF002109), modifier = Modifier.size(14.dp))
                         }
                     }
                     Spacer(Modifier.width(14.dp))
@@ -197,8 +197,8 @@ fun StatusScreen(url: String, key: String, account: Int) {
                     Modifier.fillMaxWidth().clickable { viewing = list }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape).padding(3.dp)) {
-                        Avatar(first.sender, first.avatar, url, key, 52.dp, initials = first.title.removePrefix("+").take(1).uppercase())
+                    Box(Modifier.border(2.5.dp, WaGreen, CircleShape).padding(3.dp)) {
+                        Avatar(first.sender, first.avatar, url, key, 48.dp, initials = first.title.removePrefix("+").take(1).uppercase())
                     }
                     Spacer(Modifier.width(14.dp))
                     Column {
@@ -215,9 +215,9 @@ fun StatusScreen(url: String, key: String, account: Int) {
         }
         FloatingActionButton(
             onClick = { posting = true },
-            containerColor = fabColor(), contentColor = Color.White,
-            shape = RoundedCornerShape(19.dp),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(60.dp)
+            containerColor = fabColor(), contentColor = Color(0xFF002109),
+            shape = CircleShape,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp)
         ) { Icon(Icons.Filled.Edit, contentDescription = "New status", modifier = Modifier.size(26.dp)) }
     }
 

@@ -164,10 +164,10 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                     tint = MaterialTheme.colorScheme.primary)
             }
             Spacer(Modifier.height(20.dp))
-            Text("MultiWA is locked", style = MaterialTheme.typography.headlineSmall,
+            Text("Enter PIN to unlock", style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(6.dp))
-            Text("Enter your PIN to open the app.",
+            Text("Unlocks automatically when 4 digits are entered",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             Spacer(Modifier.height(26.dp))
             PinDots(pin.length)
@@ -244,7 +244,7 @@ fun PinSettingsDialog(onClose: () -> Unit) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     enabled = entry.length >= 4,
-                    modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
                     onClick = {
                         when (step) {
                             0 -> if (PinLock.verify(ctx, entry)) { step = 1; entry = ""; msg = "" }
@@ -268,7 +268,7 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                 }
                 if (isSet && step == 0) FilledTonalButton(
                     enabled = entry.length >= 4,
-                    modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(999.dp),
                     onClick = {
                         if (PinLock.verify(ctx, entry)) {
                             PinLock.clear(ctx); isSet = false; entry = ""; msg = ""; onClose()
