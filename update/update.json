@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://github.com/dskmadargachi/multiwa/releases/download/v1.15/multiwa.apk",
-  "notes": "MultiWA v1.15: crash guards on tap paths, orphan-session account recovery (no re-link), bottom bar icon fix, full crash log head. Baileys 7.2.2; bridge phone-17.",
+  "apkUrl": "https://github.com/dskmadargachi/multiwa/releases/download/v1.16/multiwa.apk",
+  "notes": "MultiWA v1.16: contacts backup (server + local backup file save/restore), view-once photo/video fix. Baileys 7.2.2; bridge phone-18.",
   "sha256": "f1b88681de722b02f6f4220a9a22f26c2c86ffe621f50f01960f74d7c34faaa3",
-  "versionCode": 21,
-  "versionName": "1.15"
+  "versionCode": 22,
+  "versionName": "1.16"
 }

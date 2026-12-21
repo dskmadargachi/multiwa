@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.15-00a884?style=for-the-badge" alt="Version v1.10">
+  <img src="https://img.shields.io/badge/version-v1.16-00a884?style=for-the-badge" alt="Version v1.10">
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-optional%20%26%20encrypted-128c7e?style=for-the-badge" alt="Optional encrypted backup">

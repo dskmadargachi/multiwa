@@ -89,6 +89,21 @@ const accById = (id) => db.accounts.find((a) => a.id === Number(id))
 // saved contact name > push/notify name > chat_meta (push/group) > number.
 if (!Array.isArray(db.contacts)) db.contacts = []
 const contactOf = (acc, num) => db.contacts.find((c) => c.account_id === acc && c.number === num)
+// Merge one contact without ever wiping a saved name with an empty one.
+// Returns true when something changed. Used by relay sync, server-backup
+// restore and local-file restore alike.
+function mergeContact(accId, num, saved, notify) {
+  saved = String(saved || '').trim().slice(0, 80)
+  notify = String(notify || '').trim().slice(0, 80)
+  if (!saved && !notify) return false
+  let row = db.contacts.find((x) => x.account_id === accId && x.number === num)
+  if (!row) { row = { account_id: accId, number: num, saved_name: '', notify_name: '' }; db.contacts.push(row) }
+  let changed = false
+  if (saved && row.saved_name !== saved) { row.saved_name = saved; changed = true }
+  if (notify && row.notify_name !== notify) { row.notify_name = notify; changed = true }
+  row.updated_at = Date.now()
+  return changed
+}
 const displayName = (acc, num) => {
   const c = contactOf(acc, num)
   if (c?.saved_name) return c.saved_name
@@ -464,7 +479,8 @@ async function handle(req, res, url, raw) {
   // ---------- optional server backup (default OFF) ----------
   if (req.method === 'GET' && p === '/api/backup/settings') {
     const b = backupCfg()
-    return json({ enabled: b.enabled !== false, url: b.url, has_key: !!b.key, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true,
+    return json({ enabled: b.enabled !== false, url: b.url, has_key: !!b.key, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true, backup_contacts: b.backup_contacts !== false,
+      contacts_total: db.contacts.length,
       last_ok: b.last_ok || 0, last_error: b.last_error || '', restore_note: b.restore_note || '', last_push: b.last_push || 0, last_pull: b.last_pull || 0,
       sessions_backed_up: Object.keys(b.session_state || {}).length, sessions_restored: b.sessions_restored || 0,
       last_media_backup: b.last_media_backup || 0,
@@ -479,7 +495,7 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/backup/settings') {
     const b = backupCfg()
     if (body.enabled !== undefined) b.enabled = !!body.enabled
-    for (const k of ['backup_messages','backup_photos','backup_videos']) if (body[k] !== undefined) b[k] = !!body[k]
+    for (const k of ['backup_messages','backup_photos','backup_videos','backup_contacts']) if (body[k] !== undefined) b[k] = !!body[k]
     if (typeof body.key === 'string' && body.key.trim()) b.key = body.key.trim()
     if (body.clear_key) b.key = ''
     if (typeof body.url === 'string' && body.url.trim()) {
@@ -489,7 +505,67 @@ async function handle(req, res, url, raw) {
     }
     b.next_try = 0; b.fails = 0; save()
     if (b.enabled) syncBackup().catch(() => {})
-    return json({ ok: true, enabled: b.enabled !== false, has_key: !!b.key, url: b.url, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true })
+    return json({ ok: true, enabled: b.enabled !== false, has_key: !!b.key, url: b.url, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true, backup_contacts: b.backup_contacts !== false })
+  }
+  // Local backup file (owner order v1.16): save contacts (+ message text)
+  // to a file he picks, restore from that file. No session/auth material
+  // and no media binaries in the file; server backup covers those.
+  if (req.method === 'GET' && p === '/api/backup/export') {
+    const b = backupCfg()
+    const wantContacts = b.backup_contacts !== false
+    return json({ app: 'MultiWA', kind: 'multiwa-local-backup', v: 1, exported_at: now,
+      accounts: db.accounts.map((a) => ({ name: a.name })),
+      contacts: wantContacts ? db.contacts.map((c) => ({
+        account_name: accById(c.account_id)?.name || '', number: c.number,
+        saved_name: c.saved_name || '', notify_name: c.notify_name || '' })) : [],
+      messages: b.backup_messages === false ? [] : db.messages.map((m) => ({
+        account_name: accById(m.account_id)?.name || '', direction: m.direction, number: m.number,
+        body: m.body || '', status: m.status, created_at: m.created_at, wa_id: m.wa_id || null,
+        media_type: m.media_type || null, media_name: m.media_name || null,
+        view_once: m.view_once ? 1 : 0, deleted: m.deleted ? 1 : 0, starred: m.starred ? 1 : 0,
+        sender: m.sender || null, sender_name: m.sender_name || null })) })
+  }
+  if (req.method === 'POST' && p === '/api/backup/import') {
+    if (body.kind !== 'multiwa-local-backup' || body.v !== 1)
+      return json({ error: 'This is not a MultiWA backup file' }, 400)
+    let contactsIn = 0, messagesIn = 0
+    const accFor = (name) => {
+      let a = db.accounts.find((x) => x.name === name) || db.accounts[0]
+      if (!a) {
+        a = { id: nextId('accounts'), name: String(name || 'MultiWA 1').slice(0, 40), status: 'offline',
+          qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false,
+          read_receipts: true, hide_double_tick: false, keep_deleted: true, keep_view_once: true }
+        db.accounts.push(a)
+      }
+      return a
+    }
+    for (const c of (Array.isArray(body.contacts) ? body.contacts : []).slice(0, 10000)) {
+      const num = String(c.number || '').replace(/\D/g, '')
+      if (num.length < 11 || num.length > 15) continue
+      const acc = accFor(String(c.account_name || '').slice(0, 40))
+      if (mergeContact(acc.id, num, c.saved_name, c.notify_name)) contactsIn++
+    }
+    for (const m of (Array.isArray(body.messages) ? body.messages : []).slice(0, 20000)) {
+      const acc = accFor(String(m.account_name || '').slice(0, 40))
+      const num = norm(m.number)
+      if (!num) continue
+      const dup = db.messages.some((x) => x.account_id === acc.id &&
+        ((m.wa_id && x.wa_id === m.wa_id) ||
+         (x.number === num && x.created_at === m.created_at && x.body === (m.body || ''))))
+      if (dup) continue
+      db.messages.push({ id: nextId('messages'), account_id: acc.id,
+        direction: m.direction === 'out' ? 'out' : 'in', number: num,
+        body: String(m.body || '').slice(0, 4000),
+        status: m.direction === 'out' ? 'sent' : 'received',
+        created_at: Number(m.created_at) || now, updated_at: Number(m.created_at) || now,
+        media_key: null, media_type: m.media_type || null, media_name: m.media_name || null,
+        wa_id: m.wa_id || null, view_once: m.view_once ? 1 : 0, deleted: m.deleted ? 1 : 0,
+        starred: m.starred ? 1 : 0, sender: m.sender || null, sender_name: m.sender_name || null,
+        read_at: Number(m.created_at) || now })
+      messagesIn++
+    }
+    save()
+    return json({ ok: true, contacts: contactsIn, messages: messagesIn })
   }
   if (req.method === 'POST' && p === '/api/backup/check') {
     // Real server check for the Settings status card: distinguishes
@@ -745,7 +821,7 @@ async function handle(req, res, url, raw) {
 // view-once messages are backed up with their local copies, per the app's
 // anti-delete / view-once features. The key is never logged or returned.
 function backupCfg() {
-  if (!db.backup) db.backup = { enabled: true, backup_messages: true, backup_photos: true, backup_videos: false, url: 'https://wa-messenger.openapps.workers.dev',
+  if (!db.backup) db.backup = { enabled: true, backup_messages: true, backup_photos: true, backup_videos: false, backup_contacts: true, url: 'https://wa-messenger.openapps.workers.dev',
     key: '', device_id: crypto.randomUUID(), last_push: 0, last_pull: 0, last_ok: 0, last_error: '', next_try: 0, fails: 0 }
   return db.backup
 }
@@ -804,6 +880,11 @@ function collectAuthOnce(acc) {
     // Identity + freshness inside the encrypted blob: restore uses these
     // to refuse duplicate-identity and known-dead (tombstoned) sessions.
     me_id: creds.me.id, backed_up_at: Date.now(),
+    // Contacts ride inside the same owner-key-encrypted blob (v1.16):
+    // the server only ever sees ciphertext, no Worker change needed.
+    contacts: backupCfg().backup_contacts === false ? [] :
+      db.contacts.filter((c) => c.account_id === acc.id)
+        .map((c) => ({ number: c.number, saved_name: c.saved_name || '', notify_name: c.notify_name || '' })),
     counters: { nextPreKeyId: creds.nextPreKeyId || 0,
       firstUnuploadedPreKeyId: creds.firstUnuploadedPreKeyId || 0,
       accountSyncCounter: creds.accountSyncCounter || 0 },
@@ -833,7 +914,8 @@ async function pushSessions(b, manual) {
   for (const acc of db.accounts) {
     const plain = collectAuth(acc)
     if (!plain) continue
-    const hash = crypto.createHash('sha256').update(JSON.stringify(plain.files)).digest('hex')
+    const hash = crypto.createHash('sha256')
+      .update(JSON.stringify(plain.files) + JSON.stringify(plain.contacts || [])).digest('hex')
     const prev = b.session_state[acc.name]
     if (prev?.hash === hash) continue
     // No time throttle: a snapshot up to 5 minutes stale, restored after
@@ -864,6 +946,16 @@ async function pullSessions(b) {
     const meId = plain.me_id || blobCreds?.me?.id || ''
     if (!meId) continue
     let acc = db.accounts.find((a) => a.name === name)
+    // Contacts restore is safe even when the session restore is skipped
+    // (already linked here): merge names/numbers into that account.
+    if (acc && Array.isArray(plain.contacts) && backupCfg().backup_contacts !== false) {
+      let merged = 0
+      for (const c of plain.contacts.slice(0, 10000)) {
+        const num = String(c.number || '').replace(/\D/g, '')
+        if (num.length >= 11 && num.length <= 15 && mergeContact(acc.id, num, c.saved_name, c.notify_name)) merged++
+      }
+      if (merged) { save(); console.log('contacts restored from server backup:', merged, 'for', name) }
+    }
     // Guard 1: never restore over an account that is already linked here.
     if (acc && localLinked(acc)) continue
     // Guard 2: never create a second live copy of the same WhatsApp
@@ -889,6 +981,12 @@ async function pullSessions(b) {
         command: null, created_at: Date.now(),
         hide_online: !!plain.hide_online, read_receipts: plain.read_receipts !== false, hide_double_tick: !!plain.hide_double_tick }
       db.accounts.push(acc)
+    }
+    if (!localLinked(acc) && Array.isArray(plain.contacts) && backupCfg().backup_contacts !== false) {
+      for (const c of plain.contacts.slice(0, 10000)) {
+        const num = String(c.number || '').replace(/\D/g, '')
+        if (num.length >= 11 && num.length <= 15) mergeContact(acc.id, num, c.saved_name, c.notify_name)
+      }
     }
     // Pause the relay socket for this account first, so its in-memory
     // creds cannot be written back over the restored files, then swap

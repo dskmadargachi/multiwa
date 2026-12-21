@@ -549,13 +549,12 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
         topStart = if (out) 12.dp else 4.dp, topEnd = if (out) 4.dp else 12.dp,
         bottomEnd = 12.dp, bottomStart = 12.dp
     )
-    val inlineMeta = !m.deleted && m.body.isNotEmpty() && m.mediaKey.isEmpty() && m.mediaType.isEmpty()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (out) Arrangement.End else Arrangement.Start) {
         Surface(
             color = if (out) outBubble() else inBubble(),
             shape = shape,
             shadowElevation = 1.dp,
-            modifier = Modifier.widthIn(max = 320.dp).clip(shape).combinedClickable(onClick = {}, onLongClick = onLong)
+            modifier = Modifier.widthIn(max = 340.dp).combinedClickable(onClick = {}, onLongClick = onLong)
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 if (showSender && !out) {
@@ -574,7 +573,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         Row(Modifier.height(IntrinsicSize.Min)) {
                             Box(Modifier.width(4.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                             Text(
-                                m.replyText, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                m.replyText, softWrap = true,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(8.dp)
@@ -626,14 +625,13 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                     SpecialCard(m, onOpenChat)
                 } else {
                     if (m.mediaKey.isNotEmpty()) MediaView(m, url, key, chatTitle, onForward, onDeleteMsg)
-                    if (m.body.isNotEmpty() && inlineMeta) {
-                        // like WhatsApp: the time sits at the end of the last line of the text
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(m.body, modifier = Modifier.weight(1f, fill = false))
-                            Spacer(Modifier.width(10.dp))
-                            MsgMeta(m, out)
-                        }
-                    } else if (m.body.isNotEmpty()) Text(m.body)
+                    if (m.body.isNotEmpty()) {
+                        // Full text always: no maxLines, soft wrap, full bubble
+                        // width. The old inline time row (text weight + meta)
+                        // squeezed/clipped the text, visibly on tap.
+                        Text(m.body, softWrap = true,
+                            style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
                 val rx = listOf(m.reaction, m.myReaction).filter { it.isNotEmpty() }.distinct()
                 if (rx.isNotEmpty()) {
@@ -644,7 +642,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         modifier = Modifier.padding(top = 5.dp)
                     ) { Text(rx.joinToString(" "), modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)) }
                 }
-                if (!inlineMeta) Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) { MsgMeta(m, out) }
+                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) { MsgMeta(m, out) }
                 if (out && m.status == "failed") {
                     Text(
                         "Not sent: " + m.error.ifEmpty { "unknown error" },
@@ -1047,6 +1045,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
     var backupMessages by remember { mutableStateOf(true) }
     var backupPhotos by remember { mutableStateOf(true) }
     var backupVideos by remember { mutableStateOf(false) }
+    var backupContacts by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf("Loading...") }
     var busy by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
@@ -1072,6 +1071,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 backupMessages = j.optBoolean("backup_messages", true)
                 backupPhotos = j.optBoolean("backup_photos", true)
                 backupVideos = j.optBoolean("backup_videos", false)
+                backupContacts = j.optBoolean("backup_contacts", true)
                 if (!credsLoaded) { editingCreds = !hasKey; credsLoaded = true }
                 // Real server check (connected / wrong key / not connected + counts)
                 val chk = try {
@@ -1121,7 +1121,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 )
                 lastBackupLine = if (lastAt > 0) "Last backup: " + fmtIst(lastAt) + " · Account" +
                     (if (backupMessages) " + messages" else "") + (if (backupPhotos) " + photos" else "") +
-                    (if (backupVideos) " + videos" else "") else ""
+                    (if (backupVideos) " + videos" else "") + (if (backupContacts) " + contacts" else "") else ""
                 val err = j.optString("last_error", "")
                 val note = j.optString("restore_note", "")
                 status = when {
@@ -1137,10 +1137,44 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
         scope.launch { try { withContext(Dispatchers.IO) {
             call(url, key, "POST", "/api/backup/settings", JSONObject()
                 .put("enabled", enabled).put("backup_messages", backupMessages)
-                .put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
+                .put("backup_photos", backupPhotos).put("backup_videos", backupVideos).put("backup_contacts", backupContacts))
         } } catch (e: Exception) { status = e.message ?: "Save failed" } }
     }
     LaunchedEffect(Unit) { refresh() }
+    // Local backup file: owner picks where it saves / which file restores.
+    val saveFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            busy = true; busyKind = "backup"
+            try {
+                val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/backup/export") }
+                withContext(Dispatchers.IO) {
+                    settingsCtx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw Exception("Could not open that file")
+                }
+                status = "Backup file saved. Keep it safe - it has your contacts and messages."
+            } catch (e: Exception) { status = e.message ?: "Could not save backup file" }
+            busy = false; busyKind = ""
+        }
+    }
+    val restoreFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true; busyKind = "restore"
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    settingsCtx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                        ?: throw Exception("Could not open that file")
+                }
+                val j = withContext(Dispatchers.IO) {
+                    JSONObject(call(url, key, "POST", "/api/backup/import", JSONObject(text)))
+                }
+                status = "Restore from file done: ${'$'}{j.optInt("contacts")} contacts, ${'$'}{j.optInt("messages")} messages"
+                refresh()
+            } catch (e: Exception) { status = e.message ?: "Restore from file failed" }
+            busy = false; busyKind = ""
+        }
+    }
     var settingsMenu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         DesignHeader("Settings", accountName = accountName, onAccount = onSwitch) {
@@ -1254,6 +1288,11 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp)); Text("Videos")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = backupContacts, onCheckedChange = { backupContacts = it; saveOptions() })
+                    Icon(Icons.Filled.Contacts, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp)); Text("Contacts")
+                }
                 if (lastBackupLine.isNotEmpty()) Text(lastBackupLine,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (busyKind.isNotEmpty()) {
@@ -1269,7 +1308,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     scope.launch {
                         try {
                             if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
+                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos).put("backup_contacts", backupContacts))
                             }
                             keyText = ""
                             val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
@@ -1288,6 +1327,21 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     shape = RoundedCornerShape(999.dp), onClick = { confirmRestore = true }) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp)); Text("Restore", maxLines = 1, softWrap = false)
+                }
+                Text("Local backup file", fontWeight = FontWeight.SemiBold)
+                Text("Save contacts and messages to a file on this phone, or restore from a file you saved before. No account link needed.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = { try { saveFileLauncher.launch("multiwa-backup.json") } catch (e: Exception) { status = "File picker could not open." } }) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Save backup file", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = { try { restoreFileLauncher.launch(arrayOf("application/json", "*/*")) } catch (e: Exception) { status = "File picker could not open." } }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Restore from file", maxLines = 1, softWrap = false)
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -1368,7 +1422,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                                 call(url, key, "POST", "/api/backup/settings",
                                     JSONObject().put("enabled", enabled).put("url", workerUrl.trim())
                                         .put("backup_messages", backupMessages).put("backup_photos", backupPhotos)
-                                        .put("backup_videos", backupVideos)
+                                        .put("backup_videos", backupVideos).put("backup_contacts", backupContacts)
                                         .apply { if (keyText.isNotBlank()) put("key", keyText.trim()) })
                             }
                             if (keyText.isNotBlank()) hasKey = true
@@ -1398,7 +1452,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     scope.launch {
                         try {
                             if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos))
+                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos).put("backup_contacts", backupContacts))
                             }
                             keyText = ""; enabled = true
                             val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
@@ -1571,7 +1625,7 @@ fun AccountManager(
     onSelect: (Int) -> Unit, onAdd: (String) -> Unit, onRename: (Int, String) -> Unit,
     onToggle: (Int, String, Boolean) -> Unit,
     onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onProfile: (Int) -> Unit, onClose: () -> Unit,
-    onPairing: suspend (Int, String) -> String
+    onPairing: suspend (Int, String) -> String, onRestore: () -> Unit = {}
 ) {
     var adding by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -1669,9 +1723,18 @@ fun AccountManager(
                         contentPadding = PaddingValues(bottom = 96.dp)) {
                         if (accounts.isEmpty()) {
                             item {
-                                EmptyState(Icons.Filled.Forum, "No accounts linked yet",
-                                    "Tap Add to link your first WhatsApp account.",
-                                    modifier = Modifier.fillMaxWidth())
+                                Column {
+                                    EmptyState(Icons.Filled.Forum, "No accounts linked yet",
+                                        "Tap Add to link your first WhatsApp account, or restore a backup first.",
+                                        modifier = Modifier.fillMaxWidth())
+                                    Spacer(Modifier.height(12.dp))
+                                    OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth().height(50.dp),
+                                        shape = RoundedCornerShape(999.dp)) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Restore backup", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                         items(accounts, key = { it.id }) { a ->
@@ -1842,6 +1905,7 @@ fun MessengerScreen() {
     var chatToDelete by remember { mutableStateOf<String?>(null) }
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
+    var showFirstRestore by remember { mutableStateOf(false) }
     var showPin by remember { mutableStateOf(false) }
     var showMsgSearch by remember { mutableStateOf(false) }
     var showContacts by remember { mutableStateOf(false) }
@@ -2346,14 +2410,36 @@ fun MessengerScreen() {
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (cur == null) {
+                if (cur == null && showFirstRestore) {
+                    // Fresh install / after uninstall: restore BEFORE linking
+                    // any account (server backup or local file).
+                    BackupDialog(url, key, accountName = "", accountNumber = "",
+                        onPrivacy = { }, onPin = { showPin = true },
+                        onProfile = { }, onUpdate = { showUpdate = true },
+                        onSwitch = { showFirstRestore = false; showAccounts = true },
+                        onLog = { showLog = true },
+                        onClose = { showFirstRestore = false })
+                } else if (cur == null) {
                     Column(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         if (error.isEmpty()) {
                             EmptyState(Icons.Filled.Forum, "No accounts yet",
-                                "Tap the account name at the top to add one, then scan its QR code.")
+                                "Restore your backup first, or tap the account name at the top to add an account and scan its QR code.")
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = { showFirstRestore = true },
+                                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Restore backup", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text("Server backup or a saved backup file - no QR link needed first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                         } else {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.height(18.dp))
@@ -2821,7 +2907,8 @@ fun MessengerScreen() {
             onPairing = { id, number ->
                 val r = runCommand(url, key, id, "pairing_code", JSONObject().put("number", number))
                 r.optString("code").ifEmpty { throw Exception("WhatsApp did not give a code. Try again.") }
-            }
+            },
+            onRestore = { showAccounts = false; showFirstRestore = true }
         )
     }
 

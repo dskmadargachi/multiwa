@@ -59,16 +59,40 @@ const MEDIA_KINDS = {
   documentMessage: 'document', stickerMessage: 'sticker',
 }
 
-// unwrap ephemeral / view-once wrappers so the real message is visible
+// Unwrap ephemeral / view-once wrappers so the real message is visible.
+// v1.16: WhatsApp/Baileys 7 also wraps view-once media in
+// viewOnceMessageV2Extension (and sometimes nests it inside ephemeral /
+// deviceSent wrappers). The old fixed list missed those, so kindKey was
+// null, the payload had no body and no media, and the message was dropped
+// silently - the owner saw nothing at all. Unwrap generically: any
+// single wrapper object carrying a nested .message is peeled.
+const WRAPPERS = ['ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2',
+  'viewOnceMessageV2Extension', 'documentWithCaptionMessage', 'deviceSentMessage',
+  'botInvokeMessage', 'editedMessage']
 function unwrap(message) {
   let m = message
-  for (let i = 0; i < 4; i++) {
-    const inner = m?.ephemeralMessage?.message || m?.viewOnceMessage?.message ||
-      m?.viewOnceMessageV2?.message || m?.documentWithCaptionMessage?.message
+  for (let i = 0; i < 6; i++) {
+    if (!m || typeof m !== 'object') break
+    let inner = null
+    for (const w of WRAPPERS) if (m[w]?.message) { inner = m[w].message; break }
     if (!inner) break
     m = inner
   }
   return m
+}
+// View-once can be signalled by the wrapper name at any nesting level or by
+// viewOnce:true on the media itself.
+function isViewOnce(message, unwrapped) {
+  if (unwrapped?.imageMessage?.viewOnce || unwrapped?.videoMessage?.viewOnce) return true
+  let m = message
+  for (let i = 0; i < 6 && m && typeof m === 'object'; i++) {
+    if (m.viewOnceMessage || m.viewOnceMessageV2 || m.viewOnceMessageV2Extension) return true
+    let inner = null
+    for (const w of WRAPPERS) if (m[w]?.message) { inner = m[w].message; break }
+    if (!inner) break
+    m = inner
+  }
+  return false
 }
 
 async function uploadMedia(buf, name, mime) {
@@ -449,7 +473,7 @@ async function startSession(id, name, opts = {}) {
         if (msg.audioMessage?.ptt) payload.ptt = true
         // view-once: unwrap() already exposed media; it is downloaded + saved
         // locally below and never deleted after viewing (repeat viewing)
-        if (m.message.viewOnceMessage || m.message.viewOnceMessageV2 || msg.imageMessage?.viewOnce || msg.videoMessage?.viewOnce) payload.view_once = true
+        if (isViewOnce(m.message, msg)) payload.view_once = true
         const keepViewOnce = sessions.get(String(id))?.keepViewOnce !== false // default ON: kept permanently
         const lm = msg.locationMessage, cm = msg.contactMessage || msg.contactsArrayMessage?.contacts?.[0]
         const pc = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3
@@ -473,7 +497,17 @@ async function startSession(id, name, opts = {}) {
           payload.media_name = info.fileName || `${MEDIA_KINDS[kindKey]}`
           try {
             if (Number(info.fileLength || 0) > MAX_MEDIA) throw new Error('too large')
-            const buf = await downloadMediaMessage(m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+            // Download from the UNWRAPPED message: Baileys' media extractor
+            // does not recognise every view-once wrapper (notably
+            // viewOnceMessageV2Extension), so passing the raw wrapper made
+            // view-once downloads fail / vanish. The unwrapped image/video
+            // message carries the same mediaKey/url. Retry raw as fallback.
+            let buf
+            try {
+              buf = await downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+            } catch (e1) {
+              buf = await downloadMediaMessage(m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+            }
             payload.media_key = await uploadMedia(buf, payload.media_name, payload.media_mime)
           } catch (e) {
             console.log(`[${id}] media skipped:`, e.message)
@@ -481,7 +515,10 @@ async function startSession(id, name, opts = {}) {
             delete payload.media_type
           }
         }
-        if (!payload.body && !payload.media_key) return
+        if (!payload.body && !payload.media_key) {
+          if (payload.view_once) payload.body = 'View-once media (could not be loaded)'
+          else return
+        }
         console.log(`[${id}] ${isStatus ? 'status' : isGroup ? 'group ' + (payload.chat_name || '') : from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
         await relay('/api/relay/incoming', payload)
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
