@@ -120,7 +120,16 @@ jobs:
             echo "ERROR: signing secrets missing. Add MULTIWA_KEYSTORE_BASE64, MULTIWA_KEYSTORE_PASSWORD, MULTIWA_KEY_ALIAS, MULTIWA_KEY_PASSWORD in repo Settings -> Secrets and variables -> Actions. Refusing to publish an unsigned/debug APK."
             exit 1
           fi
-          printf '%s' "$MULTIWA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/multiwa-release.keystore"
+          # Robust decode: pasted secret may contain newlines, spaces, quotes
+          # or other stray characters, and may have lost its trailing padding.
+          # Keep only base64 characters, drop old padding, re-pad to a
+          # multiple of 4, then decode. Never print the secret value.
+          KS_B64=$(printf '%s' "$MULTIWA_KEYSTORE_BASE64" | tr -cd 'A-Za-z0-9+/=' | tr -d '=')
+          while [ $(( ${#KS_B64} % 4 )) -ne 0 ]; do KS_B64="${KS_B64}="; done
+          if [ -z "$KS_B64" ] || ! printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/multiwa-release.keystore" || [ ! -s "$RUNNER_TEMP/multiwa-release.keystore" ]; then
+            echo "ERROR: MULTIWA_KEYSTORE_BASE64 secret could not be decoded as base64 even after removing stray characters and fixing padding. Re-create it from the keystore file (base64 -w 0 multiwa.keystore) and update the secret in repo Settings -> Secrets and variables -> Actions. Refusing to publish an unsigned/debug APK."
+            exit 1
+          fi
           APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
           "$APKSIGNER" sign \
             --ks "$RUNNER_TEMP/multiwa-release.keystore" \
