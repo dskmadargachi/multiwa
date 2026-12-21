@@ -9,11 +9,11 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.messenger"
+        applicationId = "com.wamessenger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.16"
+        versionCode = 23
+        versionName = "1.17"
         ndk { abiFilters += "arm64-v8a" }
     }
 
