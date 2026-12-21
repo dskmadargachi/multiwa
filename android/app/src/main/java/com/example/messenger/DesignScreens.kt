@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
@@ -275,6 +276,40 @@ fun ContactInfoScreen(
                     OutlinedButton(onClick = onSearch, shape = RoundedCornerShape(999.dp)) {
                         Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp)); Text("Search", maxLines = 1, softWrap = false)
+                    }
+                }
+                if (avatar.isNotEmpty()) {
+                    val picCtx = LocalContext.current
+                    val picScope = rememberCoroutineScope()
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = {
+                        picScope.launch {
+                            try {
+                                val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + avatar) }
+                                withContext(Dispatchers.IO) {
+                                    val name = "multiwa_profile_" + System.currentTimeMillis() + ".jpg"
+                                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                                        val values = android.content.ContentValues().apply {
+                                            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                                            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/MultiWA")
+                                        }
+                                        val uri = picCtx.contentResolver.insert(
+                                            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                            ?: throw Exception("save failed")
+                                        picCtx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                                    } else {
+                                        openFileBytes(picCtx, bytes, name, "image/jpeg")
+                                    }
+                                }
+                                android.widget.Toast.makeText(picCtx, "Profile picture saved to gallery", android.widget.Toast.LENGTH_SHORT).show()
+                            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                                android.widget.Toast.makeText(picCtx, "Could not save profile picture", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }, shape = RoundedCornerShape(999.dp)) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Download profile picture", maxLines = 1, softWrap = false)
                     }
                 }
                 Spacer(Modifier.height(24.dp))
