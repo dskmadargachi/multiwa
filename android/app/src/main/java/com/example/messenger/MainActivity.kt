@@ -44,6 +44,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +64,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -540,6 +545,70 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
     }
 }
 
+
+@Composable
+fun LinkifiedText(body: String, onOpenChat: (String) -> Unit) {
+    val ctx = LocalContext.current
+    var phoneChoice by remember { mutableStateOf<String?>(null) }
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(body, linkColor) {
+        buildAnnotatedString {
+            val regex = Regex("""(https?://[^\s]+|www\.[^\s]+)|((?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|\+\d{1,3}[\s-]?\d{6,14})""")
+            var last = 0
+            for (match in regex.findAll(body)) {
+                if (match.range.first > last) append(body.substring(last, match.range.first))
+                val text = match.value
+                val isLink = match.groups[1] != null
+                pushStringAnnotation(if (isLink) "URL" else "PHONE", text)
+                withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) { append(text) }
+                pop()
+                last = match.range.last + 1
+            }
+            if (last < body.length) append(body.substring(last))
+        }
+    }
+    ClickableText(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+        onClick = { offset ->
+            annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { ann ->
+                val u = if (ann.item.startsWith("www.")) "https://" + ann.item else ann.item
+                try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))) } catch (e: Exception) { }
+                return@ClickableText
+            }
+            annotated.getStringAnnotations("PHONE", offset, offset).firstOrNull()?.let { ann ->
+                phoneChoice = ann.item
+            }
+        }
+    )
+    val phone = phoneChoice
+    if (phone != null) {
+        val digits = phone.filter { it.isDigit() }
+        val intl = when {
+            digits.length == 10 -> "91" + digits
+            digits.length == 11 && digits.startsWith("0") -> "91" + digits.drop(1)
+            else -> digits
+        }
+        AlertDialog(
+            onDismissRequest = { phoneChoice = null },
+            title = { Text(phone) },
+            text = { Text("Call this number, or chat on WhatsApp in MultiWA?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    phoneChoice = null
+                    try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.parse("tel:+" + intl))) } catch (e: Exception) { }
+                }) { Text("Call") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { phoneChoice = null; onOpenChat(intl) }) { Text("Chat") }
+                    TextButton(onClick = { phoneChoice = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}, onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, chatTitle: String = "") {
@@ -629,8 +698,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         // Full text always: no maxLines, soft wrap, full bubble
                         // width. The old inline time row (text weight + meta)
                         // squeezed/clipped the text, visibly on tap.
-                        Text(m.body, softWrap = true,
-                            style = MaterialTheme.typography.bodyLarge)
+                        LinkifiedText(m.body, onOpenChat)
                     }
                 }
                 val rx = listOf(m.reaction, m.myReaction).filter { it.isNotEmpty() }.distinct()
