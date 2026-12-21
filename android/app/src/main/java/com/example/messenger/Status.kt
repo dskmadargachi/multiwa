@@ -136,7 +136,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     }
 
     val mine = items.filter { it.mine }
-    val others = items.filter { !it.mine }.groupBy { it.sender }.values.sortedByDescending { it.last().ts }
+    val others = items.filter { !it.mine }.groupBy { it.sender.ifBlank { it.title.ifBlank { "unknown" } } }.values.sortedByDescending { it.last().ts }
     val ctx = LocalContext.current
     var viewedTick by remember { mutableIntStateOf(0) }
     val viewedSenders = remember(account, viewedTick) {

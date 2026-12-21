@@ -959,11 +959,16 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
         }
     }
     val b = bmp
+    var showFull by remember(avatarKey) { mutableStateOf(false) }
+    if (showFull && avatarKey.isNotEmpty()) {
+        ImageViewerDialog(avatarKey, url, key, title = "Profile picture", onClose = { showFull = false })
+    }
     if (b != null) {
         Image(
             b.asImageBitmap(), contentDescription = "Profile picture",
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape)
+                .clickable(enabled = avatarKey.isNotEmpty()) { showFull = true }
         )
     } else {
         val (bg, fg) = avatarColors(number)
@@ -2493,7 +2498,9 @@ fun MessengerScreen() {
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (!inThread && tab == 2) {
+                if (!inThread && tab == 1 && cur != null) {
+                    StatusScreen(url, key, sel, accountName = cur.name)
+                } else if (!inThread && tab == 2) {
                     // Settings must work even with no account added.
                     BackupDialog(url, key, accountName = cur?.name ?: "", accountNumber = cur?.number ?: "",
                         onPrivacy = { showPrivacy = true },
@@ -2551,8 +2558,6 @@ fun MessengerScreen() {
                             )
                         }
                     }
-                } else if (!inThread && tab == 1) {
-                    StatusScreen(url, key, sel, accountName = cur.name)
                 } else if (!inThread) {
                     Column(Modifier.fillMaxSize()) {
                         SearchPill(query, { query = it })
