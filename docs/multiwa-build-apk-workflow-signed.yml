@@ -120,7 +120,7 @@ jobs:
             echo "ERROR: signing secrets missing. Add MULTIWA_KEYSTORE_BASE64, MULTIWA_KEYSTORE_PASSWORD, MULTIWA_KEY_ALIAS, MULTIWA_KEY_PASSWORD in repo Settings -> Secrets and variables -> Actions. Refusing to publish an unsigned/debug APK."
             exit 1
           fi
-          echo "$MULTIWA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/multiwa-release.keystore"
+          printf '%s' "$MULTIWA_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/multiwa-release.keystore"
           APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
           "$APKSIGNER" sign \
             --ks "$RUNNER_TEMP/multiwa-release.keystore" \
@@ -131,6 +131,7 @@ jobs:
             android/app/build/outputs/apk/release/app-release-unsigned.apk
           rm -f "$RUNNER_TEMP/multiwa-release.keystore"
           "$APKSIGNER" verify --print-certs multiwa.apk | tee /tmp/certs.txt
+          sha256sum multiwa.apk | tee multiwa.apk.sha256
           ls -lh multiwa.apk
 
       - if: failure()
