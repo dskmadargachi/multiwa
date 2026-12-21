@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
@@ -36,6 +37,21 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Chat
@@ -350,33 +366,116 @@ fun PollDialog(onSend: (String, List<String>, Boolean) -> Unit, onClose: () -> U
 // ------------------------------------------------------------------ groups
 
 @Composable
-fun NewGroupDialog(onCreate: (String, List<String>) -> Unit, onClose: () -> Unit) {
+fun NewGroupDialog(url: String, key: String, sel: Int, accountName: String = "",
+    onAccount: () -> Unit = {}, onCreate: (String, List<String>) -> Unit, onClose: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var numbers by remember { mutableStateOf("") }
-    val list = numbers.split(Regex("[,;\\s]+")).map { digitsOf(it) }.filter { it.length in 10..15 }
-    AlertDialog(
-        onDismissRequest = onClose,
-        icon = { Icon(Icons.Filled.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("New group") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Group name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    numbers, { numbers = it }, label = { Text("Phone numbers") }, minLines = 2,
-                    placeholder = { Text("9876543210, 9123456789") }, modifier = Modifier.fillMaxWidth()
-                )
-                Text("${list.size} valid number(s). People whose privacy settings block group invites cannot be added.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var contacts by remember(sel) { mutableStateOf<List<SyncedContact>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var filter by remember { mutableStateOf("") }
+    LaunchedEffect(sel) {
+        contacts = try { fetchSyncedContacts(url, key, sel) }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+    }
+    val typed = numbers.split(Regex("[,;\\s]+")).map { digitsOf(it) }.filter { it.length in 10..15 }
+    val all = (selected + typed).distinct()
+    val shown = contacts.filter {
+        filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) || it.number.contains(filter.trim())
+    }
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                DesignHeader("New Group", subtitle = "${all.size} of 1024 selected",
+                    accountName = accountName, onAccount = onAccount, onBack = onClose)
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(56.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.AddAPhoto, contentDescription = "Group photo",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    OutlinedTextField(name, { name = it }, label = { Text("Group subject") },
+                        singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f))
+                }
+                if (selected.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        selected.forEach { num ->
+                            val c = contacts.find { it.number == num }
+                            InputChip(selected = true, onClick = { selected = selected - num },
+                                label = { Text(c?.name ?: prettyNumber(num), maxLines = 1, softWrap = false) },
+                                trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp)) })
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                SearchPill(filter, { filter = it }, placeholder = "Search contacts")
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 96.dp)) {
+                    if (shown.isEmpty()) {
+                        item {
+                            Text("No synced contacts to pick. Add members by number below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                        }
+                    }
+                    items(shown, key = { it.number }) { c ->
+                        val isSel = c.number in selected
+                        Row(Modifier.fillMaxWidth().clickable {
+                                selected = if (isSel) selected - c.number else selected + c.number
+                            }.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(c.number, c.avatar, url, key, size = 48.dp, initials = initialsOf(c.name))
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(prettyNumber(c.number), style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(if (isSel) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                                contentDescription = if (isSel) "Selected" else "Not selected",
+                                tint = if (isSel) WaGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(26.dp))
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(start = 82.dp, end = 16.dp))
+                    }
+                    item {
+                        Column(Modifier.padding(16.dp)) {
+                            OutlinedTextField(
+                                numbers, { numbers = it }, label = { Text("Add by phone numbers") }, minLines = 2,
+                                placeholder = { Text("9876543210, 9123456789") },
+                                shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text("${all.size} member(s) selected. People whose privacy settings block group invites cannot be added.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(12.dp))
+                            Text("MultiWA · by rajeshshop.in", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = { TextButton(enabled = name.isNotBlank() && list.isNotEmpty(), onClick = { onCreate(name.trim(), list) }) { Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Create") } },
-        dismissButton = { TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
-    )
+            ExtendedFloatingActionButton(
+                onClick = { if (name.isNotBlank() && all.isNotEmpty()) onCreate(name.trim(), all) },
+                containerColor = if (name.isNotBlank() && all.isNotEmpty()) WaGreen else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = Color(0xFF002109), shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding()
+            ) {
+                Icon(Icons.Filled.Check, contentDescription = null)
+                Spacer(Modifier.width(8.dp)); Text("Create Group", maxLines = 1, softWrap = false)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClose: () -> Unit, onLeft: () -> Unit) {
+fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accountName: String = "", onAccount: () -> Unit = {}, mediaCount: Int = 0, onClose: () -> Unit, onLeft: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
@@ -389,6 +488,8 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
     var renameText by remember { mutableStateOf("") }
     var confirmLeave by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    var memberQuery by remember { mutableStateOf("") }
+    var showAdd by remember { mutableStateOf(false) }
 
     LaunchedEffect(reload) {
         try {
@@ -422,38 +523,93 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
     val me = data?.optString("me", "") ?: ""
     val people = data?.optJSONArray("participants") ?: JSONArray()
 
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(data?.optString("name", "Group") ?: "Group", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            DesignHeader("Group Info", accountName = accountName, onAccount = onAccount, onBack = onClose) {
                 if (meAdmin) IconButton(onClick = { renameText = data?.optString("name", "") ?: ""; renaming = true }) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Rename group")
+                    Icon(Icons.Filled.Edit, contentDescription = "Rename group", tint = topBarText())
                 }
             }
-            if (data == null && err.isEmpty()) Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-            val desc = data?.optString("desc", "") ?: ""
-            if (desc.isNotBlank()) Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Groups, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(48.dp))
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(data?.optString("name", "Group") ?: "Group", style = MaterialTheme.typography.headlineLarge,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text("Group · ${people.length()} participants", style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val desc = data?.optString("desc", "") ?: ""
+                if (desc.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(desc, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
+                if (data == null && err.isEmpty()) Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp))
+                if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
+                if (note.isNotEmpty()) Text(note, color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 12.dp))
+                Spacer(Modifier.height(16.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.PermMedia, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Media, links, and docs", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Text("$mediaCount", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
             if (data != null) {
-                Text("${people.length()} members", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                val rows = List(people.length()) { people.getJSONObject(it) }
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${people.length()} participants", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                }
+                SearchPill(memberQuery, { memberQuery = it }, placeholder = "Search participants")
+                if (meAdmin) {
+                    Row(Modifier.fillMaxWidth().clickable { showAdd = !showAdd }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(48.dp).clip(CircleShape).background(WaGreen),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.PersonAdd, contentDescription = null,
+                                tint = Color(0xFF002109), modifier = Modifier.size(24.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text("Add participants", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                val rows = List(people.length()) { people.getJSONObject(it) }.filter { p ->
+                    memberQuery.isBlank() || p.optString("name", "").contains(memberQuery, ignoreCase = true) ||
+                        p.optString("number").contains(memberQuery)
+                }
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(rows, key = { it.optString("number") }) { p ->
                         val num = p.optString("number")
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(num, "", url, key, size = 48.dp,
+                                initials = initialsOf(p.optString("name", "").ifBlank { num }))
+                            Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    (p.optString("name", "").ifBlank { "+$num" }) + if (num == me) " (you)" else "",
+                                    if (num == me) "You" + if (accountName.isNotBlank()) " ($accountName)" else ""
+                                    else p.optString("name", "").ifBlank { prettyNumber(num) },
+                                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
-                                if (p.optString("name", "").isNotBlank()) Text("+$num", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(prettyNumber(num), style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (p.optBoolean("admin", false)) Surface(color = KeptGreen, shape = RoundedCornerShape(6.dp)) {
-                                Text("Admin", style = MaterialTheme.typography.labelSmall, color = Color.White,
+                                Text("Group Admin", style = MaterialTheme.typography.labelSmall, color = Color.White,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                             }
                             if (meAdmin && num != me) {
@@ -480,7 +636,7 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                     }
                 }
 
-                if (meAdmin) {
+                if (meAdmin && showAdd) {
                     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             addNumber, { addNumber = it }, label = { Text("Add a member (phone number)") }, singleLine = true,
@@ -502,8 +658,19 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, onClos
                             note = "Invite link copied: $link"
                         }
                     }) { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Copy invite link") }
-                    TextButton(enabled = !busy, onClick = { confirmLeave = true }) { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Leave group", color = MaterialTheme.colorScheme.error) }
                 }
+                Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { confirmLeave = true }
+                    .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text("Exit group", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge)
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("MultiWA · by rajeshshop.in", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             }
         }
     }

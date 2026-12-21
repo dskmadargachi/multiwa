@@ -34,7 +34,7 @@ export const APP_KEY = 'local-app'
 export const RELAY_KEY = 'local-relay'
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
-const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing']
+const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
 const norm = (s) => {
   s = String(s || '').trim()
@@ -102,13 +102,19 @@ async function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/accounts') {
     return json({ accounts: db.accounts.slice().sort((a, b) => a.id - b.id).map((a) => {
       const state = a.relay_seen && now - a.relay_seen < LIVE_MS ? a.status : 'offline'
-      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick }
+      const meId = localCreds(a)?.me?.id || a.last_me_id || ''
+      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '',
+        number: String(meId).split('@')[0].split(':')[0].replace(/\D/g, ''),
+        unread: db.messages.filter((m) => m.account_id === a.id && m.direction === 'in' && !m.read_at && m.number !== 'status').length,
+        hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online,
+        read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick,
+        keep_deleted: a.keep_deleted !== false, keep_view_once: a.keep_view_once !== false }
     }) })
   }
   if (req.method === 'POST' && p === '/api/accounts') {
     const name = String(body.name || '').trim().slice(0, 40)
     if (!name) return json({ error: 'name required' }, 400)
-    const a = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, read_receipts: true, hide_double_tick: false }
+    const a = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, hide_last_seen: false, read_receipts: true, hide_double_tick: false, keep_deleted: true, keep_view_once: true }
     db.accounts.push(a); save()
     return json({ ok: true, id: a.id })
   }
@@ -136,7 +142,10 @@ async function handle(req, res, url, raw) {
       if (body.hide_online !== undefined) a.hide_online = !!body.hide_online
       if (body.read_receipts !== undefined) a.read_receipts = !!body.read_receipts
       if (body.hide_double_tick !== undefined) a.hide_double_tick = !!body.hide_double_tick
-      save(); return json({ ok: true, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick })
+      if (body.hide_last_seen !== undefined) a.hide_last_seen = !!body.hide_last_seen
+      if (body.keep_deleted !== undefined) a.keep_deleted = !!body.keep_deleted
+      if (body.keep_view_once !== undefined) a.keep_view_once = !!body.keep_view_once
+      save(); return json({ ok: true, hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_deleted: a.keep_deleted !== false, keep_view_once: a.keep_view_once !== false })
     }
     if (req.method === 'POST' && am[2]) {
       if (!['logout', 'restart'].includes(body.command)) return json({ error: 'bad command' }, 400)
@@ -514,7 +523,7 @@ async function handle(req, res, url, raw) {
       if (st.me) a.last_me_id = st.me
     }
     const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
-      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick }))
+      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_view_once: a.keep_view_once !== false }))
     for (const a of db.accounts) a.command = null
     for (const m of db.messages)
       if (m.direction === 'out' && m.status === 'sending' && m.updated_at < now - 120000) { m.status = 'pending'; m.updated_at = now }
@@ -636,7 +645,11 @@ async function handle(req, res, url, raw) {
     if (m) {
       if (body.kind === 'reaction') m.reaction = body.text ? String(body.text).slice(0, 8) : null
       else if (body.kind === 'edit') { m.body = String(body.text || '').slice(0, 4000); m.edited = 1 }
-      else if (body.kind === 'revoke') { m.deleted = 1 } // anti-delete: keep body/media locally
+      else if (body.kind === 'revoke') {
+        const accObj = accById(acc)
+        if (accObj && accObj.keep_deleted === false) { if (m.media_key) delMedia(m.media_key); db.messages = db.messages.filter((x) => x.id !== m.id) }
+        else m.deleted = 1 // anti-delete (default): keep body/media locally
+      }
       save()
     }
     return json({ ok: true })

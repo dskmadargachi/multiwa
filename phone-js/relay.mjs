@@ -151,14 +151,15 @@ async function applyPresence(id, s) {
   // privacy setting when the toggle actually changed: re-writing it on
   // every reconnect is needless account churn (and overrides a last-seen
   // choice the owner made in WhatsApp itself).
-  if (s.appliedHide !== s.hideOnline) {
+  const hideKey = (s.hideOnline ? '1' : '0') + (s.hideLastSeen ? '1' : '0')
+  if (s.appliedHide !== hideKey) {
     // Baileys 7.2.2 has NO updatePrivacySettings() - the old call was
     // silently skipped by its own guard, so last-seen never hid. The real
     // API is updateLastSeenPrivacy(value) / updateOnlinePrivacy(value).
     try {
-      await s.sock.updateLastSeenPrivacy(s.hideOnline ? 'none' : 'all')
+      await s.sock.updateLastSeenPrivacy(s.hideLastSeen ? 'none' : 'all')
       await s.sock.updateOnlinePrivacy(s.hideOnline ? 'match_last_seen' : 'all')
-      s.appliedHide = s.hideOnline
+      s.appliedHide = hideKey
       console.log(`[${id}] last-seen privacy -> ${s.hideOnline ? 'none (hidden)' : 'all'}`)
     } catch (e) {
       // Leave appliedHide unset so the next reconnect/toggle retries.
@@ -215,12 +216,14 @@ async function startSession(id, name, opts = {}) {
     // appliedHide starts false (= last-seen visible, WhatsApp default) so
     // first connect does NOT push updateLastSeenPrivacy('all') and undo a
     // hide choice made in WhatsApp itself / before a restore.
-    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0, appliedHide: false, logoutCount: 0 }
+    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, hideLastSeen: false, keepViewOnce: true, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0, appliedHide: '00', logoutCount: 0 }
     sessions.set(id, s)
   }
   // Apply the owner's toggles BEFORE connecting, so a hide-online account
   // is never briefly shown online at startup.
   if (opts.hideOnline !== undefined) s.hideOnline = !!opts.hideOnline
+  if (opts.hideLastSeen !== undefined) s.hideLastSeen = !!opts.hideLastSeen
+  if (opts.keepViewOnce !== undefined) s.keepViewOnce = opts.keepViewOnce !== false
   if (opts.readReceipts !== undefined) s.readReceipts = opts.readReceipts !== false
   if (opts.hideDoubleTick !== undefined) s.hideDoubleTick = !!opts.hideDoubleTick
   if (s.paused) { s.status = 'paused'; return } // restore in progress: do not touch auth folder
@@ -447,6 +450,7 @@ async function startSession(id, name, opts = {}) {
         // view-once: unwrap() already exposed media; it is downloaded + saved
         // locally below and never deleted after viewing (repeat viewing)
         if (m.message.viewOnceMessage || m.message.viewOnceMessageV2 || msg.imageMessage?.viewOnce || msg.videoMessage?.viewOnce) payload.view_once = true
+        const keepViewOnce = sessions.get(String(id))?.keepViewOnce !== false // default ON: kept permanently
         const lm = msg.locationMessage, cm = msg.contactMessage || msg.contactsArrayMessage?.contacts?.[0]
         const pc = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3
         if (lm) {
@@ -459,7 +463,10 @@ async function startSession(id, name, opts = {}) {
           payload.media_type = 'poll'
           payload.body = JSON.stringify({ q: pc.name || '', options: (pc.options || []).map((o) => o.optionName), multi: pc.selectableOptionsCount !== 1 })
         }
-        if (kindKey) {
+        if (kindKey && payload.view_once && !keepViewOnce) {
+          payload.media_type = MEDIA_KINDS[kindKey]
+          if (!payload.body) payload.body = 'View-once media (not kept)'
+        } else if (kindKey) {
           const info = msg[kindKey]
           payload.media_type = MEDIA_KINDS[kindKey]
           payload.media_mime = info.mimetype || 'application/octet-stream'
@@ -612,6 +619,15 @@ async function doCommand(c) {
       } catch { /* about text not available */ }
       return { number: meNum, name: sock.user?.name || '', about }
     }
+    case 'contact_about': {
+      let about = ''
+      try {
+        const st = await sock.fetchStatus(toJid(p.number))
+        about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
+        if (typeof about !== 'string') about = ''
+      } catch { /* about text not available */ }
+      return { about }
+    }
     case 'profile_name': await sock.updateProfileName(String(p.name || '').trim().slice(0, 25)); return {}
     case 'profile_status': await sock.updateProfileStatus(String(p.text || '').slice(0, 139)); return {}
     case 'profile_picture': {
@@ -748,16 +764,18 @@ while (true) {
         // fights the restore.
         if (a.command === 'pause') {
           sessions.set(id, { sock: null, status: 'paused', qr: null, stopped: false, paused: true, name: a.name,
-            hideOnline: !!a.hide_online, readReceipts: a.read_receipts !== false, hideDoubleTick: !!a.hide_double_tick,
-            error: '', attempts: 0, appliedHide: false, logoutCount: 0 })
+            hideOnline: !!a.hide_online, hideLastSeen: !!a.hide_last_seen, keepViewOnce: a.keep_view_once !== false, readReceipts: a.read_receipts !== false, hideDoubleTick: !!a.hide_double_tick,
+            error: '', attempts: 0, appliedHide: '00', logoutCount: 0 })
           continue
         }
-        startSession(id, a.name, { hideOnline: a.hide_online, readReceipts: a.read_receipts, hideDoubleTick: a.hide_double_tick }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue
+        startSession(id, a.name, { hideOnline: a.hide_online, hideLastSeen: a.hide_last_seen, keepViewOnce: a.keep_view_once !== false, readReceipts: a.read_receipts, hideDoubleTick: a.hide_double_tick }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue
       }
       s.name = a.name
       const hide = !!a.hide_online
+      const hideSeen = !!a.hide_last_seen
       const hideTick = !!a.hide_double_tick
-      if (s.hideOnline !== hide || s.hideDoubleTick !== hideTick) { s.hideOnline = hide; s.hideDoubleTick = hideTick; applyPresence(id, s) }
+      s.keepViewOnce = a.keep_view_once !== false
+      if (s.hideOnline !== hide || s.hideLastSeen !== hideSeen || s.hideDoubleTick !== hideTick) { s.hideOnline = hide; s.hideLastSeen = hideSeen; s.hideDoubleTick = hideTick; applyPresence(id, s) }
       s.readReceipts = a.read_receipts !== false
       if (a.command === 'logout') {
         if (s.status === 'online' && s.sock) s.sock.logout().catch(() => {}) // close handler wipes auth, fresh QR

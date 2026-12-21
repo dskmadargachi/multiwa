@@ -10,12 +10,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -244,4 +254,137 @@ fun ContactsDialog(
             }
         }
     )
+}
+
+// ------------------------------------------------------------------ Select contact (Stitch)
+@Composable
+fun SelectContactScreen(
+    url: String, key: String, sel: Int, accountName: String,
+    onAccount: () -> Unit, onBack: () -> Unit,
+    onPick: (number: String, name: String) -> Unit,
+    onNewGroup: () -> Unit, onBroadcast: () -> Unit,
+    onMessageNumber: (String) -> Unit, checking: Boolean = false
+) {
+    var contacts by remember(sel) { mutableStateOf<List<SyncedContact>?>(null) }
+    var filter by remember { mutableStateOf("") }
+    var showNumber by remember { mutableStateOf(false) }
+    var numberText by remember { mutableStateOf("") }
+    LaunchedEffect(sel) {
+        contacts = try { fetchSyncedContacts(url, key, sel) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { emptyList() }
+    }
+    val list = contacts ?: emptyList()
+    val shown = list.filter {
+        filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) || it.number.contains(filter.trim())
+    }
+    androidx.compose.material3.Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            DesignHeader("Select contact",
+                subtitle = if (contacts == null) "Loading…" else "${list.size} contacts",
+                accountName = accountName, onAccount = onAccount, onBack = onBack)
+            SearchPill(filter, { filter = it })
+            LazyColumn(Modifier.weight(1f)) {
+                item {
+                    @Composable
+                    fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+                                  sub: String = "", act: () -> Unit) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { act() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(WaGreen),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(icon, contentDescription = null,
+                                    tint = androidx.compose.ui.graphics.Color(0xFF002109),
+                                    modifier = Modifier.size(24.dp))
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column {
+                                Text(label, style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold)
+                                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    ActionRow(Icons.Filled.GroupAdd, "New group") { onNewGroup() }
+                    ActionRow(Icons.Filled.Campaign, "New broadcast") { onBroadcast() }
+                    ActionRow(Icons.Filled.Dialpad, "Message a number",
+                        "Start chat without saving contact") { showNumber = !showNumber }
+                    if (showNumber) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            OutlinedTextField(
+                                numberText, { numberText = it.filter { c -> c.isDigit() }.take(15) },
+                                singleLine = true, label = { Text("Mobile number") },
+                                placeholder = { Text("9876543210") },
+                                supportingText = { Text("10-digit number: +91 is added automatically") },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            androidx.compose.material3.Button(
+                                enabled = !checking && numberText.length >= 10,
+                                onClick = { onMessageNumber(numberText) },
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = WaGreen,
+                                    contentColor = androidx.compose.ui.graphics.Color(0xFF002109))
+                            ) {
+                                Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (checking) "Checking..." else "Start chat",
+                                    maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Text("Contacts on WhatsApp", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    if (contacts == null) {
+                        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                            Spacer(Modifier.width(12.dp)); Text("Loading contacts…")
+                        }
+                    } else if (list.isEmpty()) {
+                        Text(EMPTY_CONTACTS_TEXT, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp))
+                    } else if (shown.isEmpty()) {
+                        Text("No contacts match \"$filter\".", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                }
+                items(shown, key = { it.number }) { c ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onPick(c.number, c.name) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(c.number, c.avatar, url, key, size = 48.dp, initials = initialsOf(c.name))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(prettyNumber(c.number), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(start = 82.dp, end = 16.dp))
+                }
+            }
+        }
+    }
 }

@@ -32,6 +32,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape as StatusRoundedShape
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -102,7 +109,7 @@ private fun parseStatus(j: JSONObject): StatusItem {
 // ------------------------------------------------------------------ the Status tab
 
 @Composable
-fun StatusScreen(url: String, key: String, account: Int) {
+fun StatusScreen(url: String, key: String, account: Int, accountName: String = "") {
     val scope = rememberCoroutineScope()
     var items by remember(account) { mutableStateOf(listOf<StatusItem>()) }
     var error by remember { mutableStateOf("") }
@@ -129,6 +136,23 @@ fun StatusScreen(url: String, key: String, account: Int) {
 
     val mine = items.filter { it.mine }
     val others = items.filter { !it.mine }.groupBy { it.sender }.values.sortedByDescending { it.last().ts }
+    val ctx = LocalContext.current
+    var viewedTick by remember { mutableIntStateOf(0) }
+    val viewedSenders = remember(account, viewedTick) {
+        ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
+            .getStringSet("viewed_status_$account", emptySet()) ?: emptySet()
+    }
+    val recent = others.filter { it.first().sender !in viewedSenders }
+    val viewed = others.filter { it.first().sender in viewedSenders }
+    fun openStatus(list: List<StatusItem>) {
+        viewing = list
+        if (!list.first().mine) {
+            val prefs = ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
+            val set = (prefs.getStringSet("viewed_status_$account", emptySet()) ?: emptySet()) + list.first().sender
+            prefs.edit().putStringSet("viewed_status_$account", set).apply()
+            viewedTick++
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
@@ -148,8 +172,8 @@ fun StatusScreen(url: String, key: String, account: Int) {
                                 .border(2.dp, if (mine.isEmpty()) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.DonutLarge, contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                            Text(initialsOf(accountName.ifBlank { "My status" }),
+                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 18.sp)
                         }
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape)
@@ -165,7 +189,7 @@ fun StatusScreen(url: String, key: String, account: Int) {
                     Column {
                         Text("My status", fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (mine.isEmpty()) "Tap to add a status update"
+                            if (mine.isEmpty()) "Tap to add status update"
                             else "${mine.size} update" + (if (mine.size > 1) "s" else "") + " - " + statusTime.format(Date(mine.last().ts)) +
                                 (if (mine.last().state == "pending" || mine.last().state == "sending") " (sending)" else "") +
                                 (if (mine.last().state == "failed") " (failed)" else ""),
@@ -191,34 +215,31 @@ fun StatusScreen(url: String, key: String, account: Int) {
                         modifier = Modifier.fillMaxWidth())
                 }
             }
-            items(others, key = { it.first().sender }) { list ->
-                val first = list.last()
-                Row(
-                    Modifier.fillMaxWidth().clickable { viewing = list }.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(Modifier.border(2.5.dp, WaGreen, CircleShape).padding(3.dp)) {
-                        Avatar(first.sender, first.avatar, url, key, 48.dp, initials = first.title.removePrefix("+").take(1).uppercase())
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text(first.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${list.size} update" + (if (list.size > 1) "s" else "") + " - " + statusTime.format(Date(first.ts)),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            items(recent, key = { "r" + it.first().sender }) { list ->
+                StatusRow(list, url, key, viewed = false) { openStatus(list) }
+            }
+            if (viewed.isNotEmpty()) {
+                item {
+                    Text("Viewed updates", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.padding(start = 86.dp, end = 16.dp))
+                items(viewed, key = { "v" + it.first().sender }) { list ->
+                    StatusRow(list, url, key, viewed = true) { openStatus(list) }
+                }
             }
         }
-        FloatingActionButton(
-            onClick = { posting = true },
-            containerColor = fabColor(), contentColor = Color(0xFF002109),
-            shape = CircleShape,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(56.dp)
-        ) { Icon(Icons.Filled.Edit, contentDescription = "New status", modifier = Modifier.size(26.dp)) }
+        Column(Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            FloatingActionButton(
+                onClick = { posting = true },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = CircleShape, modifier = Modifier.size(48.dp)
+            ) { Icon(Icons.Filled.Edit, contentDescription = "Write status", modifier = Modifier.size(22.dp)) }
+            GreenFab(Icons.Filled.PhotoCamera, "Add status photo", onClick = { posting = true })
+        }
     }
 
     val deleteStatus: (StatusItem) -> Unit = { item ->
@@ -234,15 +255,43 @@ fun StatusScreen(url: String, key: String, account: Int) {
         }
     }
     viewing?.let { list ->
-        StatusViewerDialog(list, url, key, onDelete = if (list.first().mine) deleteStatus else null, onClose = { viewing = null })
+        StatusViewerDialog(list, url, key, account,
+            onDelete = if (list.first().mine) deleteStatus else null, onClose = { viewing = null })
     }
     if (posting) PostStatusDialog(url, key, account, onDone = { posting = false; tick++ }, onClose = { posting = false })
 }
 
+@Composable
+private fun StatusRow(list: List<StatusItem>, url: String, key: String, viewed: Boolean, onClick: () -> Unit) {
+    val first = list.last()
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.border(2.5.dp, if (viewed) MaterialTheme.colorScheme.outlineVariant else WaGreen, CircleShape).padding(3.dp)) {
+            Avatar(first.sender, first.avatar, url, key, 48.dp, initials = initialsOf(first.title.removePrefix("+")))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(first.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${list.size} update" + (if (list.size > 1) "s" else "") + " - " + statusTime.format(Date(first.ts)),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+        modifier = Modifier.padding(start = 86.dp, end = 16.dp))
+}
+
+@Composable
+private fun StatusScreenTailUnused() {}
+
 // ------------------------------------------------------------------ viewer (story style)
 
 @Composable
-fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, onDelete: ((StatusItem) -> Unit)?, onClose: () -> Unit) {
+fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account: Int = 0, onDelete: ((StatusItem) -> Unit)?, onClose: () -> Unit) {
     var index by remember { mutableIntStateOf(0) }
     val item = list[index.coerceIn(0, list.size - 1)]
     fun next() { if (index < list.size - 1) index++ else onClose() }
@@ -279,13 +328,60 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, onDelet
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White) }
+                    IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                    Avatar(item.sender.ifBlank { item.title }, item.avatar, url, key, 40.dp, initials = initialsOf(item.title.removePrefix("+")))
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(if (item.mine) "My status" else item.title, color = Color.White, fontWeight = FontWeight.SemiBold)
                         Text(statusTime.format(Date(item.ts)), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium)
                     }
                     if (onDelete != null) {
                         IconButton(onClick = { onDelete(item) }) { Icon(Icons.Filled.Delete, contentDescription = "Delete status", tint = Color.White) }
+                    }
+                }
+            }
+            if (!item.mine && item.sender.isNotBlank() && account != 0) {
+                var reply by remember(item.sender) { mutableStateOf("") }
+                var sent by remember(item.sender) { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                Row(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .navigationBarsPadding().imePadding().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        reply, { reply = it }, singleLine = true,
+                        placeholder = { Text(if (sent) "Reply sent" else "Reply to status…", color = Color.White.copy(alpha = 0.7f)) },
+                        shape = StatusRoundedShape(999.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.Black.copy(alpha = 0.45f),
+                            unfocusedContainerColor = Color.Black.copy(alpha = 0.45f),
+                            focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color.White.copy(alpha = 0.5f),
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.5f),
+                            cursorColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        Modifier.size(52.dp).clip(CircleShape).background(WaGreen)
+                            .clickable(enabled = reply.isNotBlank()) {
+                                val text = reply; reply = ""
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            call(url, key, "POST", "/api/messages",
+                                                JSONObject().put("account", account).put("number", item.sender).put("message", text))
+                                        }
+                                        sent = true
+                                    } catch (e: CancellationException) { throw e } catch (e: Exception) { reply = text }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send reply",
+                            tint = Color(0xFF002109), modifier = Modifier.size(24.dp))
                     }
                 }
             }

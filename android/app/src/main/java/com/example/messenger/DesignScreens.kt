@@ -1,0 +1,411 @@
+package com.example.messenger
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+// Stitch design (v1.14): shared pieces so every screen matches the design
+// element-for-element: teal/dark header 64dp, account pill on every screen,
+// 16dp page margin, 12dp cards, pill search/buttons, green FAB/badges.
+
+fun initialsOf(name: String): String {
+    val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return when {
+        parts.isEmpty() -> "M"
+        parts.size == 1 -> parts[0].take(2).uppercase()
+        else -> (parts[0].take(1) + parts[1].take(1)).uppercase()
+    }
+}
+
+fun prettyNumber(number: String): String {
+    val d = number.filter { it.isDigit() }
+    return if (d.length == 12 && d.startsWith("91")) "+91 " + d.substring(2, 7) + " " + d.substring(7)
+    else if (d.isEmpty()) "" else "+$d"
+}
+
+@Composable
+fun DesignHeader(
+    title: String,
+    subtitle: String = "",
+    accountName: String = "",
+    onAccount: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
+    forumIcon: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
+            .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = topBarText())
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        if (forumIcon) {
+            Icon(Icons.Filled.Forum, contentDescription = null, tint = topBarText(), modifier = Modifier.size(26.dp))
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = topBarText(), style = MaterialTheme.typography.headlineLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotEmpty()) Text(subtitle, color = topBarText().copy(alpha = 0.85f),
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (accountName.isNotEmpty() && onAccount != null) {
+            AccountPill(accountName, onAccount)
+            Spacer(Modifier.width(4.dp))
+        }
+        actions()
+    }
+}
+
+@Composable
+fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String = "Search") {
+    OutlinedTextField(
+        value, onValue, singleLine = true,
+        placeholder = { Text(placeholder) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (value.isNotEmpty()) {
+            { IconButton(onClick = { onValue("") }) { Icon(Icons.Filled.Close, contentDescription = "Clear search") } }
+        } else null,
+        shape = RoundedCornerShape(999.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
+        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+fun UnreadBadge(count: Int) {
+    if (count <= 0) return
+    Box(
+        Modifier.defaultMinSize(minWidth = 20.dp, minHeight = 20.dp).clip(CircleShape)
+            .background(WaGreen).padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(if (count > 99) "99+" else count.toString(), color = Color(0xFF002109),
+            fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun GreenFab(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    FloatingActionButton(
+        onClick = onClick, containerColor = WaGreen, contentColor = Color(0xFF002109),
+        shape = RoundedCornerShape(16.dp), modifier = modifier.size(56.dp)
+    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp)) }
+}
+
+// ---------------------------------------------------------------- Privacy
+@Composable
+fun PrivacyScreen(
+    account: Acc,
+    onToggle: (String, Boolean) -> Unit,
+    onAccount: () -> Unit,
+    onBack: () -> Unit
+) {
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            DesignHeader("Privacy", accountName = account.name, onAccount = onAccount, onBack = onBack)
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Privacy controls apply to the active account (${account.name}).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                val rows = listOf(
+                    Triple("Hide online", "Others will not see when you are online", account.hideOnline to "hide_online"),
+                    Triple("Hide last seen", "Prevent contacts from seeing your last active time", account.hideLastSeen to "hide_last_seen"),
+                    Triple("Hide read receipts (blue tick)", "Others will not see blue ticks when you read messages", (!account.readReceipts) to "hide_read"),
+                    Triple("Hide double tick", "Show only a single tick until you reply", account.hideDoubleTick to "hide_double_tick"),
+                    Triple("Keep deleted messages", "Save messages permanently even after the sender deletes them", account.keepDeleted to "keep_deleted"),
+                    Triple("Keep view-once media", "Keep view-once photos and videos permanently with a Kept badge", account.keepViewOnce to "keep_view_once")
+                )
+                rows.forEach { (title, sub, state) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.bodyLarge)
+                            Text(sub, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(checked = state.first, onCheckedChange = { v ->
+                            if (state.second == "hide_read") onToggle("read_receipts", !v)
+                            else onToggle(state.second, v)
+                        })
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Hide double tick works from this app; your main WhatsApp phone can still show the double tick.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Engine Log
+@Composable
+fun LogScreen(statusText: String, accountName: String, onAccount: () -> Unit, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var refresh by remember { mutableIntStateOf(0) }
+    var copied by remember { mutableStateOf(false) }
+    val logText = remember(refresh) {
+        "MultiWA v" + currentVersion(ctx).second + "\n" + statusText + "\n\n" + LogUtil.logTail(ctx)
+    }
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            DesignHeader("Engine Log", accountName = accountName, onAccount = onAccount, onBack = onBack)
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { clipboard.setText(AnnotatedString(logText)); copied = true },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text(if (copied) "Copied" else "Copy Log", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(onClick = { refresh++; copied = false }, shape = RoundedCornerShape(999.dp)) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text("Refresh", maxLines = 1, softWrap = false)
+                }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp).padding(bottom = 16.dp)
+            ) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(logText, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp,
+                        modifier = Modifier.padding(12.dp).verticalScroll(rememberScrollState()))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Contact info
+@Composable
+fun ContactInfoScreen(
+    url: String, key: String, account: Int, accountName: String,
+    number: String, name: String, avatar: String, msgs: List<Msg>,
+    onAccount: () -> Unit, onBack: () -> Unit, onMessage: () -> Unit, onSearch: () -> Unit,
+    onBlock: (Boolean) -> Unit, onDisappearing: (Int) -> Unit
+) {
+    var about by remember(number) { mutableStateOf("") }
+    var aboutLoaded by remember(number) { mutableStateOf(false) }
+    var showDisappearing by remember { mutableStateOf(false) }
+    var confirmBlock by remember { mutableStateOf(false) }
+    val media = msgs.filter { it.mediaKey.isNotEmpty() }
+    val title = convTitle(number, name)
+    LaunchedEffect(number) {
+        try {
+            val r = runCommand(url, key, account, "contact_about", JSONObject().put("number", number))
+            about = r.optString("about", "")
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* about unavailable */ }
+        aboutLoaded = true
+    }
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            DesignHeader("Contact info", accountName = accountName, onAccount = onAccount, onBack = onBack)
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(number, avatar, url, key, size = 96.dp, initials = initialsOf(title))
+                Spacer(Modifier.height(12.dp))
+                Text(title, style = MaterialTheme.typography.headlineLarge)
+                Text(prettyNumber(number), fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onMessage, shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                        Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Message", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = onSearch, shape = RoundedCornerShape(999.dp)) {
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Search", maxLines = 1, softWrap = false)
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    Text("About", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Text(if (!aboutLoaded) "Loading…" else about.ifBlank { "Hey there! I am using WhatsApp." },
+                        style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(20.dp))
+                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.PermMedia, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Media, links, and docs", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Text("${media.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (media.isNotEmpty()) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            media.takeLast(12).reversed().forEach { m ->
+                                Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center) {
+                                    MediaView(m, url, key)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth().clickable { showDisappearing = true }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Disappearing messages", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth().clickable { confirmBlock = true }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Block $title", color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(Modifier.fillMaxWidth().clickable { onBlock(false) }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(14.dp))
+                        Text("Unblock $title", style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+    if (showDisappearing) {
+        AlertDialog(onDismissRequest = { showDisappearing = false },
+            icon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Disappearing messages") },
+            text = {
+                Column {
+                    TextButton(onClick = { showDisappearing = false; onDisappearing(86400) }) { Text("24 hours") }
+                    TextButton(onClick = { showDisappearing = false; onDisappearing(0) }) { Text("Off") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDisappearing = false }) { Text("Cancel") } })
+    }
+    if (confirmBlock) {
+        AlertDialog(onDismissRequest = { confirmBlock = false },
+            icon = { Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Block $title?") },
+            text = { Text("Blocked contacts cannot message or call you on WhatsApp.") },
+            confirmButton = { TextButton(onClick = { confirmBlock = false; onBlock(true) }) {
+                Text("Block", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmBlock = false }) { Text("Cancel") } })
+    }
+}
+
+// ---------------------------------------------------------------- Groups list
+@Composable
+fun GroupListScreen(
+    convs: List<Conv>, url: String, key: String, accountName: String,
+    onAccount: () -> Unit, onBack: () -> Unit, onOpen: (Conv) -> Unit, onNewGroup: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableIntStateOf(0) } // 0 All, 1 Unread
+    val groups = convs.filter { isGroup(it.number) }
+    val shown = groups.filter {
+        (filter == 0 || it.unread > 0) &&
+            (query.isBlank() || convTitle(it.number, it.name).contains(query, ignoreCase = true) ||
+                it.body.contains(query, ignoreCase = true))
+    }.sortedByDescending { it.ts }
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                DesignHeader("Groups", accountName = accountName, onAccount = onAccount, onBack = onBack)
+                SearchPill(query, { query = it })
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = filter == 0, onClick = { filter = 0 },
+                        label = { Text("All (${groups.size})", maxLines = 1, softWrap = false) })
+                    FilterChip(selected = filter == 1, onClick = { filter = 1 },
+                        label = { Text("Unread (${groups.count { it.unread > 0 }})", maxLines = 1, softWrap = false) })
+                }
+                if (shown.isEmpty()) {
+                    EmptyState(Icons.Filled.Groups, "No groups yet",
+                        "Groups on this account will appear here. Tap New Group to create one.",
+                        modifier = Modifier.fillMaxWidth())
+                } else {
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(shown, key = { it.number }) { c ->
+                            ConvRow(c, url, key, onLong = {}) { onOpen(c) }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(start = 82.dp, end = 16.dp))
+                        }
+                    }
+                }
+                Text("MultiWA · by rajeshshop.in", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp))
+            }
+            ExtendedFloatingActionButton(
+                onClick = onNewGroup, containerColor = WaGreen, contentColor = Color(0xFF002109),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding()
+            ) {
+                Icon(Icons.Filled.GroupAdd, contentDescription = null)
+                Spacer(Modifier.width(8.dp)); Text("New Group", maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}

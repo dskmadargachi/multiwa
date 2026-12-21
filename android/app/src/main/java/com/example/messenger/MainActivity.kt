@@ -106,6 +106,18 @@ import androidx.compose.material.icons.filled.TimerOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.StickyNote2
+import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -146,7 +158,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.Calendar
 
-data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "")
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true)
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
@@ -339,7 +351,7 @@ fun AccountPill(name: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(26.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
-            Text(name.trim().take(2).uppercase().ifEmpty { "M" }, color = Color(0xFF002109),
+            Text(initialsOf(name), color = Color(0xFF002109),
                 fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(6.dp))
@@ -529,7 +541,7 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}) {
+fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}, onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, chatTitle: String = "") {
     val out = m.dir == "out"
     // WhatsApp draws a small "tail" on the top corner on the sender's side
     val shape = RoundedCornerShape(
@@ -612,7 +624,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                 } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
                     SpecialCard(m, onOpenChat)
                 } else {
-                    if (m.mediaKey.isNotEmpty()) MediaView(m, url, key)
+                    if (m.mediaKey.isNotEmpty()) MediaView(m, url, key, chatTitle, onForward, onDeleteMsg)
                     if (m.body.isNotEmpty() && inlineMeta) {
                         // like WhatsApp: the time sits at the end of the last line of the text
                         Row(verticalAlignment = Alignment.Bottom) {
@@ -646,7 +658,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
 
 
 @Composable
-fun MediaView(m: Msg, url: String, key: String) {
+fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var bmp by remember(m.mediaKey) { mutableStateOf(imageCache.get(m.mediaKey)) }
@@ -720,7 +732,7 @@ fun MediaView(m: Msg, url: String, key: String) {
             }
         }
     }
-    if (viewer) ImageViewerDialog(m.mediaKey, url, key) { viewer = false }
+    if (viewer) ImageViewerDialog(m.mediaKey, url, key, title = chatTitle, subtitle = dayLabel(m.ts) + ", " + timeFmt.format(Date(m.ts)), caption = m.body, onForward = { viewer = false; onForward() }, onDelete = { viewer = false; onDeleteMsg() }) { viewer = false }
     if (video) VideoPlayerDialog(m.mediaKey, m.mediaMime, url, key) { video = false }
 }
 
@@ -731,28 +743,59 @@ fun Composer(
     attachment: String, onAttach: () -> Unit, onClearAttach: () -> Unit,
     canSend: Boolean, onSend: () -> Unit,
     barLabel: String = "", onClearBar: () -> Unit = {},
-    recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {}
+    recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {},
+    onCamera: () -> Unit = {}
 ) {
+    val ctx = LocalContext.current
     var showQuick by remember { mutableStateOf(false) }
+    var quickVersion by remember { mutableIntStateOf(0) }
+    val quickReplies = remember(quickVersion) { loadQuickReplies(ctx) }
     if (showQuick) QuickRepliesDialog(
         onPick = { reply ->
             onText(if (text.isBlank()) reply else text.trimEnd() + " " + reply)
-            showQuick = false
+            showQuick = false; quickVersion++
         },
-        onClose = { showQuick = false }
+        onClose = { showQuick = false; quickVersion++ }
     )
     Surface(color = chatBg()) {
         Column(
-            Modifier.navigationBarsPadding().imePadding().padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.navigationBarsPadding().imePadding().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // Quick-reply chips row (design: above the composer)
+            if (!showNumber) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    quickReplies.forEach { reply ->
+                        Surface(color = inBubble(), shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.clickable {
+                                onText(if (text.isBlank()) reply else text.trimEnd() + " " + reply)
+                            }) {
+                            Text(reply, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 180.dp))
+                        }
+                    }
+                    Surface(color = inBubble(), shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.clickable { showQuick = true }) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (quickReplies.isEmpty()) "Add quick reply" else "Quick replies",
+                                style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
             if (showNumber) OutlinedTextField(
                 number, onNumber,
                 singleLine = true,
                 label = { Text("To") },
                 placeholder = { Text("9876543210") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.fillMaxWidth()
             )
             if (barLabel.isNotEmpty()) {
@@ -765,7 +808,7 @@ fun Composer(
                 }
             }
             if (recording) {
-                Surface(color = inBubble(), shape = RoundedCornerShape(14.dp), shadowElevation = 2.dp) {
+                Surface(color = inBubble(), shape = RoundedCornerShape(12.dp), shadowElevation = 2.dp) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
                         Spacer(Modifier.width(10.dp))
@@ -786,27 +829,36 @@ fun Composer(
                 OutlinedTextField(
                     text, onText,
                     placeholder = { Text(if (attachment.isNotEmpty()) "Caption (optional)" else "Message") },
+                    leadingIcon = {
+                        IconButton(onClick = { showQuick = true }) {
+                            Icon(Icons.Filled.EmojiEmotions, contentDescription = "Quick replies",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
                     trailingIcon = {
                         Row {
-                            IconButton(onClick = { showQuick = true }) {
-                                Icon(Icons.Filled.Bolt, contentDescription = "Quick replies")
+                            IconButton(onClick = onAttach) {
+                                Icon(Icons.Filled.AttachFile, contentDescription = "Attach",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = onAttach) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach") }
+                            IconButton(onClick = onCamera) {
+                                Icon(Icons.Filled.PhotoCamera, contentDescription = "Camera",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     },
                     maxLines = 5,
-                    shape = RoundedCornerShape(26.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = inBubble(), unfocusedContainerColor = inBubble(),
                         focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
                     ),
-                    modifier = Modifier.weight(1f).shadow(2.dp, RoundedCornerShape(26.dp))
+                    modifier = Modifier.weight(1f).shadow(2.dp, RoundedCornerShape(999.dp))
                 )
                 if (canRecord || recording) {
                     Box(
                         Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
-                            .background(if (recording) Brush.linearGradient(listOf(Color(0xFFD32F2F), Color(0xFFB71C1C)))
-                                        else Brush.linearGradient(listOf(WaGreen, WaGreen)))
+                            .background(if (recording) Color(0xFFD32F2F) else WaGreen)
                             .clickable { onMic() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -816,8 +868,7 @@ fun Composer(
                 } else
                 Box(
                     Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
-                        .background(if (canSend) Brush.linearGradient(listOf(WaGreen, WaGreen))
-                                    else Brush.linearGradient(listOf(Color(0xFF9DB2B9), Color(0xFF9DB2B9))))
+                        .background(if (canSend) WaGreen else Color(0xFF9DB2B9))
                         .clickable(enabled = canSend) { onSend() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -875,7 +926,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(c.number, c.avatar, url, key, size = 48.dp,
-            initials = if (c.name.isNotBlank()) c.name.take(1).uppercase() else if (isGroup(c.number)) "G" else c.number.takeLast(2))
+            initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -975,48 +1026,15 @@ fun BrandMark(size: Dp = 24.dp) {
 }
 
 @Composable
-fun LogDialog(statusText: String, onClose: () -> Unit) {
-    val ctx = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var refresh by remember { mutableIntStateOf(0) }
-    var copied by remember { mutableStateOf(false) }
-    val logText = remember(refresh) { "MultiWA v" + currentVersion(ctx).second + "\n" + statusText + "\n\n" + LogUtil.logTail(ctx) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Engine log") },
-        text = {
-            Column {
-                Text(statusText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp)) {
-                    SelectionContainer {
-                        Text(logText, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp, lineHeight = 15.sp,
-                            modifier = Modifier.verticalScroll(rememberScrollState()))
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { clipboard.setText(AnnotatedString(logText)); copied = true }) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (copied) "Copied" else "Copy log")
-            }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { refresh++; copied = false }) { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Refresh") }
-                TextButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") }
-            }
-        }
-    )
+fun LogDialog(statusText: String, accountName: String = "", onAccount: () -> Unit = {}, onClose: () -> Unit) {
+    LogScreen(statusText, accountName, onAccount, onClose)
 }
 
 @Composable
-fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: () -> Unit = {},
-    onPin: () -> Unit = {}, onProfile: () -> Unit = {}, onUpdate: () -> Unit = {},
-    onClose: () -> Unit) { // Settings screen (server backup + API key)
+fun BackupDialog(url: String, key: String, accountName: String = "", accountNumber: String = "",
+    onPrivacy: () -> Unit = {}, onPin: () -> Unit = {}, onProfile: () -> Unit = {},
+    onUpdate: () -> Unit = {}, onSwitch: () -> Unit = {}, onLog: () -> Unit = {},
+    onClose: () -> Unit = {}) { // Settings screen (Stitch: profile, Privacy, PIN, Server backup, update, footer)
     val settingsCtx = LocalContext.current
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf(true) }
@@ -1122,30 +1140,50 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
         } } catch (e: Exception) { status = e.message ?: "Save failed" } }
     }
     LaunchedEffect(Unit) { refresh() }
-    AlertDialog(
-        onDismissRequest = onClose,
-        icon = { Icon(Icons.Filled.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("Settings") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var settingsMenu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        DesignHeader("Settings", accountName = accountName, onAccount = onSwitch) {
+            Box {
+                IconButton(onClick = { settingsMenu = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText())
+                }
+                DropdownMenu(expanded = settingsMenu, onDismissRequest = { settingsMenu = false }) {
+                    DropdownMenuItem(text = { Text("Accounts") }, onClick = { settingsMenu = false; onSwitch() },
+                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                    DropdownMenuItem(text = { Text("Log") }, onClick = { settingsMenu = false; onLog() },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                    DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(settingsCtx).second + ")") },
+                        onClick = { settingsMenu = false; onUpdate() },
+                        leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                }
+            }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (accountName.isNotBlank()) {
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onProfile() }
-                        .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().clickable { onProfile() }
+                        .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(48.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
-                            Text(accountName.trim().take(2).uppercase(), color = Color(0xFF002109), fontWeight = FontWeight.Bold)
+                            Text(initialsOf(accountName), color = Color(0xFF002109), fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(accountName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("My profile", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(accountName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(prettyNumber(accountNumber).ifEmpty { "My profile" },
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton(onClick = { onPrivacy() }) { Text("Switch", maxLines = 1, softWrap = false) }
+                        OutlinedButton(onClick = { onSwitch() }, shape = RoundedCornerShape(999.dp)) {
+                            Text("Switch", maxLines = 1, softWrap = false)
+                        }
+                    }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     listOf(
                         Triple(Icons.Filled.Lock, "Privacy", onPrivacy),
-                        Triple(Icons.Filled.Lock, "PIN lock", onPin),
-                        Triple(Icons.Filled.SystemUpdate, "Check for update (v" + currentVersion(settingsCtx).second + ")", onUpdate)
+                        Triple(Icons.Filled.Pin, "PIN lock", onPin)
                     ).forEach { (icon, label, act) ->
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { act() }
                             .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1157,7 +1195,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
-                Text("Server backup", fontWeight = FontWeight.SemiBold)
+                Text("Server backup", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     "Optional. When on, your account login, messages (including deleted and view-once) and photos/videos/files back up automatically to your own server, encrypted. After reinstall, enter the same key to restore without QR. When off, everything stays only on this phone.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1187,7 +1225,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
                         Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text("Worker address + API key saved", Modifier.weight(1f),
+                        Text("Worker link & API key saved", Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
                         TextButton(onClick = { editingCreds = true }) {
                             Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1196,8 +1234,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = enabled, onCheckedChange = { enabled = it; saveOptions() })
-                    Text("Auto backup", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Text("Auto backup", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it; saveOptions() })
                 }
                 Text("Customize backup", fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1303,15 +1341,24 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onUpdate() }
+                    .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.SystemUpdate, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text("Check for update (v" + currentVersion(settingsCtx).second + ")", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge)
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("Runs on this phone — no computer needed",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("MultiWA · by rajeshshop.in",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        confirmButton = {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp), onClick = {
+            if (editingCreds) {
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp), onClick = {
                     busy = true
                     scope.launch {
                         try {
@@ -1333,15 +1380,11 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
                     }
                 }) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp)); Text(if (editingCreds) "Save Worker + API key" else "Save", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
-                }
-                TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
-                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Close", maxLines = 1, softWrap = false)
+                    Spacer(Modifier.width(8.dp)); Text("Save Worker + API key", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-    )
+    }
     if (confirmRestore) {
         AlertDialog(
             onDismissRequest = { confirmRestore = false },
@@ -1374,7 +1417,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", onPrivacy: 
 
 @Composable
 fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
-    var mode by remember(a.id) { mutableIntStateOf(0) } // 0 = QR, 1 = phone number
+    var mode by remember(a.id) { mutableIntStateOf(0) } // 0 = QR, 1 = pairing code
     var phone by remember(a.id) { mutableStateOf("") }
     var code by remember(a.id) { mutableStateOf("") }
     var busy by remember(a.id) { mutableStateOf(false) }
@@ -1383,35 +1426,49 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 14.dp)) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            listOf("QR code", "Phone number").forEachIndexed { i, label ->
+            listOf("QR code", "Pairing code").forEachIndexed { i, label ->
                 val sel = mode == i
                 Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
+                    Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
                         .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
                         .clickable { mode = i }.padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (i == 0) Icons.Filled.QrCode2 else Icons.Filled.Smartphone,
-                            contentDescription = null, modifier = Modifier.size(18.dp),
-                            tint = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(label, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold,
-                            color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Text(label, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold,
+                        color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         if (mode == 0) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (a.state == "qr" && a.qr.isNotEmpty()) {
+                // Link state chips (design: Waiting for scan / Scanning / Connected)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val states = listOf("Waiting for scan", "Scanning", "Connected")
+                    val active = when (a.state) { "online" -> 2; "qr" -> 0; else -> 1 }
+                    states.forEachIndexed { i, label ->
+                        Surface(
+                            color = if (i == active) WaGreen else MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Text(label, maxLines = 1, softWrap = false,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (i == active) Color(0xFF002109) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                if (a.state == "online") {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(56.dp), tint = WaGreen)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Connected", style = MaterialTheme.typography.headlineMedium)
+                } else if (a.state == "qr" && a.qr.isNotEmpty()) {
                     val bmp = remember(a.qr) { qrBitmap(a.qr) }
                     Surface(
                         color = Color.White, shape = RoundedCornerShape(12.dp),
@@ -1423,66 +1480,50 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                             modifier = Modifier.size(248.dp).padding(14.dp)
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "On the phone with WhatsApp: Settings > Linked devices > Link a device, then scan this code from another screen or phone.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 } else {
                     CircularProgressIndicator(Modifier.size(28.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Connecting to WhatsApp… QR coming. Or use Phone number login.",
+                    Text("Connecting to WhatsApp… QR coming. Or use Pairing code.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(16.dp))
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf(
+                        "1. Open WhatsApp on the phone you want to link",
+                        "2. Tap Menu or Settings and select Linked Devices",
+                        "3. Tap Link a Device and point it at this QR code"
+                    ).forEach { step ->
+                        Text(step, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         } else {
-            Text("Login with mobile number", fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Text("Type the WhatsApp number. 10-digit numbers get India code +91 automatically.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(10.dp))
+            Text("Phone number", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                phone, { phone = it.filter { ch -> ch.isDigit() || ch == '+' }.take(16) },
-                singleLine = true, label = { Text("Mobile number") },
-                placeholder = { Text("9876543210") },
+                phone, { phone = it.filter { ch -> ch.isDigit() }.take(10) },
+                singleLine = true,
+                placeholder = { Text("98765 43210") },
+                prefix = { Text("+91  ", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold) },
+                supportingText = { Text("Enter 10-digit mobile number (+91 added automatically)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                leadingIcon = { Icon(Icons.Filled.Smartphone, contentDescription = null) },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(10.dp))
-            Button(
-                enabled = !busy && phone.count { it.isDigit() } >= 10,
-                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp),
-                onClick = {
-                    busy = true; err = ""; code = ""
-                    scope.launch {
-                        try { code = onPairing(a.id, phone) }
-                        catch (e: Exception) { err = e.message ?: "Could not get a code. Try again." }
-                        busy = false
-                    }
-                }
-            ) {
-                Icon(Icons.Filled.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (busy) "Getting code..." else if (code.isEmpty()) "Get login code" else "Get new code",
-                    maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
-            }
-            if (err.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
             if (code.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Your login code", style = MaterialTheme.typography.labelMedium,
+                        Text("Your pairing code", style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            if (code.length == 8) code.take(4) + " - " + code.drop(4) else code,
-                            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                            if (code.length == 8) code.take(4) + "-" + code.drop(4) else code,
+                            fontSize = 32.sp, fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
@@ -1493,15 +1534,35 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "On the phone with WhatsApp:\n1. Settings > Linked devices > Link a device\n2. Tap \"Link with phone number instead\"\n3. Type this code. It expires in a few minutes - tap Get new code if it fails.",
+                    "On the phone with WhatsApp:\n1. Settings > Linked devices > Link a device\n2. Tap \"Link with phone number instead\"\n3. Type this code. It expires in a few minutes - tap Get pairing code again if it fails.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            if (err.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                enabled = !busy && phone.length == 10,
+                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
+                onClick = {
+                    busy = true; err = ""; code = ""
+                    scope.launch {
+                        try { code = onPairing(a.id, phone) }
+                        catch (e: Exception) { err = e.message ?: "Could not get a code. Try again." }
+                        busy = false
+                    }
+                }
+            ) {
+                Text(if (busy) "Getting code..." else "Get pairing code",
+                    maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountManager(
     accounts: List<Acc>, selected: Int,
@@ -1512,166 +1573,210 @@ fun AccountManager(
 ) {
     var adding by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var addedName by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf<Acc?>(null) }
     var renameText by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<Acc?>(null) }
     var confirmLogout by remember { mutableStateOf<Acc?>(null) }
     var menuFor by remember { mutableStateOf<Int?>(null) }
-    var openQr by remember { mutableStateOf<Int?>(null) }
-    var hidQr by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var linkFor by remember { mutableStateOf<Int?>(null) }
     var showLog by remember { mutableStateOf(false) }
     var showUpdate by remember { mutableStateOf(false) }
+    val cur = accounts.find { it.id == selected }
+    val ctx = LocalContext.current
 
-    ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                        .background(WaTeal),
-                    contentAlignment = Alignment.Center
-                ) { BrandMark(24.dp) }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("Accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Tap an account to switch", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-
-            LazyColumn(Modifier.heightIn(max = if (adding) 200.dp else 460.dp)) {
-                items(accounts, key = { it.id }) { a ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(
-                            if (a.id == selected) 2.dp else 1.dp,
-                            if (a.id == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().clickable { onSelect(a.id) }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        if (adding) {
+            // ---- Add account screen (design) ----
+            Column(Modifier.fillMaxSize().imePadding()) {
+                DesignHeader("Add account", accountName = cur?.name ?: "", onAccount = { adding = false },
+                    onBack = { adding = false; newName = ""; addedName = "" })
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    val nameFocus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { if (addedName.isEmpty()) nameFocus.requestFocus() }
+                    Text("Account name", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        newName, { newName = it }, singleLine = true,
+                        placeholder = { Text("Rajesh Shop") },
+                        supportingText = { Text("Shown in the account switcher across all screens") },
+                        shape = RoundedCornerShape(12.dp),
+                        enabled = addedName.isEmpty(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
+                    )
+                    if (addedName.isEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                val nm = newName.trim().ifEmpty { "MultiWA " + (accounts.size + 1) }
+                                addedName = nm; onAdd(nm)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))
                         ) {
-                            Box {
-                                val (bg, fg) = avatarColors(a.name + a.id)
-                                Box(
-                                    Modifier.size(48.dp).clip(CircleShape)
-                                        .background(Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(a.name.trim().take(1).uppercase().ifEmpty { "M" },
-                                        fontWeight = FontWeight.Bold, color = fg, fontSize = 19.sp)
-                                }
-                                Box(
-                                    Modifier.align(Alignment.BottomEnd).size(15.dp).clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .padding(2.5.dp)
-                                ) { StatusDot(a.state, 10.dp) }
+                            Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Add account", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        val acc = accounts.lastOrNull { it.name == addedName }
+                        Spacer(Modifier.height(8.dp))
+                        if (acc == null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Creating account…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(a.name, fontWeight = if (a.id == selected) FontWeight.Bold else FontWeight.Normal)
-                                Text(
-                                    when (a.state) { "online" -> "Online"; "qr" -> "Scan the QR below to link"; "connecting" -> "Connecting to WhatsApp… QR coming" + if (a.error.isNotEmpty()) " (" + a.error + ")" else ""; else -> "Offline - starting…" },
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (a.id == selected) {
-                                Surface(color = WaGreen, shape = RoundedCornerShape(999.dp)) {
-                                    Text("Active", color = Color(0xFF002109), fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                        } else {
+                            LinkSection(acc, onPairing)
+                            if (acc.state == "online") {
+                                Button(onClick = { adding = false; newName = ""; addedName = ""; onClose() },
+                                    modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                                    Text("Done", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                                 }
                             }
-                            if (a.state == "qr" && a.qr.isNotEmpty()) {
-                                TextButton(onClick = { hidQr = if (a.id in hidQr) hidQr - a.id else hidQr + a.id }) { Icon(Icons.Filled.QrCode2, contentDescription = null); Spacer(Modifier.width(6.dp)); Text(if (a.id in hidQr) "Link" else "Hide QR") }
-                            }
-                            Box {
-                                IconButton(onClick = { menuFor = a.id }) { Icon(Icons.Filled.MoreVert, contentDescription = "Account options") }
-                                DropdownMenu(expanded = menuFor == a.id, onDismissRequest = { menuFor = null }) {
-                                    DropdownMenuItem(text = { Text("Profile") }, onClick = { menuFor = null; onProfile(a.id) }, leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name }, leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") }, leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Log") }, onClick = { menuFor = null; showLog = true }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(androidx.compose.ui.platform.LocalContext.current).second + ")") }, onClick = { menuFor = null; showUpdate = true }, leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
-                                    DropdownMenuItem(
-                                        text = { Text("Delete account", color = MaterialTheme.colorScheme.error) },
-                                        onClick = { menuFor = null; confirmDelete = a },
-                                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
-                                    )
-                                }
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.VisibilityOff, contentDescription = null, modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Hide online / last seen", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = a.hideOnline, onCheckedChange = { onToggle(a.id, "hide_online", it) })
-                        }
-                        Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.DoneAll, contentDescription = null, modifier = Modifier.size(20.dp),
-                                tint = ReadBlue)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Read receipts (blue ticks)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = a.readReceipts, onCheckedChange = { onToggle(a.id, "read_receipts", it) })
-                        }
-                        Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.DoneAll, contentDescription = null, modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Hide double tick", style = MaterialTheme.typography.bodyMedium)
-                                Text("Sender keeps single tick from this app; your main WhatsApp phone can still show double tick.",
-                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(checked = a.hideDoubleTick, onCheckedChange = { onToggle(a.id, "hide_double_tick", it) })
-                        }
-                        Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Keep deleted and view-once messages", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            KeptBadge()
-                        }
-                        if (a.id !in hidQr && a.state != "online") {
-                            LinkSection(a, onPairing)
                         }
                     }
+                }
+            }
+        } else {
+            // ---- Accounts home (design) ----
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    DesignHeader("MultiWA", subtitle = "${accounts.size} accounts on this phone",
+                        accountName = cur?.name ?: "", onAccount = onClose, forumIcon = true)
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Linked accounts", style = MaterialTheme.typography.headlineMedium)
+                            Text("Tap an account to switch chats, status, and contacts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Button(onClick = { adding = true; newName = ""; addedName = "" },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp)); Text("Add", maxLines = 1, softWrap = false)
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
+                    LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 96.dp)) {
+                        if (accounts.isEmpty()) {
+                            item {
+                                EmptyState(Icons.Filled.Forum, "No accounts linked yet",
+                                    "Tap Add to link your first WhatsApp account.",
+                                    modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                        items(accounts, key = { it.id }) { a ->
+                            val isActive = a.id == selected
+                            Surface(
+                                color = if (isActive) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(if (isActive) 2.dp else 1.dp,
+                                    if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Row(Modifier.fillMaxWidth().clickable { onSelect(a.id) },
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Box {
+                                            val (bg, fg) = avatarColors(a.name + a.id)
+                                            Box(Modifier.size(48.dp).clip(CircleShape).background(bg),
+                                                contentAlignment = Alignment.Center) {
+                                                Text(initialsOf(a.name), fontWeight = FontWeight.Bold,
+                                                    color = fg, fontSize = 17.sp)
+                                            }
+                                            Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
+                                                StatusDot(a.state, 10.dp)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(a.name, style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                Spacer(Modifier.width(8.dp))
+                                                if (isActive) {
+                                                    Surface(color = MaterialTheme.colorScheme.primaryContainer,
+                                                        shape = RoundedCornerShape(6.dp)) {
+                                                        Text("Active", style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                                                    }
+                                                } else if (a.state != "online") {
+                                                    Text("Offline", style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                            Text(
+                                                prettyNumber(a.number).ifEmpty {
+                                                    when (a.state) {
+                                                        "online" -> "Online"
+                                                        "qr" -> "Scan the QR code to link"
+                                                        "connecting" -> "Connecting to WhatsApp…" +
+                                                            if (a.error.isNotEmpty()) " (" + a.error + ")" else ""
+                                                        else -> "Offline - starting…"
+                                                    }
+                                                },
+                                                fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        UnreadBadge(a.unread)
+                                        IconButton(onClick = { renaming = a; renameText = a.name }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "Rename ${a.name}",
+                                                modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        IconButton(onClick = { confirmDelete = a }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Delete ${a.name}",
+                                                modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Box {
+                                            IconButton(onClick = { menuFor = a.id }, modifier = Modifier.size(36.dp)) {
+                                                Icon(Icons.Filled.MoreVert, contentDescription = "Account options",
+                                                    modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            DropdownMenu(expanded = menuFor == a.id, onDismissRequest = { menuFor = null }) {
+                                                if (a.state != "online") DropdownMenuItem(
+                                                    text = { Text(if (linkFor == a.id) "Hide link" else "Link account") },
+                                                    onClick = { menuFor = null; linkFor = if (linkFor == a.id) null else a.id },
+                                                    leadingIcon = { Icon(Icons.Filled.QrCode2, contentDescription = null) })
+                                                DropdownMenuItem(text = { Text("Profile") }, onClick = { menuFor = null; onProfile(a.id) },
+                                                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
+                                                DropdownMenuItem(text = { Text("Restart") }, onClick = { menuFor = null; onCommand(a.id, "restart") },
+                                                    leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) })
+                                                DropdownMenuItem(text = { Text("Log") }, onClick = { menuFor = null; showLog = true },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                                                DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
+                                                DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") },
+                                                    onClick = { menuFor = null; showUpdate = true },
+                                                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                                            }
+                                        }
+                                    }
+                                    if (linkFor == a.id && a.state != "online") LinkSection(a, onPairing)
+                                    if (a.state != "online" && linkFor != a.id) {
+                                        TextButton(onClick = { linkFor = a.id }) {
+                                            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp)); Text("Link this account")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-
-            Spacer(Modifier.height(4.dp))
-            if (adding) {
-                val nameFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { nameFocus.requestFocus() }
-                OutlinedTextField(
-                    newName, { newName = it }, singleLine = true, label = { Text("Account name") },
-                    modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { adding = false; newName = "" }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") }
-                    TextButton(onClick = {
-                        onAdd(newName.trim().ifEmpty { "MultiWA " + (accounts.size + 1) }); adding = false; newName = ""
-                    }) { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add") }
-                }
-            } else {
-                FilledTonalButton(
-                    onClick = { adding = true },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(8.dp))
-                    Text("Add account", fontWeight = FontWeight.SemiBold)
-                }
+                GreenFab(Icons.Filled.PersonAdd, "Add account",
+                    onClick = { adding = true; newName = ""; addedName = "" },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding())
             }
         }
     }
@@ -1679,6 +1784,7 @@ fun AccountManager(
     if (showUpdate) UpdateDialog { showUpdate = false }
     if (showLog) LogDialog(
         statusText = if (accounts.isEmpty()) "No accounts" else accounts.joinToString("\n") { it.name + ": " + it.state + if (it.error.isNotEmpty()) " (" + it.error + ")" else "" },
+        accountName = cur?.name ?: "", onAccount = { showLog = false },
         onClose = { showLog = false }
     )
     renaming?.let { a ->
@@ -1727,17 +1833,20 @@ fun MessengerScreen() {
     var presence by remember { mutableStateOf("unknown") }
     var lastSeen by remember { mutableStateOf(0L) }
     var threadName by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) }                    // 0 = chats, 1 = status
+    var tab by remember { mutableIntStateOf(0) }                    // 0 = chats, 1 = status, 2 = settings
     var groups by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var recMime by remember { mutableStateOf("audio/mp4") }
     var recName by remember { mutableStateOf("voice.m4a") }
     var chatToDelete by remember { mutableStateOf<String?>(null) }
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
-    var showBackup by remember { mutableStateOf(false) }
     var showPin by remember { mutableStateOf(false) }
     var showMsgSearch by remember { mutableStateOf(false) }
     var showContacts by remember { mutableStateOf(false) }
+    var showPrivacy by remember { mutableStateOf(false) }
+    var showContactInfo by remember { mutableStateOf(false) }
+    var showGroups by remember { mutableStateOf(false) }
+    var archivedOpen by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(PinLock.isSet(ctx)) }
     var showUpdate by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -1822,6 +1931,11 @@ fun MessengerScreen() {
         }
     }
 
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val cameraPicker = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri
+        if (ok && u != null) { attUri = u; attName = "photo.jpg" }
+    }
     LaunchedEffect(newChat, sel, url) {
         if (newChat && sel != 0 && url.isNotBlank()) {
             try {
@@ -1840,7 +1954,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 accounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", "")) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true)) }
                 }
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
@@ -2021,171 +2135,128 @@ fun MessengerScreen() {
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
-          Box(Modifier.background(topBarBrush())) {
-            TopAppBar(
-                navigationIcon = {
-                    if (inThread) IconButton(onClick = {
+            if (openNumber != null) {
+                // Chat screen header (design): back, avatar, name + online,
+                // account pill, search, more_vert. No call buttons ever.
+                Row(
+                    Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
+                        .heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = {
                         clearComposeState(); text = ""
-                        openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); tick++
-                    }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats") }
-                },
-                title = {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (openNumber != null) {
-                        Avatar(openNumber!!, threadAvatar, url, key, 36.dp,
-                            initials = if (threadName.isNotBlank()) threadName.take(1).uppercase() else if (isGroup(openNumber!!)) "G" else openNumber!!.takeLast(2))
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Column {
-                        if (!inThread && searchOpen) {
-                            TextField(
-                                query, { query = it }, singleLine = true,
-                                placeholder = { Text("Search...") },
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                                    focusedTextColor = topBarText(), unfocusedTextColor = topBarText(), cursorColor = topBarText(),
-                                    focusedPlaceholderColor = topBarText().copy(alpha = 0.6f), unfocusedPlaceholderColor = topBarText().copy(alpha = 0.6f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else if (!inThread) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    Modifier.size(38.dp).clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.16f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) { BrandMark(22.dp) }
-                                Spacer(Modifier.width(10.dp))
-                                Text("MultiWA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(10.dp))
-                                AccountPill(cur?.name ?: "Account") { showAccounts = true }
-                            }
-                        } else Text(
-                            when {
-                                openNumber != null -> convTitle(openNumber!!, threadName)
-                                else -> "New chat"
-                            }, fontWeight = FontWeight.Bold
-                        )
-                        if (openNumber != null && !isGroup(openNumber!!) && presence in listOf("composing", "recording", "available")) {
-                            Text(
-                                when (presence) { "composing" -> "typing..."; "recording" -> "recording audio..."; else -> "online" },
-                                style = MaterialTheme.typography.labelMedium, color = topBarText().copy(alpha = 0.85f)
-                            )
-                        } else if (openNumber != null && !isGroup(openNumber!!) && presence == "offline" && lastSeen > 0) {
-                            Text(lastSeenText(lastSeen), style = MaterialTheme.typography.labelMedium, color = topBarText().copy(alpha = 0.85f))
-                        } else if (cur != null && !(searchOpen && !inThread)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusDot(cur.state, 8.dp)
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    when (cur.state) {
-                                        "online" -> "${cur.name} is online"
-                                        "qr" -> "${cur.name} needs linking"
-                                        "connecting" -> "${cur.name} is connecting…"
-                                        else -> "${cur.name} is offline"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = topBarText().copy(alpha = 0.85f)
-                                )
-                            }
+                        openNumber = null; newChat = false; attUri = null; attName = ""; msgs = emptyList(); tick++
+                    }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats", tint = topBarText()) }
+                    Avatar(openNumber!!, threadAvatar, url, key, 40.dp,
+                        initials = if (threadName.isNotBlank()) initialsOf(threadName) else if (isGroup(openNumber!!)) "G" else openNumber!!.takeLast(2))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f).clickable {
+                        if (isGroup(openNumber!!)) showGroupInfo = true else showContactInfo = true
+                    }) {
+                        Text(convTitle(openNumber!!, threadName), color = topBarText(),
+                            style = MaterialTheme.typography.headlineMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val sub = when {
+                            isGroup(openNumber!!) -> "Group"
+                            presence == "composing" -> "typing…"
+                            presence == "recording" -> "recording audio…"
+                            presence == "available" -> "online"
+                            presence == "offline" && lastSeen > 0 -> lastSeenText(lastSeen)
+                            else -> ""
                         }
+                        if (sub.isNotEmpty()) Text(sub, color = topBarText().copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                  }
-                },
-                actions = {
-                    if (openNumber != null) {
-                        AccountPill(cur?.name ?: "Account") { showAccounts = true }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                if (isGroup(openNumber!!)) {
-                                    DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },
-                                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                } else {
-                                    DropdownMenuItem(text = { Text("Block contact") }, onClick = {
-                                        menuOpen = false
-                                        val num = openNumber!!
-                                        scope.launch {
-                                            try { runCommand(url, key, sel, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
-                                            catch (e: CancellationException) { throw e }
-                                            catch (e: Exception) { error = e.message ?: "Could not block" }
-                                        }
-                                    }, leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
-                                    DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
-                                        menuOpen = false
-                                        val num = openNumber!!
-                                        scope.launch {
-                                            try { runCommand(url, key, sel, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
-                                            catch (e: CancellationException) { throw e }
-                                            catch (e: Exception) { error = e.message ?: "Could not unblock" }
-                                        }
-                                    }, leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) })
-                                }
-                                DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber!!; val curP = convs.find { it.number == num }?.pinned ?: false
-                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber!!; val curA = convs.find { it.number == num }?.archived ?: false
-                                    scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber!!
-                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
-                                    scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
-                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
-                                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) })
-                            }
-                        }
-                    } else if (searchOpen && !inThread) {
-                        IconButton(onClick = { searchOpen = false; query = "" }) { Icon(Icons.Filled.Close, contentDescription = "Close search") }
-                    } else {
-                        if (!inThread) IconButton(onClick = { searchOpen = true; tab = 0 }) { Icon(Icons.Filled.Search, contentDescription = "Search chats") }
-                        Box {
-                            IconButton(onClick = { listMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
-                            DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
-                                DropdownMenuItem(text = { Text("Accounts") }, onClick = { listMenu = false; showAccounts = true },
+                    AccountPill(cur?.name ?: "Account") { showAccounts = true }
+                    IconButton(onClick = { showMsgSearch = true }) {
+                        Icon(Icons.Filled.Search, contentDescription = "Search messages", tint = topBarText())
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (isGroup(openNumber!!)) {
+                                DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },
+                                    leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
+                            } else {
+                                DropdownMenuItem(text = { Text("Contact info") }, onClick = { menuOpen = false; showContactInfo = true },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Contacts") }, onClick = { listMenu = false; showContacts = true },
-                                    leadingIcon = { Icon(Icons.Filled.Contacts, contentDescription = null) })
-                                HorizontalDivider()
-                                DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" }, leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" }, leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" }, leadingIcon = { Icon(Icons.Filled.Podcasts, contentDescription = null) })
-                                HorizontalDivider()
-                                // Settings dialog contains Server backup (same screen);
-                                // one entry only, no duplicate.
-                                DropdownMenuItem(text = { Text("Settings") }, onClick = { listMenu = false; showBackup = true },
-                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("PIN lock") }, onClick = { listMenu = false; showPin = true },
-                                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) })
-                                HorizontalDivider()
-                                DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") }, onClick = { listMenu = false; showUpdate = true },
-                                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Block contact") }, onClick = {
+                                    menuOpen = false
+                                    val num = openNumber!!
+                                    scope.launch {
+                                        try { runCommand(url, key, sel, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { error = e.message ?: "Could not block" }
+                                    }
+                                }, leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
+                                DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
+                                    menuOpen = false
+                                    val num = openNumber!!
+                                    scope.launch {
+                                        try { runCommand(url, key, sel, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { error = e.message ?: "Could not unblock" }
+                                    }
+                                }, leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) })
                             }
+                            DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber!!; val curP = convs.find { it.number == num }?.pinned ?: false
+                                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber!!; val curA = convs.find { it.number == num }?.archived ?: false
+                                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber!!
+                                scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber!!
+                                scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Delete chat") }, onClick = { menuOpen = false; chatToDelete = openNumber },
+                                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) })
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent, titleContentColor = topBarText(),
-                    navigationIconContentColor = topBarText(), actionIconContentColor = topBarText()
-                )
-            )
-          }
+                }
+            } else if (tab != 2) {
+                // Chats / Status header (design): title + account pill + more_vert
+                Row(
+                    Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
+                        .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(if (tab == 1) "Status" else "MultiWA", color = topBarText(),
+                        style = MaterialTheme.typography.headlineLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    AccountPill(cur?.name ?: "Account") { showAccounts = true }
+                    Box {
+                        IconButton(onClick = { listMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
+                        DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
+                            DropdownMenuItem(text = { Text("New group") }, onClick = { listMenu = false; tool = "newgroup" },
+                                leadingIcon = { Icon(Icons.Filled.GroupAdd, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Broadcast") }, onClick = { listMenu = false; promptKind = "broadcast" },
+                                leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("New community") }, onClick = { listMenu = false; promptKind = "community" },
+                                leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("New channel") }, onClick = { listMenu = false; promptKind = "channel" },
+                                leadingIcon = { Icon(Icons.Filled.Podcasts, contentDescription = null) })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Contacts") }, onClick = { listMenu = false; showContacts = true },
+                                leadingIcon = { Icon(Icons.Filled.Contacts, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Groups") }, onClick = { listMenu = false; showGroups = true },
+                                leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") },
+                                onClick = { listMenu = false; showUpdate = true },
+                                leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
+                        }
+                    }
+                }
+            }
         },
         floatingActionButton = {
-            if (!inThread && sel != 0 && tab == 0) FloatingActionButton(
-                onClick = { newChat = true; number = ""; msgs = emptyList() },
-                containerColor = fabColor(), contentColor = Color(0xFF002109),
-                shape = CircleShape, modifier = Modifier.size(56.dp)
-            ) {
-                Icon(Icons.Filled.Chat, contentDescription = "New chat", modifier = Modifier.size(27.dp))
-            }
+            if (!inThread && sel != 0 && tab == 0) GreenFab(Icons.Filled.Chat, "New chat",
+                onClick = { newChat = true; number = "" })
         },
         bottomBar = {
             if (!inThread) {
@@ -2193,7 +2264,7 @@ fun MessengerScreen() {
                 // cannot do voice/video calling). Scaffold keeps the FAB
                 // and chat list clear of this bar; NavigationBar handles
                 // the system safe area.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.height(64.dp)) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
@@ -2218,7 +2289,7 @@ fun MessengerScreen() {
                             selectedTextColor = MaterialTheme.colorScheme.onSurface)
                     )
                     NavigationBarItem(
-                        selected = false, onClick = { showBackup = true },
+                        selected = tab == 2, onClick = { tab = 2 },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
                         label = { Text("Settings", maxLines = 1, softWrap = false) }
                     )
@@ -2244,16 +2315,23 @@ fun MessengerScreen() {
                         if (recording) stopAndSendVoice()
                         else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecording()
                         else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onCamera = {
+                        val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
+                        val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+                        cameraUri = u; cameraPicker.launch(u)
                     }
                 )
             }
         }
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().background(if (inThread) chatBg() else MaterialTheme.colorScheme.background)) {
+            val archivedCount = convs.count { it.archived }
             val shownConvs = (if (query.isBlank()) convs else convs.filter {
                 convTitle(it.number, it.name).contains(query, ignoreCase = true) || it.number.contains(query) ||
                     (it.mediaType.isEmpty() && it.body.contains(query, ignoreCase = true))
-            }).sortedWith(compareByDescending<Conv> { it.pinned }.thenBy { it.archived }.thenByDescending { it.ts })
+            }).filter { if (archivedOpen) it.archived else !it.archived }
+                .sortedWith(compareByDescending<Conv> { it.pinned }.thenByDescending { it.ts })
             when (cur?.state) {
                 "qr" -> Notice("This account needs linking. Tap the account name at the top, then Link, and scan the QR code.")
                 "connecting" -> Notice("Connecting to WhatsApp… QR code is coming. Tap the account name at the top to see it.")
@@ -2289,144 +2367,63 @@ fun MessengerScreen() {
                         }
                     }
                 } else if (!inThread && tab == 1) {
-                    StatusScreen(url, key, sel)
+                    StatusScreen(url, key, sel, accountName = cur.name)
+                } else if (!inThread && tab == 2) {
+                    BackupDialog(url, key, accountName = cur.name, accountNumber = cur.number,
+                        onPrivacy = { showPrivacy = true },
+                        onPin = { showPin = true },
+                        onProfile = { if (sel != 0) profileFor = sel },
+                        onUpdate = { showUpdate = true },
+                        onSwitch = { showAccounts = true },
+                        onLog = { showLog = true })
                 } else if (!inThread) {
-                    if (convs.isEmpty()) {
-                        EmptyState(Icons.Filled.Chat, "No chats yet",
-                            "Chats on this account will appear here. Tap the green button to start one.",
-                            modifier = Modifier.align(Alignment.Center))
-                    } else if (shownConvs.isEmpty()) {
-                        EmptyState(Icons.Filled.Search, "No matching chats",
-                            "Try a different name or number.",
-                            modifier = Modifier.align(Alignment.Center))
-                    } else {
-                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(shownConvs, key = { it.number }) { c ->
-                                ConvRow(c, url, key, onLong = { chatToDelete = c.number }) { searchOpen = false; query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.padding(start = 82.dp, end = 16.dp)
-                                )
+                    Column(Modifier.fillMaxSize()) {
+                        SearchPill(query, { query = it })
+                        if (archivedCount > 0 || archivedOpen) {
+                            Row(Modifier.fillMaxWidth().clickable { archivedOpen = !archivedOpen }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Archive, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                                Spacer(Modifier.width(18.dp))
+                                Text("Archived", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold)
+                                if (archivedOpen) {
+                                    Text("Show chats", style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary)
+                                } else {
+                                    Text("$archivedCount", style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(start = 58.dp, end = 16.dp))
+                        }
+                        if (convs.isEmpty()) {
+                            EmptyState(Icons.Filled.Chat, "No chats yet",
+                                "Chats on this account will appear here. Tap the green button to start one.",
+                                modifier = Modifier.fillMaxWidth())
+                        } else if (shownConvs.isEmpty()) {
+                            EmptyState(Icons.Filled.Search,
+                                if (archivedOpen) "No archived chats" else "No matching chats",
+                                if (archivedOpen) "Archived chats will appear here." else "Try a different name or number.",
+                                modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
+                                items(shownConvs, key = { it.number }) { c ->
+                                    ConvRow(c, url, key, onLong = { chatToDelete = c.number }) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.padding(start = 82.dp, end = 16.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 } else if (msgs.isEmpty()) {
-                    if (newChat) {
-                        Column(Modifier.fillMaxSize()) {
-                            Card(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                            ) {
-                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.Person, contentDescription = null,
-                                            modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Chat with a new number", fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1, softWrap = false)
-                                    }
-                                    OutlinedTextField(
-                                        number, { number = it.filter { c -> c.isDigit() || c == '+' }.take(16) },
-                                        singleLine = true,
-                                        label = { Text("Mobile number") },
-                                        placeholder = { Text("9876543210") },
-                                        supportingText = { Text("10-digit number: +91 is added automatically") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Button(
-                                        enabled = !sending && number.filter { it.isDigit() }.length >= 10,
-                                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                                        shape = RoundedCornerShape(14.dp),
-                                        onClick = {
-                                            val digits = number.filter { it.isDigit() }
-                                            val normalized = if (digits.length == 10) "91$digits" else digits
-                                            if (normalized.length < 11 || normalized.length > 15) {
-                                                error = "Enter a valid mobile number."
-                                            } else scope.launch {
-                                                sending = true
-                                                try {
-                                                    val r = runCommand(url, key, sel, "check_number",
-                                                        JSONObject().put("number", normalized))
-                                                    if (r.optBoolean("exists")) {
-                                                        openNumber = r.optString("number", normalized)
-                                                        threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
-                                                        newChat = false; msgs = emptyList()
-                                                    } else error = "This number is not on WhatsApp."
-                                                } catch (e: CancellationException) { throw e }
-                                                catch (e: Exception) { error = e.message ?: "Could not check the number" }
-                                                sending = false
-                                            }
-                                        }
-                                    ) {
-                                        Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(if (sending) "Checking..." else "Start chat", maxLines = 1, softWrap = false,
-                                            fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                            SyncedContactsSection(url, key, sel) { num, name ->
-                                openNumber = num; threadName = name; threadAvatar = ""
-                                presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
-                            }
-                            TextButton(onClick = { tool = "newgroup" }, modifier = Modifier.padding(horizontal = 8.dp)) {
-                                Icon(Icons.Filled.Add, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("New group")
-                            }
-                            if (convs.isNotEmpty()) {
-                                Text("Recent chats", modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                                    items(convs.filter { !it.number.startsWith("g:") }.take(20), key = { "r" + it.number }) { c ->
-                                        Row(
-                                            Modifier.fillMaxWidth().clickable {
-                                                openNumber = c.number; threadName = c.name; threadAvatar = c.avatar
-                                                presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
-                                            }.padding(horizontal = 16.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Avatar(c.number, c.avatar, url, key,
-                                                initials = if (c.name.isNotBlank()) c.name.take(1).uppercase() else c.number.takeLast(2))
-                                            Spacer(Modifier.width(12.dp))
-                                            Column {
-                                                Text(convTitle(c.number, c.name), fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text("+" + c.number, style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                                            }
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                    }
-                                }
-                            }
-                            Text(
-                                if (groups.isNotEmpty()) "Or pick a group:" else "Or type a message below after entering the number.",
-                                modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            LazyColumn(Modifier.fillMaxSize()) {
-                                items(groups, key = { it.first }) { g ->
-                                    Row(
-                                        Modifier.fillMaxWidth().clickable {
-                                            openNumber = g.first; threadName = g.second; threadAvatar = ""; newChat = false; msgs = emptyList()
-                                        }.padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Avatar(g.first, "", url, key, initials = g.second.take(1).uppercase().ifEmpty { "G" })
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(g.second.ifBlank { "Group" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                }
-                            }
-                        }
-                    } else {
-                        EmptyState(Icons.Filled.Forum, "No messages yet",
-                            "Send the first message below.",
-                            modifier = Modifier.align(Alignment.Center))
-                    }
+                    EmptyState(Icons.Filled.Forum, "No messages yet",
+                        "Send the first message below.",
+                        modifier = Modifier.align(Alignment.Center))
                 } else {
                     // newest message at the bottom
                     LazyColumn(
@@ -2443,11 +2440,28 @@ fun MessengerScreen() {
                                 if (older == null || !sameDay(older.ts, m.ts)) add(m.ts)
                             }
                         }
+                        if (presence == "composing" || presence == "recording") {
+                            item(key = "typing") {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                                    Surface(color = inBubble(), shape = RoundedCornerShape(12.dp), shadowElevation = 1.dp) {
+                                        Text(
+                                            convTitle(openNumber ?: "", threadName) +
+                                                if (presence == "recording") " is recording audio…" else " is typing…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                                    }
+                                }
+                            }
+                        }
                         items(rows, key = { if (it is Msg) "m" + it.id else "d$it" }) { r ->
                             if (r is Msg) {
                                 Bubble(r, url, key, showSender = isGroup(openNumber ?: ""),
                                     onOpenChat = { n -> openNumber = n; threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L; msgs = emptyList() },
-                                    onLong = { actionMsg = r })
+                                    onLong = { actionMsg = r },
+                                    onForward = { forwardMsg = r },
+                                    onDeleteMsg = { msgToDelete = r },
+                                    chatTitle = convTitle(openNumber ?: "", threadName))
                             } else DayChip(dayLabel(r as Long))
                         }
                     }
@@ -2469,108 +2483,141 @@ fun MessengerScreen() {
         }
         val decision = StartupLogic.decide(startupElapsed, serverReady)
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-            Column(
-                Modifier.fillMaxSize().padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Box(
-                    Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
-                        .background(WaTeal),
-                    contentAlignment = Alignment.Center
-                ) { BrandMark(44.dp) }
-                Spacer(Modifier.height(22.dp))
-                Text("MultiWA", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(14.dp))
-                if (decision == StartupLogic.ERROR) {
-                    Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(30.dp),
-                        tint = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(10.dp))
-                    Text("WhatsApp engine is taking too long to start",
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Stage: " + stage.ifEmpty { "starting" } + " · " + startupElapsed + "s. It is still trying in the background. Open the log, or tap Retry.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Spacer(Modifier.height(18.dp))
+            Column(Modifier.fillMaxSize()) {
+                if (cur != null) {
+                    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
+                        horizontalArrangement = Arrangement.End) {
+                        AccountPill(cur.name) { showAccounts = true }
+                    }
+                }
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)).background(WaTeal),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Forum, contentDescription = null, tint = Color.White,
+                            modifier = Modifier.size(48.dp))
+                    }
+                    Spacer(Modifier.height(22.dp))
+                    Text("MultiWA", style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(14.dp))
+                    if (decision == StartupLogic.ERROR) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(30.dp),
+                            tint = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(10.dp))
+                        Text("WhatsApp engine is taking too long to start",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Stage: " + stage.ifEmpty { "starting" } + " · " + startupElapsed + "s. It is still trying in the background. Open the log, or tap Retry.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    } else {
+                        Text(
+                            when (stage) {
+                                "extracting" -> "Preparing WhatsApp engine…"
+                                else -> "Starting WhatsApp on this phone…"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Spacer(Modifier.height(16.dp))
+                        CircularProgressIndicator(color = WaGreen)
+                        Spacer(Modifier.height(10.dp))
+                        Text("First start after an update can take a minute. (" + startupElapsed + "s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    Spacer(Modifier.height(24.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { AgentNodeService.start(ctx); startupRetry++; tick++ }) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp)); Text("Retry")
+                        OutlinedButton(onClick = { showLog = true }, shape = RoundedCornerShape(999.dp)) {
+                            Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp)); Text("Log", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = { showLog = true }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp)); Text("Log")
+                        Button(onClick = { AgentNodeService.start(ctx); startupRetry++; tick++ },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp)); Text("Retry", maxLines = 1, softWrap = false)
                         }
                     }
-                } else {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        when (stage) {
-                            "extracting" -> "Preparing WhatsApp engine…"
-                            "starting" -> "Starting WhatsApp on this phone…"
-                            else -> "Starting MultiWA…"
-                        },
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(6.dp))
-                    Text("First start after an update can take a minute. (" + startupElapsed + "s)",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
-                Spacer(Modifier.height(28.dp))
-                Text("Runs on this phone — no computer needed", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                Text("MultiWA · by rajeshshop.in", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Runs on this phone — no computer needed", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Text("MultiWA · by rajeshshop.in", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
             }
         }
     }
 
     if (attachMenu) {
-        AlertDialog(
-            onDismissRequest = { attachMenu = false },
-            icon = { Icon(Icons.Filled.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = { Text("Attach") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val tiles = listOf(
-                        Triple(Icons.Filled.Photo, "Photo, video, document or file", Color(0xFF7C4DFF)),
-                        Triple(Icons.Filled.EmojiEmotions, "Sticker (WebP)", Color(0xFF1C695F)),
-                        Triple(Icons.Filled.LocationOn, "Location", Color(0xFFD32F2F)),
-                        Triple(Icons.Filled.Person, "Contact", Color(0xFF1565C0)),
-                        Triple(Icons.Filled.Poll, "Poll", Color(0xFFEF6C00))
-                    )
-                    tiles.forEachIndexed { i, (icon, label, tint) ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
-                                attachMenu = false
-                                when (i) {
-                                    0 -> picker.launch("*/*")
-                                    1 -> picker.launch("image/webp")
-                                    2 -> tool = "location"
-                                    3 -> tool = "contact"
-                                    else -> tool = "poll"
+        ModalBottomSheet(onDismissRequest = { attachMenu = false },
+            containerColor = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Attach to ${cur?.name ?: "MultiWA"} chat",
+                        style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton(onClick = { attachMenu = false }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close")
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                val tiles = listOf(
+                    Triple(Icons.Filled.PhotoLibrary, "Gallery", Color(0xFF7C4DFF)),
+                    Triple(Icons.Filled.PhotoCamera, "Camera", Color(0xFFD32F2F)),
+                    Triple(Icons.Filled.Description, "Document", Color(0xFF1565C0)),
+                    Triple(Icons.Filled.Headphones, "Audio", Color(0xFFEF6C00)),
+                    Triple(Icons.Filled.LocationOn, "Location", Color(0xFF2E7D32)),
+                    Triple(Icons.Filled.Person, "Contact", Color(0xFF00838F)),
+                    Triple(Icons.Filled.Poll, "Poll", Color(0xFF6A4C93)),
+                    Triple(Icons.Filled.StickyNote2, "Sticker", Color(0xFF1C695F))
+                )
+                tiles.chunked(4).forEach { rowTiles ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        rowTiles.forEach { (icon, label, tint) ->
+                            Column(
+                                Modifier.width(76.dp).clip(RoundedCornerShape(12.dp)).clickable {
+                                    attachMenu = false
+                                    when (label) {
+                                        "Gallery" -> picker.launch("image/*")
+                                        "Camera" -> {
+                                            val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
+                                            val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+                                            cameraUri = u; cameraPicker.launch(u)
+                                        }
+                                        "Document" -> picker.launch("*/*")
+                                        "Audio" -> picker.launch("audio/*")
+                                        "Location" -> tool = "location"
+                                        "Contact" -> tool = "contact"
+                                        "Poll" -> tool = "poll"
+                                        else -> picker.launch("image/webp")
+                                    }
+                                }.padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(Modifier.size(56.dp).clip(CircleShape).background(tint),
+                                    contentAlignment = Alignment.Center) {
+                                    Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
                                 }
-                            }.padding(horizontal = 8.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).background(tint),
-                                contentAlignment = Alignment.Center
-                            ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp)) }
-                            Spacer(Modifier.width(14.dp))
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                                Spacer(Modifier.height(6.dp))
+                                Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { attachMenu = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") } }
-        )
+            }
+        }
     }
     if (tool == "location") {
         LocationDialog(
@@ -2591,7 +2638,8 @@ fun MessengerScreen() {
         )
     }
     if (tool == "newgroup") {
-        NewGroupDialog(
+        NewGroupDialog(url, key, sel, accountName = cur?.name ?: "",
+            onAccount = { showAccounts = true },
             onCreate = { nm, nums ->
                 tool = ""
                 scope.launch { snack.showSnackbar("Creating group...", duration = SnackbarDuration.Short) }
@@ -2612,7 +2660,9 @@ fun MessengerScreen() {
     }
     if (showGroupInfo && openNumber != null && isGroup(openNumber!!)) {
         GroupInfoSheet(
-            url, key, sel, openNumber!!,
+            url, key, sel, openNumber!!, accountName = cur?.name ?: "",
+            onAccount = { showAccounts = true },
+            mediaCount = msgs.count { it.mediaKey.isNotEmpty() },
             onClose = { showGroupInfo = false },
             onLeft = { showGroupInfo = false; openNumber = null; msgs = emptyList(); tick++ }
         )
@@ -2622,27 +2672,98 @@ fun MessengerScreen() {
     if (showLog) LogDialog(
         statusText = (cur?.let { it.name + ": " + it.state + if (it.error.isNotEmpty()) " (" + it.error + ")" else "" } ?: "No account selected") +
             if (error.isNotEmpty()) "\n" + error else "",
+        accountName = cur?.name ?: "", onAccount = { showAccounts = true },
         onClose = { showLog = false }
     )
 
-    if (showBackup) BackupDialog(url, key, accountName = cur?.name ?: "",
-        onPrivacy = { showBackup = false; showAccounts = true },
-        onPin = { showBackup = false; showPin = true },
-        onProfile = { if (sel != 0) { showBackup = false; profileFor = sel } },
-        onUpdate = { showBackup = false; showUpdate = true }) { showBackup = false }
+    if (showPrivacy && cur != null) {
+        PrivacyScreen(cur,
+            onToggle = { field, value ->
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$sel", JSONObject().put(field, value)) }; tick++ }
+                    catch (e: Exception) { error = e.message ?: "Failed" }
+                }
+            },
+            onAccount = { showAccounts = true },
+            onBack = { showPrivacy = false })
+    }
+
+    if (showContactInfo && openNumber != null && !isGroup(openNumber!!)) {
+        ContactInfoScreen(url, key, sel, cur?.name ?: "", openNumber!!, threadName, threadAvatar, msgs,
+            onAccount = { showAccounts = true },
+            onBack = { showContactInfo = false },
+            onMessage = { showContactInfo = false },
+            onSearch = { showContactInfo = false; showMsgSearch = true },
+            onBlock = { block ->
+                val num = openNumber!!
+                scope.launch {
+                    try {
+                        runCommand(url, key, sel, if (block) "block" else "unblock", JSONObject().put("number", num))
+                        snack.showSnackbar(if (block) "+$num blocked" else "+$num unblocked")
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Could not update block" }
+                }
+            },
+            onDisappearing = { secs ->
+                val num = openNumber!!
+                scope.launch {
+                    try {
+                        runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", secs))
+                        snack.showSnackbar(if (secs > 0) "Disappearing on (24h)" else "Disappearing off")
+                    } catch (e: Exception) { error = e.message ?: "Failed" }
+                }
+            })
+    }
+
+    if (showGroups) {
+        GroupListScreen(convs, url, key, cur?.name ?: "",
+            onAccount = { showAccounts = true },
+            onBack = { showGroups = false },
+            onOpen = { c ->
+                showGroups = false; openNumber = c.number; threadAvatar = c.avatar
+                threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList()
+            },
+            onNewGroup = { showGroups = false; tool = "newgroup" })
+    }
 
     if (showPin) PinSettingsDialog { showPin = false }
 
     if (showMsgSearch) MessageSearchDialog(msgs) { showMsgSearch = false }
 
-    if (showContacts) ContactsDialog(url, key, sel,
-        onPick = { num, name ->
-            openNumber = num; threadName = name; threadAvatar = ""
-            presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
-        },
-        onClose = { showContacts = false })
+    if (showContacts || newChat) {
+        SelectContactScreen(url, key, sel, cur?.name ?: "",
+            onAccount = { showAccounts = true },
+            onBack = { showContacts = false; newChat = false },
+            onPick = { num, name ->
+                showContacts = false; openNumber = num; threadName = name; threadAvatar = ""
+                presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
+            },
+            onNewGroup = { showContacts = false; newChat = false; tool = "newgroup" },
+            onBroadcast = { showContacts = false; newChat = false; promptKind = "broadcast" },
+            onMessageNumber = { raw ->
+                val digits = raw.filter { it.isDigit() }
+                val normalized = if (digits.length == 10) "91$digits" else digits
+                if (normalized.length < 11 || normalized.length > 15) {
+                    error = "Enter a valid mobile number."
+                } else scope.launch {
+                    sending = true
+                    try {
+                        val r = runCommand(url, key, sel, "check_number", JSONObject().put("number", normalized))
+                        if (r.optBoolean("exists")) {
+                            showContacts = false
+                            openNumber = r.optString("number", normalized)
+                            threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
+                            newChat = false; msgs = emptyList()
+                        } else error = "This number is not on WhatsApp."
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Could not check the number" }
+                    sending = false
+                }
+            },
+            checking = sending)
+    }
 
-    if (locked) PinLockScreen { locked = false }
+    if (locked) PinLockScreen(accountName = cur?.name ?: "") { locked = false }
 
     if (showUpdate) UpdateDialog { showUpdate = false }
 
@@ -2725,59 +2846,110 @@ fun MessengerScreen() {
     actionMsg?.let { m ->
         val mine = m.dir == "out"
         val sentOk = m.status in listOf("sent", "delivered", "read")
-        AlertDialog(
-            onDismissRequest = { actionMsg = null },
-            icon = { Icon(Icons.Filled.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = { Text("Message") },
-            text = {
-                Column {
-                    if (!m.deleted) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            listOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F").forEach { e ->
-                                TextButton(
-                                    onClick = {
-                                        actionMsg = null
-                                        val send = if (m.myReaction == e) "" else e
-                                        scope.launch {
-                                            try {
-                                                withContext(Dispatchers.IO) {
-                                                    call(url, key, "POST", "/api/messages/react", JSONObject().put("id", m.id).put("emoji", send))
-                                                }
-                                                tick++
-                                            } catch (ex: Exception) { error = ex.message ?: "Could not react" }
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(4.dp), modifier = Modifier.widthIn(min = 40.dp)
-                                ) { Text(e, style = MaterialTheme.typography.titleLarge) }
-                            }
-                        }
-                        TextButton(onClick = { actionMsg = null; editing = null; replyTo = m }) { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Reply") }
-                        if (mine && sentOk && m.mediaKey.isEmpty() && m.body.isNotEmpty()) {
-                            TextButton(onClick = { actionMsg = null; replyTo = null; editing = m; text = m.body }) { Icon(Icons.Filled.Edit, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Edit") }
-                        }
+        val clip = LocalClipboardManager.current
+        fun react(e: String) {
+            actionMsg = null
+            val send = if (m.myReaction == e) "" else e
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        call(url, key, "POST", "/api/messages/react", JSONObject().put("id", m.id).put("emoji", send))
                     }
-                    TextButton(onClick = { actionMsg = null; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/star", JSONObject().put("id", m.id)) }; tick++ } catch (ex: Exception) { error = ex.message ?: "Could not star" } } }) { Icon(Icons.Filled.Star, contentDescription = null); Spacer(Modifier.width(8.dp)); Text(if (m.starred) "Unstar" else "Star") }
-                    TextButton(onClick = { forwardMsg = m; actionMsg = null }) { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Forward") }
-                    if (m.body.isNotEmpty()) {
-                        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
-                        TextButton(onClick = { clip.setText(AnnotatedString(m.body)); actionMsg = null }) { Icon(Icons.Filled.ContentCopy, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Copy") }
+                    tick++
+                } catch (ex: Exception) { error = ex.message ?: "Could not react" }
+            }
+        }
+        fun star() {
+            actionMsg = null
+            scope.launch {
+                try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/star", JSONObject().put("id", m.id)) }; tick++ }
+                catch (ex: Exception) { error = ex.message ?: "Could not star" }
+            }
+        }
+        ModalBottomSheet(onDismissRequest = { actionMsg = null },
+            containerColor = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { actionMsg = null }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close")
                     }
-                    TextButton(onClick = { actionMsg = null; msgToDelete = m }) { Icon(Icons.Filled.Delete, contentDescription = null); Spacer(Modifier.width(8.dp)); Text("Delete for me") }
-                    if (mine && sentOk && !m.deleted) {
-                        TextButton(onClick = {
-                            actionMsg = null
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/revoke", JSONObject().put("id", m.id)) }
-                                    tick++
-                                } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
-                            }
-                        }) { Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(8.dp)); Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
+                    Text("1 selected", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                    AccountPill(cur?.name ?: "Account") { actionMsg = null; showAccounts = true }
+                    if (!m.deleted) IconButton(onClick = { actionMsg = null; editing = null; replyTo = m }) {
+                        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply")
+                    }
+                    IconButton(onClick = { star() }) {
+                        Icon(Icons.Filled.Star, contentDescription = if (m.starred) "Unstar" else "Star")
+                    }
+                    IconButton(onClick = { forwardMsg = m; actionMsg = null }) {
+                        Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward")
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { actionMsg = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") } }
-        )
+                if (!m.deleted) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            listOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE4F").forEach { e ->
+                                TextButton(onClick = { react(e) }, contentPadding = PaddingValues(4.dp),
+                                    modifier = Modifier.widthIn(min = 44.dp)) {
+                                    Text(e, style = MaterialTheme.typography.titleLarge)
+                                }
+                            }
+                            IconButton(onClick = { react("\uD83D\uDE22") }) {
+                                Icon(Icons.Filled.Add, contentDescription = "More reactions")
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        @Composable
+                        fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+                                    danger: Boolean = false, act: () -> Unit) {
+                            Row(Modifier.fillMaxWidth().clickable { act() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp),
+                                    tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(14.dp))
+                                Text(label, style = MaterialTheme.typography.bodyLarge,
+                                    color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                        if (!m.deleted) {
+                            MenuRow(Icons.AutoMirrored.Filled.Reply, "Reply") { actionMsg = null; editing = null; replyTo = m }
+                            if (mine && sentOk && m.mediaKey.isEmpty() && m.body.isNotEmpty()) {
+                                MenuRow(Icons.Filled.Edit, "Edit") { actionMsg = null; replyTo = null; editing = m; text = m.body }
+                            }
+                        }
+                        MenuRow(Icons.AutoMirrored.Filled.Forward, "Forward") { forwardMsg = m; actionMsg = null }
+                        MenuRow(Icons.Filled.Star, if (m.starred) "Unstar" else "Star") { star() }
+                        if (m.body.isNotEmpty()) {
+                            MenuRow(Icons.Filled.ContentCopy, "Copy") { clip.setText(AnnotatedString(m.body)); actionMsg = null }
+                        }
+                        MenuRow(Icons.Filled.Delete, "Delete for me", danger = true) { actionMsg = null; msgToDelete = m }
+                        if (mine && sentOk && !m.deleted) {
+                            MenuRow(Icons.Filled.DeleteSweep, "Delete for everyone", danger = true) {
+                                actionMsg = null
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/revoke", JSONObject().put("id", m.id)) }
+                                        tick++
+                                    } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     forwardMsg?.let { m ->

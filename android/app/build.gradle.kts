@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.messenger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.13"
+        versionCode = 20
+        versionName = "1.14"
         ndk { abiFilters += "arm64-v8a" }
     }
 

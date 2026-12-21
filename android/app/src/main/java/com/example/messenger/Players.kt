@@ -29,6 +29,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,20 +99,52 @@ private fun extFor(mime: String, fallback: String): String = when {
 // ---------------------------------------------------------------- image viewer
 
 @Composable
-fun ImageViewerDialog(mediaKey: String, url: String, key: String, onClose: () -> Unit) {
+fun ImageViewerDialog(mediaKey: String, url: String, key: String,
+    title: String = "", subtitle: String = "", caption: String = "",
+    onForward: () -> Unit = {}, onDelete: () -> Unit = {}, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var bmp by remember(mediaKey) { mutableStateOf<Bitmap?>(null) }
+    var bytes by remember(mediaKey) { mutableStateOf<ByteArray?>(null) }
     var failed by remember(mediaKey) { mutableStateOf(false) }
+    var saved by remember(mediaKey) { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(mediaKey) {
         try {
-            val b = withContext(Dispatchers.IO) { decodeScaled(callBytes(url, key, "/api/media/$mediaKey"), 2048) }
-            if (b != null) bmp = b else failed = true
+            val b = callBytes(url, key, "/api/media/$mediaKey")
+            bytes = b
+            val d = withContext(Dispatchers.IO) { decodeScaled(b, 2048) }
+            if (d != null) bmp = d else failed = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             failed = true
+        }
+    }
+    fun save() {
+        val b = bytes ?: return
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val name = "multiwa_" + System.currentTimeMillis() + ".jpg"
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        val values = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/MultiWA")
+                        }
+                        val uri = ctx.contentResolver.insert(
+                            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw Exception("save failed")
+                        ctx.contentResolver.openOutputStream(uri)?.use { it.write(b) }
+                    } else {
+                        openFileBytes(ctx, b, name, "image/jpeg")
+                    }
+                }
+                saved = true
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { failed = true }
         }
     }
 
@@ -134,8 +175,60 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String, onClose: () ->
                     color = Color.White, modifier = Modifier.align(Alignment.Center)
                 )
             }
-            IconButton(onClick = onClose, modifier = Modifier.statusBarsPadding().align(Alignment.TopStart)) {
-                Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+            // Top bar (design): back, name + date, forward / download / delete
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f)).statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title.ifBlank { "Photo" }, color = Color.White, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle.isNotBlank()) Text(subtitle, color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = onForward) {
+                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward", tint = Color.White)
+                }
+                IconButton(onClick = { save() }) {
+                    Icon(Icons.Filled.Download, contentDescription = "Save", tint = Color.White)
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = Color.White)
+                }
+            }
+            // Bottom bar (design): counter, caption, Forward / Save / Delete
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f)).navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                val sizeText = bytes?.let { " · %.1f MB".format(it.size / 1024.0 / 1024.0) } ?: ""
+                Text("1 of 1$sizeText" + if (saved) " · Saved to gallery" else "",
+                    color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
+                if (caption.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(caption, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = onForward) {
+                        Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Forward", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = { save() }) {
+                        Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Save", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = onDelete) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Delete", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
     }

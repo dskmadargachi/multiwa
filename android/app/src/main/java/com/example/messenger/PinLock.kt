@@ -134,7 +134,7 @@ private fun PinKey(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun PinLockScreen(onUnlock: () -> Unit) {
+fun PinLockScreen(accountName: String = "", onUnlock: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -150,8 +150,28 @@ fun PinLockScreen(onUnlock: () -> Unit) {
         }
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            if (accountName.isNotBlank()) {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
+                    horizontalArrangement = Arrangement.End) { AccountPill(accountName) {} }
+            }
+            // Design tabs: Unlock / Set PIN / Change (Unlock is the live one here)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Unlock", "Set PIN", "Change").forEachIndexed { i, label ->
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                        .background(if (i == 0) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(label, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold,
+                            color = if (i == 0) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         Column(
-            Modifier.fillMaxSize().padding(28.dp),
+            Modifier.weight(1f).fillMaxWidth().padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -188,6 +208,7 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                 onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) }
             )
         }
+        }
     }
 }
 
@@ -205,15 +226,36 @@ fun PinSettingsDialog(onClose: () -> Unit) {
         1 -> if (isSet) "Enter new PIN (4-6 digits)" else "Set a PIN (4-6 digits)"
         else -> "Enter the PIN again"
     }
-    AlertDialog(
-        onDismissRequest = onClose,
-        icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("PIN lock") },
-        text = {
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            DesignHeader("PIN lock", onBack = onClose)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Set PIN", "Change").forEachIndexed { i, label ->
+                    val active = if (isSet) i == 1 else i == 0
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                        .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(label, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold,
+                            color = if (active) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
             Column(
+                Modifier.weight(1f).fillMaxWidth().padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.Center
             ) {
+                Box(Modifier.size(72.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(34.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(16.dp))
                 Text(
                     if (isSet) "PIN lock is ON. The app locks when opened and after 1 minute in the background."
                     else "The app will ask for this PIN when opened and after 1 minute in the background.",
@@ -239,8 +281,7 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     textAlign = TextAlign.Center
                 )
             }
-        },
-        confirmButton = {
+                Spacer(Modifier.height(20.dp))
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     enabled = entry.length >= 4,
@@ -279,10 +320,7 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("Turn off PIN lock", maxLines = 1, softWrap = false)
                 }
-                TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) {
-                    Text("Close", maxLines = 1, softWrap = false)
-                }
             }
         }
-    )
+    }
 }
