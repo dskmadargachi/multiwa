@@ -117,13 +117,11 @@ When backup is **on**, everything backs up **automatically**:
 
 ## Planned next (v1.11)
 
-- **Baileys 7.2.2 → 7.2.4 upgrade** (evaluated 2026-12-20, deferred from
-  v1.10): dependencies are identical and no Unicode-property regex or
-  native code was found, and import/auth smoke tests pass on desktop
-  Node — but there is no embedded Node 18 / no-ICU runtime here to test
-  on, and the 7.2.4 notes promise auth compatibility from 7.2.3, not
-  7.2.2, so the bump ships only after a real-phone session test.
-- With 7.2.4: **scheduled messages** UI (schedule from the composer,
+- **Baileys 7.2.4** (v1.18, owner order 2026-12-21): exact-pinned,
+  dependencies identical to 7.2.2, no Unicode-property regex found,
+  import smoke test passes. Real-phone session test still required
+  (embedded Node 18/no-ICU cannot be tested here).
+- Next with 7.2.4: **scheduled messages** UI (schedule from the composer,
   list + cancel scheduled), then sticker packs and username management
   if they prove stable.
 - Also planned: auto-reply, chat export, biometric unlock.
