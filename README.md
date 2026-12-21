@@ -147,7 +147,7 @@ When backup is **on**, everything backs up **automatically**:
 ## Build from source
 
 ```text
-android/     Kotlin + Jetpack Compose app (app id com.wamessenger)
+android/     Kotlin + Jetpack Compose app (app id com.multiwa.messenger)
 phone-js/    Embedded Node payload: local server + Baileys relay
 worker/      Optional backup Worker (Cloudflare) + panel page
 update/      update.json - same-signed release APK location + SHA-256

@@ -9,7 +9,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.wamessenger"
+        applicationId = "com.multiwa.messenger"
         minSdk = 26
         targetSdk = 34
         versionCode = 23
