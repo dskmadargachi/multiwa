@@ -152,7 +152,7 @@ public class NodeService extends Service {
     Notification.Builder b = Build.VERSION.SDK_INT >= 26
         ? new Notification.Builder(this, "whatsapp") : new Notification.Builder(this);
     return b.setContentTitle("MultiWA").setContentText(text)
-        .setSmallIcon(android.R.drawable.ic_dialog_info).setContentIntent(p)
+        .setSmallIcon(com.example.messenger.R.drawable.ic_stat_multiwa).setContentIntent(p)
         .setOngoing(true).build();
   }
 
