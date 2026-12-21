@@ -1162,6 +1162,28 @@ async function syncBackup(manual = false) {
   } finally { backupBusy = false }
 }
 setInterval(() => { const b = db.backup; if (b?.enabled && b.key) syncBackup().catch(() => {}) }, 60000)
+// ---------- MultiWA Web outbox (web -> Worker -> this phone -> Baileys) ----------
+let webOutboxBusy=false
+async function pollWebOutbox(){
+  const b=backupCfg(); if(!b.key||webOutboxBusy) return; webOutboxBusy=true
+  try{
+    const r=await backupFetch(b,'/api/backup/outbox'); const j=await r.json()
+    const done=[]
+    for(const o of (j.outbox||[])){
+      const acc=db.accounts.find(a=>a.name===o.account_name)||db.accounts[0]
+      if(!acc) continue
+      if(!db.messages.some(m=>m.web_outbox_id===o.id)){
+        db.messages.push({id:nextId('messages'),account_id:acc.id,direction:'out',number:o.number,
+          body:o.body||'',status:'pending',created_at:Date.now(),updated_at:Date.now(),web_outbox_id:o.id})
+      }
+      done.push(o.id)
+    }
+    if(done.length){ save(); await backupFetch(b,'/api/backup/outbox/done',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({ids:done})}) }
+  }catch{} finally{webOutboxBusy=false}
+}
+setInterval(pollWebOutbox,10000)
+
 
 export function startLocalServer(port) {
   const server = http.createServer((req, res) => {

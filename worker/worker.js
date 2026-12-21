@@ -104,7 +104,7 @@ export default {
     // creates in the Cloudflare dashboard and pastes into MultiWA Settings),
     // so the legacy APP_KEY never has to be viewed or changed. Panel, relay
     // and legacy media still require their original keys only.
-    const isBackup = p.startsWith('/api/backup/')
+    const isBackup = p.startsWith('/api/backup/') || p.startsWith('/api/web/')
     const accepted = p.startsWith('/api/relay/')
       ? [env.RELAY_KEY]
       : isBackup
@@ -614,6 +614,76 @@ export default {
         await db.prepare('DELETE FROM backup_sessions WHERE account_name = ?').bind(name).run()
         return json({ ok: true })
       }
+
+      // ---------- MultiWA Web (owner panel, same Stitch design) ----------
+      // Web reads the phone-synced backup_messages (phone Baileys is the
+      // only WhatsApp connection) and queues sends in web_outbox; the phone
+      // polls /api/backup/outbox and sends through its own Baileys session.
+      // Auth: APP_KEY or owner's MULTIWA_KEY (same key as app Settings).
+      if (p.startsWith('/api/web/') || p.startsWith('/api/backup/outbox')) {
+        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_messages (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL,
+          account_name TEXT, direction TEXT, number TEXT, body TEXT, status TEXT,
+          created_at INTEGER, updated_at INTEGER, media_key TEXT, media_type TEXT,
+          media_name TEXT, media_mime TEXT, reply_text TEXT, reaction TEXT,
+          my_reaction TEXT, edited INTEGER, deleted INTEGER, ptt INTEGER,
+          view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
+        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
+          account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
+        await db.prepare(`CREATE TABLE IF NOT EXISTS web_outbox (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT, number TEXT,
+          body TEXT, status TEXT DEFAULT 'pending', created_at INTEGER, done_at INTEGER)`).run()
+      }
+      if (req.method === 'GET' && p === '/api/web/state') {
+        const { results: sessions } = await db.prepare('SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
+        const { results: accs } = await db.prepare('SELECT DISTINCT account_name FROM backup_messages WHERE account_name IS NOT NULL AND account_name != \'\'').all()
+        const names = [...new Set([...sessions.map(x=>x.account_name), ...accs.map(x=>x.account_name)])]
+        const accounts = []
+        for (const name of names) {
+          const { results: convs } = await db.prepare(
+            `SELECT number, body, direction, media_type, chat_name, sender_name, status, created_at AS ts
+             FROM backup_messages WHERE account_name=? AND number!='status'
+             AND seq IN (SELECT MAX(seq) FROM backup_messages WHERE account_name=? AND number!='status' GROUP BY number)
+             ORDER BY seq DESC LIMIT 100`).bind(name, name).all()
+          for (const c of convs) c.body = await dec(env, c.body)
+          const sess = sessions.find(x=>x.account_name===name)
+          accounts.push({ name, backup_at: sess?.updated_at || 0, conversations: convs })
+        }
+        const msg = await db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS last_at FROM backup_messages').first()
+        const out = await db.prepare("SELECT COUNT(*) AS n FROM web_outbox WHERE status='pending'").first()
+        return json({ ok:true, accounts, messages: msg?.n||0, last_sync_at: msg?.last_at||0, pending_sends: out?.n||0 })
+      }
+      if (req.method === 'GET' && p === '/api/web/thread') {
+        const acc = String(url.searchParams.get('account')||'').slice(0,40)
+        const num = norm(url.searchParams.get('number'))
+        if (!acc || !num) return json({ error:'account and number required' },400)
+        const { results } = await db.prepare(
+          `SELECT seq AS id, direction, number, body, status, created_at, media_type, media_name,
+                  reply_text, reaction, my_reaction, edited, deleted, view_once, sender_name
+           FROM backup_messages WHERE account_name=? AND number=? ORDER BY seq DESC LIMIT 150`).bind(acc,num).all()
+        for (const r of results) { r.body = await dec(env,r.body); r.reply_text = await dec(env,r.reply_text) }
+        return json({ messages: results.reverse() })
+      }
+      if (req.method === 'POST' && p === '/api/web/send') {
+        const acc = String(body.account||'').slice(0,40)
+        const num = norm(body.number)
+        const text = String(body.message||'').trim().slice(0,4000)
+        if (!acc || !num || !text) return json({ error:'account, number and message required' },400)
+        const r = await db.prepare('INSERT INTO web_outbox (account_name,number,body,status,created_at) VALUES (?,?,?,?,?)')
+          .bind(acc,num,await enc(env,text),'pending',now).run()
+        return json({ ok:true, id:r.meta.last_row_id, note:'Queued. Your phone app sends it when online.' })
+      }
+      if (req.method === 'GET' && p === '/api/backup/outbox') {
+        const { results } = await db.prepare("SELECT id,account_name,number,body,created_at FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
+        for (const r of results) r.body = await dec(env,r.body)
+        return json({ outbox: results })
+      }
+      if (req.method === 'POST' && p === '/api/backup/outbox/done') {
+        const ids = (Array.isArray(body.ids)?body.ids:[]).map(Number).filter(Boolean).slice(0,50)
+        for (const id of ids) await db.prepare("UPDATE web_outbox SET status='done',done_at=? WHERE id=?").bind(now,id).run()
+        return json({ ok:true, done:ids.length })
+      }
+
       // Backup status for the app Settings card: counts and times only,
       // never message/session content. Same backup-key auth as above.
       if (req.method === 'GET' && p === '/api/backup/status') {
