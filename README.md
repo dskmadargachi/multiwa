@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.28-00a884?style=for-the-badge" alt="Version v1.28"></a>
+  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.29-00a884?style=for-the-badge" alt="Version v1.29"></a>
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-encrypted-128c7e?style=for-the-badge" alt="Encrypted backup">
@@ -42,7 +42,7 @@ Add an account, link it once by QR code or pairing code, and chat from MultiWA.
 | **Message tools** | Reactions, reply, edit, forward, star, pin, archive, disappearing messages, block/unblock |
 | **Status** | View and post status (text, photo, video); download statuses and profile pictures |
 | **Profile** | WhatsApp-style profile pages — tap a photo for the profile, tap again for the full picture, message straight from the profile |
-| **Theme** | Light mode with a clean white header, dark mode fully dark — follows your phone |
+| **Theme** | WhatsApp-green header in light mode, deep-green header in dark mode — follows your phone |
 | **Lock** | Optional PIN lock with an inbuilt numeric keypad that unlocks as you type |
 | **Backup** | Encrypted server backup, local backup file, and save/restore through Android's file picker (incl. Google Drive) |
 | **Web** | Optional MultiWA Web panel on your own Worker — read and send from a browser while the phone relay is online |
@@ -159,11 +159,12 @@ assets/      README banner / diagram SVGs
 
 ## Current release
 
-**MultiWA v1.28** (versionCode 34) — one icon everywhere: launcher,
+**MultiWA v1.29** (versionCode 35) — WhatsApp-green header (#075E54)
+with white title/icons in light mode, deep-green header in dark mode.
+On top of v1.28: one icon everywhere: launcher,
 splash, header, notification and README graphics all use the same
 deep-teal tile with two overlapping chat bubbles (many accounts, one chat app). On top of v1.27: profile-picture refresh fix
-(no more false "expired"), WhatsApp-style white header in light mode and
-fully dark dark mode, on top of Android-identity pairing for view-once
+(no more false "expired"), fully dark dark mode, on top of Android-identity pairing for view-once
 delivery, background-running fixes, WhatsApp-style profile pages,
 status download, kept view-once/deleted messages, privacy toggles,
 PIN lock, quick replies, in-chat search and encrypted backup/restore.

@@ -328,9 +328,11 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 
-@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
+// v1.29: WhatsApp-green header (owner order) — classic WhatsApp teal-green
+// #075E54 in light mode with white title/icons; deep green in dark mode.
+@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF0B3D36) else WaTeal
 @Composable fun topBarBrush(): Brush = Brush.horizontalGradient(listOf(topBarColor(), topBarColor()))
-@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE8F2FB) else Color(0xFF111B21)
+@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE8F2FB) else Color.White
 @Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFECE5DD)
 @Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005047) else Color(0xFFD9FDD3)
 @Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
