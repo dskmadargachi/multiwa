@@ -2343,7 +2343,7 @@ fun MessengerScreen() {
     var presence by remember { mutableStateOf("unknown") }
     var lastSeen by remember { mutableStateOf(0L) }
     var threadName by remember { mutableStateOf("") }
-    var tab by rememberSaveable { mutableIntStateOf(0) }                    // 0 = chats, 1 = status, 2 = settings
+    var tab by rememberSaveable { mutableStateOf(0) }                    // 0 = chats, 1 = status, 2 = settings
     var groups by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var recMime by remember { mutableStateOf("audio/mp4") }
     var recName by remember { mutableStateOf("voice.m4a") }
