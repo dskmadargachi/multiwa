@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MultiWA status-bar icon: professional vector M in a chat bubble.
-     White silhouette only (Android tints small icons); no emoji. -->
+<!-- MultiWA status-bar icon: SAME two-bubble geometry as the launcher
+     icon scaled to 24dp. White silhouette (Android tints small icons);
+     back bubble semi-transparent so "two chats" still reads, front
+     bubble dots cut out. No emoji. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24"
     android:tint="#FFFFFF">
-    <path
-        android:pathData="M12,2C6.48,2 2,6.14 2,11.25c0,2.9 1.44,5.48 3.7,7.08L5,22l3.9,-1.95c0.98,0.3 2.02,0.45 3.1,0.45 5.52,0 10,-4.14 10,-9.25C22,6.14 17.52,2 12,2zM8.2,16.5L7,8h2.3l1.1,5.2L12,8.6l1.6,4.6L14.7,8H17l-1.2,8.5h-2.2l-1.6,-4.4l-1.6,4.4z"
-        android:fillColor="@android:color/white" />
+    <path android:pathData="M12,5.78 h3.56 a3.11,3.11 0 0 0.22 3.11,3.11 v1.33 a3.11,3.11 0 0 0.22 -3.11,3.11 h-3.56 a3.11,3.11 0 0 0.22 -3.11,-3.11 v-1.33 a3.11,3.11 0 0 0.22 3.11,-3.11 z" android:fillColor="#FFFFFF" android:fillAlpha="0.55" />
+    <path android:pathData="M7.11,16.89 L6.22,20 L9.78,17.33 z" android:fillColor="#FFFFFF" />
+    <path android:pathData="M8.44,9.78 h3.56 a3.11,3.11 0 0 0.22 3.11,3.11 v1.33 a3.11,3.11 0 0 0.22 -3.11,3.11 h-3.56 a3.11,3.11 0 0 0.22 -3.11,-3.11 v-1.33 a3.11,3.11 0 0 0.22 3.11,-3.11 z M6.84,13.56 a0.93,0.93 0 0.22,0 1.87,0 a0.93,0.93 0 0.22,0 -1.87,0 M9.29,13.56 a0.93,0.93 0 0.22,0 1.87,0 a0.93,0.93 0 0.22,0 -1.87,0 M11.73,13.56 a0.93,0.93 0 0.22,0 1.87,0 a0.93,0.93 0 0.22,0 -1.87,0"
+        android:fillColor="#FFFFFF" android:fillType="evenOdd" />
 </vector>

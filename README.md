@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.27-00a884?style=for-the-badge" alt="Version v1.27"></a>
+  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.28-00a884?style=for-the-badge" alt="Version v1.28"></a>
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-encrypted-128c7e?style=for-the-badge" alt="Encrypted backup">
@@ -159,7 +159,9 @@ assets/      README banner / diagram SVGs
 
 ## Current release
 
-**MultiWA v1.27** (versionCode 33) — profile-picture refresh fix
+**MultiWA v1.28** (versionCode 34) — one icon everywhere: launcher,
+splash, header, notification and README graphics all use the same
+deep-teal tile with two overlapping chat bubbles (many accounts, one chat app). On top of v1.27: profile-picture refresh fix
 (no more false "expired"), WhatsApp-style white header in light mode and
 fully dark dark mode, on top of Android-identity pairing for view-once
 delivery, background-running fixes, WhatsApp-style profile pages,

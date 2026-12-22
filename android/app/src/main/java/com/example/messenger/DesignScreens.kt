@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
@@ -91,7 +90,9 @@ fun DesignHeader(
             Spacer(Modifier.width(4.dp))
         }
         if (forumIcon) {
-            Icon(Icons.Filled.Forum, contentDescription = null, tint = topBarText(), modifier = Modifier.size(26.dp))
+            // Same launcher-icon tile: deep teal + white/mint M.
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF063E36)),
+                contentAlignment = Alignment.Center) { BrandMark(36.dp) }
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {

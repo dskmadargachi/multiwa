@@ -1121,16 +1121,30 @@ fun qrBitmap(text: String, size: Int = 640): Bitmap {
 
 @Composable
 fun BrandMark(size: Dp = 24.dp) {
-    // MultiWA mark: simple rounded "M" - white stems, mint centre stroke.
+    // MultiWA mark: two overlapping chat bubbles (many accounts, one chat
+    // app) - EXACT launcher-icon geometry on the 108 grid, always on the
+    // deep-teal tile (#063E36) like the launcher icon.
     androidx.compose.foundation.Canvas(Modifier.size(size)) {
         val w = this.size.width; val h = this.size.height
-        val sw = w * 0.20f
-        val cap = androidx.compose.ui.graphics.StrokeCap.Round
-        fun pt(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(w * x, h * y)
-        drawLine(Color.White, pt(0.22f, 0.82f), pt(0.22f, 0.20f), sw, cap)
-        drawLine(Color.White, pt(0.78f, 0.82f), pt(0.78f, 0.20f), sw, cap)
-        drawLine(Color(0xFF5EEABE), pt(0.22f, 0.20f), pt(0.50f, 0.56f), sw, cap)
-        drawLine(Color(0xFF5EEABE), pt(0.50f, 0.56f), pt(0.78f, 0.20f), sw, cap)
+        fun x(v: Float) = w * v / 108f
+        fun y(v: Float) = h * v / 108f
+        val mint = Color(0xFF5EEABE); val teal = Color(0xFF063E36)
+        // Back bubble (mint) x40-84 y26-60, corner 14
+        drawRoundRect(mint, androidx.compose.ui.geometry.Offset(x(40f), y(26f)),
+            androidx.compose.ui.geometry.Size(x(44f), y(34f)),
+            androidx.compose.ui.geometry.CornerRadius(x(14f), y(14f)))
+        drawCircle(teal, x(3.5f), androidx.compose.ui.geometry.Offset(x(58f), y(36f)))
+        drawCircle(teal, x(3.5f), androidx.compose.ui.geometry.Offset(x(70f), y(36f)))
+        // Front bubble tail + body (white) x24-68 y44-78, corner 14
+        val tail = androidx.compose.ui.graphics.Path().apply {
+            moveTo(x(32f), y(76f)); lineTo(x(28f), y(90f)); lineTo(x(44f), y(78f)); close()
+        }
+        drawPath(tail, Color.White)
+        drawRoundRect(Color.White, androidx.compose.ui.geometry.Offset(x(24f), y(44f)),
+            androidx.compose.ui.geometry.Size(x(44f), y(34f)),
+            androidx.compose.ui.geometry.CornerRadius(x(14f), y(14f)))
+        for (cx in listOf(35f, 46f, 57f))
+            drawCircle(teal, x(4.2f), androidx.compose.ui.geometry.Offset(x(cx), y(61f)))
     }
 }
 
@@ -2774,11 +2788,10 @@ fun MessengerScreen() {
                     verticalArrangement = Arrangement.Center
                 ) {
                     Box(
-                        Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)).background(WaTeal),
+                        Modifier.size(88.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF063E36)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.Forum, contentDescription = null, tint = Color.White,
-                            modifier = Modifier.size(48.dp))
+                        BrandMark(88.dp)
                     }
                     Spacer(Modifier.height(22.dp))
                     Text("MultiWA", style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Bold,
