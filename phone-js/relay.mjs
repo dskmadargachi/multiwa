@@ -38,6 +38,10 @@ if (!WORKER_URL || !RELAY_KEY) {
   process.exit(1)
 }
 
+// v1.45: every relay log line carries ISO time; account lines already
+// carry [id], global lines get [relay]. No bodies/tokens ever logged.
+if (!console.__mwTs) { console.__mwTs = true; const _log = console.log.bind(console)
+  console.log = (...a) => _log(new Date().toISOString(), ...a) }
 const sessions = new Map() // id (string) -> { sock, status, qr, stopped }
 // Recent messages by wa_id for Baileys getMessage (retry/decrypt requests).
 // Without it, retry receipts and view-once re-downloads silently fail.
@@ -404,16 +408,33 @@ async function fetchVersion() {
   versionInFlight = (async () => {
     // Both sources in parallel with a hard cap each: sequential 8s+8s
     // stalls delayed every socket start (and every QR) on a bad network.
+    // Baileys 7.2.4 fetchLatest* use undici fetch (dispatcher option,
+    // no httpsAgent support) - IPv6 timeouts bypassed family 4. Fetch
+    // both sources ourselves over https with family 4.
+    const httpsGet = (url) => new Promise((resolve, reject) => {
+      const req = https.get(url, { agent: ipv4HttpsAgent, family: 4,
+        headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' } }, (res) => {
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)) }
+        let d = ''; res.setEncoding('utf8'); res.on('data', (c) => { d += c; if (d.length > 2e6) req.destroy() })
+        res.on('end', () => resolve(d))
+      })
+      req.setTimeout(6000, () => req.destroy(new Error('timed out after 6s')))
+      req.on('error', reject)
+    })
     const attempt = async (label, fn) => {
-      if (typeof fn !== 'function') return null
-      const r = await Promise.race([fn({ httpsAgent: ipv4HttpsAgent, httpAgent: ipv4HttpAgent, agent: ipv4HttpsAgent }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timed out after 6s')), 6000))])
-      if (r?.version && r.isLatest) return { label, version: r.version }
-      throw new Error(r?.error?.message || 'not latest')
+      const version = await fn()
+      if (Array.isArray(version)) return { label, version }
+      throw new Error('not latest')
     }
     const results = await Promise.allSettled([
-      attempt('WA Web', fetchLatestWaWebVersion),
-      attempt('Baileys', fetchLatestBaileysVersion),
+      attempt('WA Web', async () => {
+        const t = await httpsGet('https://web.whatsapp.com/sw.js')
+        const rev = t.match(/\\?"client_revision\\?":\s*(\d+)/)?.[1]
+        return rev ? [2, 3000, +rev] : null }),
+      attempt('Baileys', async () => {
+        const t = await httpsGet('https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts')
+        const m = t.match(/const version = \[(\d+),\s*(\d+),\s*(\d+)\]/)
+        return m ? [+m[1], +m[2], +m[3]] : null }),
     ])
     // v1.45: fetchLatestBaileysVersion can return the stale bundled
     // version as 'latest' when WA Web fetch fails; accepting it
@@ -570,7 +591,7 @@ async function startSession(id, name, opts = {}) {
     printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
     generateHighQualityLinkPreview: false,
     agent: ipv4HttpsAgent, fetchAgent: ipv4HttpsAgent,
-    connectTimeoutMs: 25000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
+    connectTimeoutMs: 30000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock
   s.qrCount = 0; s.versionUsed = version || BUNDLED_VERSION

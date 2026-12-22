@@ -158,6 +158,8 @@ const norm = (s) => {
 }
 // Rate-limited log (same reason as relay): repeated identical failures
 // must not bury the owner's Log.
+if (!console.__mwTs) { console.__mwTs = true; const _log = console.log.bind(console)
+  console.log = (...a) => _log(new Date().toISOString(), ...a) }
 const logOnceState = new Map()
 function logOnce(key, msg, windowMs = 300000) {
   const nowMs = Date.now()
@@ -1611,7 +1613,7 @@ async function backupFetch(b, path, opts = {}) {
       lastErr = e
     }
   }
-  throw new Error(backupErrText(lastErr))
+  throw new Error(backupErrText(lastErr) + ' host=' + (() => { try { return new URL(b.url).host } catch { return 'backup' } })() + ' path=' + path.split('?')[0])
 }
 // Per-stage backoff: one failing stage (e.g. profiles) must not block
 // or delay the others, and must not retry every minute forever.
