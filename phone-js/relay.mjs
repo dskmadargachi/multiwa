@@ -569,9 +569,19 @@ async function startSession(id, name, opts = {}) {
   // login payload under a web registration risks a 428/401 loop) and the
   // owner re-links once (menu: Log out and re-link) to gain one-view.
   const identityMarker = `${authDir(id)}/.identity-android`
+  const webPairingMarker = `${authDir(id)}/.identity-web-pairing`
   const registered = !!state.creds?.registered
-  let androidIdentity = fs.existsSync(identityMarker)
-  if (!registered && !androidIdentity) {
+  // v1.46: WhatsApp rejects pairing-code (companion_hello) for Android
+  // companions with 400 bad-request (Baileys 7.2.4 sends platform id 9 /
+  // display "Android (13)"; owner Log account 6 refused 3x, upstream
+  // issue 3210). QR linking as Android works and keeps one-view, so QR
+  // stays Android. Only an explicit pairing-code request on an
+  // UNREGISTERED account switches that account to web identity (marker
+  // below); already-registered Android accounts are never touched.
+  // Trade-off, told to the owner: a pairing-code-linked account is
+  // web-class, so one-view is withheld until re-linked by QR.
+  let androidIdentity = fs.existsSync(identityMarker) && !fs.existsSync(webPairingMarker)
+  if (!registered && !androidIdentity && !fs.existsSync(webPairingMarker)) {
     androidIdentity = true
     try { fs.writeFileSync(identityMarker, 'android\n') } catch {}
   }
@@ -1171,19 +1181,42 @@ async function doCommand(c) {
   if (c.kind === 'pairing_code') {
     // Pairing-code login runs while the account is still unlinked
     // (status qr/connecting), so it must not require 'online'.
-    if (!s?.sock) throw new Error('Account is still starting. Wait a few seconds and try again.')
-    if (s.status === 'online' || s.sock.authState?.creds?.registered) throw new Error('This account is already linked.')
+    if (!s) throw new Error('Account is still starting. Wait a few seconds and try again.')
+    if (s.status === 'online' || s.sock?.authState?.creds?.registered) throw new Error('This account is already linked.')
     let num = String(c.payload?.number || '').replace(/\D/g, '')
     if (num.length === 10) num = '91' + num // default India country code
     if (num.length < 11 || num.length > 15) throw new Error('Enter the full mobile number with country code.')
+    // Android companion + pairing code = WhatsApp 400 (see startSession).
+    // Switch this unregistered account to web identity and restart its
+    // socket, then wait for the QR event (socket ready) before asking.
+    const id = String(c.account_id)
+    if (s.androidIdentity) {
+      console.log(`[${id}] pairing code needs web identity - switching this unlinked account (QR link keeps Android/one-view)`)
+      try {
+        fs.mkdirSync(authDir(id), { recursive: true })
+        fs.writeFileSync(`${authDir(id)}/.identity-web-pairing`, 'web-pairing\n')
+        fs.rmSync(`${authDir(id)}/.identity-android`, { force: true })
+      } catch {}
+      s.androidIdentity = false
+      await startSession(id, s.name, { force: true })
+    }
+    // requestPairingCode before the socket is ready (no QR yet) also
+    // fails; wait up to 30s for qr/connecting socket to be live.
+    for (let i = 0; i < 60 && !(s.sock && s.status === 'qr'); i++) {
+      if (s.status === 'online') throw new Error('This account is already linked.')
+      await sleep(500)
+    }
+    if (!s.sock) throw new Error('Account is still starting. Wait a few seconds and try again.')
     try {
       const code = await s.sock.requestPairingCode(num)
-      console.log(`[${c.account_id}] pairing code requested`)
+      console.log(`[${id}] pairing code requested (web identity; one-view needs QR re-link)`)
       return { code: String(code) }
     } catch (e) {
       const m = String(e?.message || e)
+      const code2 = e?.output?.statusCode || e?.data?.statusCode || ''
+      console.log(`[${id}] pairing code failed: ${m}${code2 ? ' (' + code2 + ')' : ''}`)
       if (/rate|overlimit|too many/i.test(m)) throw new Error('WhatsApp refused: too many tries. Wait a few minutes, then request a new code.')
-      throw new Error('WhatsApp refused the pairing code. Check the number is on WhatsApp and try again.')
+      throw new Error('WhatsApp refused the pairing code. Wait a few minutes and try once, or link with the QR code tab instead.')
     }
   }
   if (c.kind === 'check_number') {

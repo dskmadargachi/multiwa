@@ -2,6 +2,6 @@
   "deprecated": true,
   "note": "Unused since the in-app updater moved to GitHub Releases. The updater reads https://api.github.com/repos/dskmadargachi/multiwa/releases/latest and installs the multiwa.apk asset. This file is kept only so old links do not 404; do not rely on it.",
   "apkUrl": "https://github.com/dskmadargachi/multiwa/releases/latest/download/multiwa.apk",
-  "versionCode": 51,
-  "versionName": "1.45"
+  "versionCode": 52,
+  "versionName": "1.46"
 }
