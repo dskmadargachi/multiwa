@@ -650,8 +650,14 @@ export default {
              AND seq IN (SELECT MAX(seq) FROM backup_messages WHERE account_name=? AND number!='status' GROUP BY number)
              ORDER BY seq DESC LIMIT 100`).bind(name, name).all()
           for (const c of convs) c.body = await dec(env, c.body)
+          // statuses ride in the same backup (number='status'), 24h only
+          const { results: statuses } = await db.prepare(
+            `SELECT seq AS id, direction, sender, sender_name, body, media_key, media_type, media_name, ptt, created_at
+             FROM backup_messages WHERE account_name=? AND number='status' AND created_at > ?
+             ORDER BY created_at DESC LIMIT 100`).bind(name, now - 24*3600*1000).all()
+          for (const s of statuses) s.body = await dec(env, s.body)
           const sess = sessions.find(x=>x.account_name===name)
-          accounts.push({ name, backup_at: sess?.updated_at || 0, conversations: convs })
+          accounts.push({ name, backup_at: sess?.updated_at || 0, conversations: convs, statuses })
         }
         const msg = await db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS last_at FROM backup_messages').first()
         const out = await db.prepare("SELECT COUNT(*) AS n FROM web_outbox WHERE status='pending'").first()
@@ -664,7 +670,7 @@ export default {
         if (!acc || !num) return json({ error:'account and number required' },400)
         const { results } = await db.prepare(
           `SELECT seq AS id, direction, number, body, status, created_at, media_key, media_type, media_name, media_mime, ptt,
-                  reply_text, reaction, my_reaction, edited, deleted, view_once, sender_name
+                  reply_text, reaction, my_reaction, edited, deleted, view_once, starred, sender_name
            FROM backup_messages WHERE account_name=? AND number=? ORDER BY created_at DESC, seq DESC LIMIT 150`).bind(acc,num).all()
         for (const r of results) { r.body = await dec(env,r.body); r.reply_text = await dec(env,r.reply_text) }
         results.reverse()
@@ -681,6 +687,28 @@ export default {
         }
         results.sort((a,b)=>(a.created_at||0)-(b.created_at||0))
         return json({ messages: results })
+      }
+      // chat profile from backup data only (name/number/counts; avatar and
+      // about text are not in the backup, so the panel must not invent them)
+      if (req.method === 'GET' && p === '/api/web/profile') {
+        const acc = String(url.searchParams.get('account')||'').slice(0,40)
+        const num = norm(url.searchParams.get('number'))
+        if (!acc || !num) return json({ error:'account and number required' },400)
+        const row = await db.prepare(
+          `SELECT MAX(chat_name) AS chat_name, COUNT(*) AS total,
+                  SUM(CASE WHEN media_key IS NOT NULL THEN 1 ELSE 0 END) AS media,
+                  SUM(CASE WHEN direction='in' THEN 1 ELSE 0 END) AS incoming,
+                  MIN(created_at) AS first_at, MAX(created_at) AS last_at
+           FROM backup_messages WHERE account_name=? AND number=?`).bind(acc,num).first()
+        const { results: senders } = num.startsWith('g:')
+          ? await db.prepare(
+              `SELECT DISTINCT sender_name FROM backup_messages
+               WHERE account_name=? AND number=? AND sender_name IS NOT NULL AND sender_name!='' LIMIT 30`).bind(acc,num).all()
+          : { results: [] }
+        return json({ ok:true, account:acc, number:num, is_group:num.startsWith('g:'),
+          chat_name: row?.chat_name || null, total: row?.total || 0, media: row?.media || 0,
+          incoming: row?.incoming || 0, first_at: row?.first_at || 0, last_at: row?.last_at || 0,
+          participants: senders.map(s=>s.sender_name) })
       }
       // backup media for the web panel (same backup-key auth as /api/web/*)
       const wm = p.match(/^\/api\/web\/media\/([0-9a-f-]{36})$/)

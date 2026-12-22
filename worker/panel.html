@@ -1,82 +1,163 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><meta name="color-scheme" content="light dark"><title>MultiWA Web</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='24' fill='%23063e36'/%3E%3Cpath d='M54 26h16a14 14 0 0 1 14 14v6a14 14 0 0 1-14 14H54a14 14 0 0 1-14-14v-6a14 14 0 0 1 14-14z' fill='%23fff'/%3E%3Cpath d='M32 76 28 90l16-12z' fill='%2325d366'/%3E%3Cpath d='M38 44h16a14 14 0 0 1 14 14v6a14 14 0 0 1-14 14H38a14 14 0 0 1-14-14v-6a14 14 0 0 1 14-14z' fill='%2325d366'/%3E%3Ccircle cx='35' cy='61' r='4.2' fill='%23fff'/%3E%3Ccircle cx='46' cy='61' r='4.2' fill='%23fff'/%3E%3Ccircle cx='57' cy='61' r='4.2' fill='%23fff'/%3E%3C/svg%3E">
 <style>
-/* Same look as the MultiWA app: white header + green title (light),
-   dark header + green title (dark), two-bubble icon. */
-:root{--bg:#ECE5DD;--panel:#fff;--ink:#111B21;--muted:#667781;--line:#E9EDEF;--chip:#F0F2F5;
---head:#fff;--title:#008069;--accent:#25D366;--onaccent:#002109;--out:#D9FDD3;--in:#fff;--bad:#BA1A1A;--search:#F0F2F5}
+/* MultiWA Web premium — same identity as the app: white header + green
+   title (light), dark header + green title (dark), two-bubble icon,
+   an icon on every option. */
+:root{--bg:#E7DFD3;--panel:#fff;--ink:#111B21;--muted:#667781;--line:#E9EDEF;--chip:#F0F2F5;
+--head:#fff;--title:#008069;--accent:#25D366;--accent2:#00A884;--onaccent:#002109;--out:#D9FDD3;--in:#fff;--bad:#BA1A1A;--search:#F0F2F5;
+--shadow:0 24px 70px rgba(6,62,54,.28);--soft:0 6px 24px rgba(17,27,33,.10);--glow:0 10px 28px rgba(37,211,102,.38)}
 @media(prefers-color-scheme:dark){:root{--bg:#0B141A;--panel:#111B21;--ink:#E9EDEF;--muted:#8696A0;--line:#222D34;--chip:#202C33;
---head:#111B21;--title:#25D366;--out:#005C4B;--in:#202C33;--search:#202C33}}
+--head:#111B21;--title:#25D366;--out:#005C4B;--in:#202C33;--search:#202C33;--shadow:0 24px 70px rgba(0,0,0,.6);--soft:0 6px 24px rgba(0,0,0,.4)}}
 *{box-sizing:border-box}[hidden]{display:none!important}
-html,body{height:100%;overflow:hidden}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden}
+body{margin:0;color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;-webkit-tap-highlight-color:transparent;
+background:radial-gradient(900px 500px at 15% -10%,rgba(37,211,102,.35),transparent 60%),radial-gradient(800px 480px at 110% 110%,rgba(0,128,105,.30),transparent 60%),linear-gradient(160deg,#063E36,#0B141A 70%)}
 button,input,textarea{font:inherit;color:inherit}
 svg.ic{width:22px;height:22px;fill:currentColor;flex:none}
-.login{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:var(--bg)}
-.card{width:min(400px,100%);display:grid;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:24px;padding:28px;box-shadow:0 18px 50px rgba(0,0,0,.18)}
-.mark{width:64px;height:64px}
-h1{margin:0;color:var(--title);font-size:28px}.muted{color:var(--muted);margin:0}
-.field{width:100%;min-height:48px;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--search)}
-.btn{min-height:48px;border:0;border-radius:999px;background:var(--accent);color:var(--onaccent);font-weight:700;cursor:pointer;padding:0 20px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
-.btn:disabled{opacity:.5;cursor:default}
-.err{color:var(--bad);min-height:1.3em;font-weight:600}
-.app{display:grid;grid-template-columns:340px minmax(0,1fr);height:100dvh;max-width:1180px;margin:auto;background:var(--panel)}
-.rail{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--panel)}
-.head{background:var(--head);color:var(--ink);padding:10px 12px;display:flex;align-items:center;gap:7px;min-height:60px;border-bottom:1px solid var(--line)}
-.head .mark{width:32px;height:32px;flex:none}.head b{font-size:18px;flex:1;min-width:0;color:var(--title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:rgba(134,150,160,.45);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+/* ---------- login ---------- */
+.login{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:20px}
+.card{width:min(430px,100%);display:grid;gap:15px;background:var(--panel);border:1px solid var(--line);border-radius:30px;padding:34px 32px 26px;box-shadow:var(--shadow);animation:rise .45s cubic-bezier(.2,.9,.25,1.2)}
+@keyframes rise{from{opacity:0;transform:translateY(22px) scale(.98)}to{opacity:1;transform:none}}
+.brandrow{display:flex;align-items:center;gap:14px}
+.mark{width:64px;height:64px;filter:drop-shadow(0 8px 18px rgba(6,62,54,.35))}
+h1{margin:0;color:var(--title);font-size:30px;letter-spacing:-.5px;line-height:1.1}
+.sub{color:var(--muted);margin:0;font-size:14px}
+.feats{display:flex;flex-wrap:wrap;gap:7px}
+.feats span{display:inline-flex;gap:6px;align-items:center;background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:12px;font-weight:700;color:var(--muted)}
+.feats svg.ic{width:15px;height:15px;color:var(--title)}
+.fieldwrap{position:relative}.fieldwrap svg.ic{position:absolute;left:15px;top:50%;transform:translateY(-50%);color:var(--muted);width:20px;height:20px}
+.field{width:100%;min-height:54px;padding:12px 16px 12px 46px;border-radius:16px;border:1.5px solid var(--line);background:var(--search);outline:0;transition:.18s}
+.field:focus{border-color:var(--accent2);box-shadow:0 0 0 4px rgba(37,211,102,.20);background:var(--panel)}
+.btn{min-height:54px;border:0;border-radius:999px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--onaccent);font-weight:800;font-size:16px;cursor:pointer;padding:0 22px;display:inline-flex;align-items:center;justify-content:center;gap:9px;box-shadow:var(--glow);transition:.18s}
+.btn:hover{transform:translateY(-1px);filter:brightness(1.04)}.btn:active{transform:none}
+.btn:disabled{opacity:.55;cursor:default;transform:none}
+.err{color:var(--bad);min-height:1.3em;font-weight:600;font-size:14px}
+.byline{text-align:center;color:var(--muted);font-size:13px;margin:0}
+/* ---------- app shell ---------- */
+.app{display:grid;grid-template-columns:360px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:calc(100dvh - 28px);max-width:1220px;margin:14px auto;background:var(--panel);border-radius:26px;overflow:hidden;box-shadow:var(--shadow);animation:rise .4s ease}
+.rail{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;height:100%;min-width:0;background:var(--panel);position:relative}
+.head{background:var(--head);color:var(--ink);padding:11px 14px;display:flex;align-items:center;gap:8px;min-height:64px;border-bottom:1px solid var(--line)}
+.head .mark{width:36px;height:36px;flex:none}.head b{font-size:20px;flex:1;min-width:0;color:var(--title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.3px}
 .head b.plain{color:var(--ink);font-size:17px}
-.iconbtn{width:40px;height:40px;border:0;border-radius:50%;background:transparent;cursor:pointer;display:grid;place-items:center;color:var(--muted)}
-.iconbtn:hover{background:var(--chip)}
-.pill{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:3px 11px;font-size:12px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
-.dot{width:8px;height:8px;border-radius:50%;background:#8696A0}.dot.on{background:var(--accent)}
-.acc{display:flex;gap:8px;padding:10px 12px 2px;overflow:auto}
-.acc button{border:0;border-radius:999px;padding:7px 14px;background:var(--chip);cursor:pointer;font-weight:700;white-space:nowrap;display:inline-flex;gap:6px;align-items:center}
+.iconbtn{width:41px;height:41px;border:0;border-radius:50%;background:transparent;cursor:pointer;display:grid;place-items:center;color:var(--muted);transition:.15s;flex:none}
+.iconbtn:hover{background:var(--chip);color:var(--title);transform:translateY(-1px)}
+.pill{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:12px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.pill svg.ic{width:15px;height:15px;color:var(--title)}
+.dot{width:8px;height:8px;border-radius:50%;background:#8696A0}.dot.on{background:var(--accent);box-shadow:0 0 0 4px rgba(37,211,102,.22)}
+.acc{display:flex;gap:8px;padding:12px 14px 2px;overflow:auto}
+.acc button{border:1px solid var(--line);border-radius:999px;padding:8px 15px;background:var(--chip);cursor:pointer;font-weight:700;white-space:nowrap;display:inline-flex;gap:7px;align-items:center;transition:.15s}
 .acc button svg.ic{width:16px;height:16px}
-.acc button.on{background:var(--accent);color:var(--onaccent)}
-.note{margin:8px 14px 10px;padding:10px 12px;border-radius:14px;background:var(--chip);color:var(--muted);font-size:13px;display:flex;gap:8px;align-items:flex-start}
-.note svg.ic{width:18px;height:18px;margin-top:1px}
-.searchbar{margin:10px 12px 4px;display:flex;align-items:center;gap:8px;background:var(--search);border-radius:999px;padding:0 14px;min-height:42px;color:var(--muted)}
+.acc button:hover{transform:translateY(-1px)}
+.acc button.on{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--onaccent);border-color:transparent;box-shadow:var(--glow)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:12px 14px 2px;background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:5px}
+.tabs button{border:0;border-radius:999px;padding:9px;background:transparent;cursor:pointer;font-weight:800;color:var(--muted);display:inline-flex;gap:7px;align-items:center;justify-content:center;transition:.18s}
+.tabs button svg.ic{width:18px;height:18px}
+.tabs button.on{background:var(--panel);color:var(--title);box-shadow:var(--soft)}
+.note{margin:10px 14px;padding:11px 13px;border-radius:16px;background:linear-gradient(135deg,rgba(37,211,102,.14),rgba(0,168,132,.07));border:1px solid rgba(0,168,132,.22);color:var(--muted);font-size:13px;display:flex;gap:9px;align-items:flex-start}
+.note svg.ic{width:18px;height:18px;margin-top:1px;color:var(--title)}
+.searchbar{margin:12px 14px 2px;display:flex;align-items:center;gap:9px;background:var(--search);border:1.5px solid transparent;border-radius:999px;padding:0 16px;min-height:46px;color:var(--muted);transition:.18s}
+.searchbar:focus-within{border-color:var(--accent2);box-shadow:0 0 0 4px rgba(37,211,102,.18)}
 .searchbar input{flex:1;border:0;background:transparent;outline:0;min-width:0;color:var(--ink)}
-.convs{overflow:auto;min-height:0;flex:1}
-.conv{display:flex;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:transparent;padding:12px 16px;cursor:pointer;align-items:center}
-.conv:hover,.conv.on{background:var(--chip)}
-.av{width:46px;height:46px;border-radius:50%;background:#008069;color:#fff;display:grid;place-items:center;font-weight:800;flex:none;font-size:18px}
+.convs{overflow:auto;min-height:0;flex:1;padding:6px 8px 86px}
+.conv{display:flex;gap:13px;width:100%;text-align:left;border:0;border-radius:18px;background:transparent;padding:12px;cursor:pointer;align-items:center;transition:.15s}
+.conv:hover{background:var(--chip);transform:translateX(2px)}
+.conv.on{background:linear-gradient(135deg,rgba(37,211,102,.20),rgba(0,168,132,.10))}
+.av{width:50px;height:50px;border-radius:50%;color:#fff;display:grid;place-items:center;font-weight:800;flex:none;font-size:19px;box-shadow:var(--soft)}
+.av.ring{padding:2.5px;background:conic-gradient(from 210deg,var(--accent),var(--accent2),#063E36,var(--accent))}
+.av.ring i{width:100%;height:100%;border-radius:50%;display:grid;place-items:center;font-style:normal;border:2.5px solid var(--panel)}
 .cm{min-width:0;flex:1}.cm b,.cm small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cm small{color:var(--muted)}
-.cm small svg.ic{width:15px;height:15px;vertical-align:-3px;margin-right:5px}
-.ct{color:var(--muted);font-size:12px;flex:none;align-self:flex-start;padding-top:3px}
-.main{display:flex;flex-direction:column;min-width:0;background:var(--bg)}
-.thread{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:7px}
-.b{max-width:min(78%,520px);padding:8px 12px 6px;border-radius:14px;background:var(--in);box-shadow:0 1px 1px rgba(0,0,0,.12);white-space:pre-wrap;word-break:break-word}
-.b.out{align-self:flex-end;background:var(--out);border-bottom-right-radius:4px}
-.b small{display:block;text-align:right;color:var(--muted);font-size:11px;margin-top:2px}
-.b .sender{display:block;color:var(--title);font-weight:700;font-size:13px}
-.b img,.b video{max-width:100%;border-radius:10px;display:block}
+.cm b{font-size:16px}.cm small{color:var(--muted);font-size:13.5px}
+.cm small svg.ic{width:15px;height:15px;vertical-align:-3px;margin-right:5px;color:var(--title)}
+.ct{color:var(--muted);font-size:12px;flex:none;align-self:flex-start;padding-top:4px;font-weight:600}
+.fab{position:absolute;right:18px;bottom:18px;width:58px;height:58px;border-radius:20px;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--onaccent);cursor:pointer;display:grid;place-items:center;box-shadow:var(--glow);transition:.18s;z-index:3}
+.fab:hover{transform:translateY(-2px) rotate(-3deg)}
+.fab svg.ic{width:27px;height:27px}
+/* ---------- thread ---------- */
+.main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;background:var(--bg);
+background-image:radial-gradient(rgba(0,128,105,.10) 1.1px,transparent 1.1px);background-size:22px 22px}
+@media(prefers-color-scheme:dark){.main{background-image:radial-gradient(rgba(37,211,102,.07) 1.1px,transparent 1.1px)}}
+.chathead{cursor:pointer}
+.chathead .av{width:42px;height:42px;font-size:17px}
+.thread{flex:1;overflow:auto;padding:20px 22px 26px;display:flex;flex-direction:column;gap:8px}
+.daychip{align-self:center;background:var(--panel);color:var(--muted);font-size:12px;font-weight:700;padding:5px 14px;border-radius:999px;box-shadow:var(--soft);margin:8px 0 4px}
+.b{position:relative;max-width:min(76%,540px);padding:9px 13px 7px;border-radius:16px;border-bottom-left-radius:5px;background:var(--in);box-shadow:0 2px 7px rgba(17,27,33,.13);white-space:pre-wrap;word-break:break-word;animation:pop .22s ease}
+@keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.b.out{align-self:flex-end;background:var(--out);border-bottom-left-radius:16px;border-bottom-right-radius:5px}
+.b small{display:block;text-align:right;color:var(--muted);font-size:11px;margin-top:3px}
+.b .sender{display:block;color:var(--title);font-weight:800;font-size:13px;margin-bottom:2px}
+.b img,.b video{max-width:100%;border-radius:12px;display:block;margin-bottom:4px}
 .b audio{max-width:100%}
-.b .medialabel{display:flex;gap:7px;align-items:center;color:var(--muted);font-weight:600}
-.empty{margin:auto;text-align:center;color:var(--muted);max-width:330px;display:grid;gap:8px;justify-items:center}
-.empty .mark{width:72px;height:72px}
-.composer{display:flex;gap:9px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);align-items:flex-end}
-.composer textarea{flex:1;resize:none;min-height:48px;max-height:120px;border-radius:24px;border:1px solid var(--line);background:var(--search);padding:13px 17px;outline:0}
-.send{width:48px;height:48px;border-radius:50%;border:0;background:var(--accent);color:var(--onaccent);cursor:pointer;flex:none;display:grid;place-items:center}
-.send:disabled{opacity:.5;cursor:default}
-.toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;transition:.2s;z-index:9;max-width:92vw;text-align:center}
-.toast.show{opacity:1}
+.b .quote{border-left:4px solid var(--accent2);background:rgba(0,168,132,.10);border-radius:8px;padding:6px 10px;margin-bottom:6px;color:var(--muted);font-size:13.5px;white-space:pre-wrap}
+.b .medialabel{display:flex;gap:8px;align-items:center;color:var(--muted);font-weight:700}
+.b .tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.b .tag{display:inline-flex;gap:4px;align-items:center;font-size:11px;font-weight:700;color:var(--title);background:rgba(0,168,132,.12);border-radius:999px;padding:2px 8px}
+.b .tag svg.ic{width:12px;height:12px}
+.b .react{position:absolute;bottom:-11px;right:10px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:0 7px;font-size:13px;box-shadow:var(--soft)}
+.b .menubtn{position:absolute;top:3px;right:4px;width:28px;height:28px;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer;display:grid;place-items:center;opacity:0;transition:.15s}
+.b:hover .menubtn{opacity:1}.b .menubtn svg.ic{width:18px;height:18px}
+@media(hover:none){.b .menubtn{opacity:.55}}
+.empty{margin:auto;text-align:center;color:var(--muted);max-width:360px;display:grid;gap:10px;justify-items:center;background:var(--panel);border:1px solid var(--line);border-radius:28px;padding:36px 30px;box-shadow:var(--soft)}
+.empty .mark{width:78px;height:78px}.empty h3{margin:0;color:var(--ink);font-size:21px}.empty p{margin:0}
+.composer{display:flex;gap:9px;padding:11px 14px calc(11px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);align-items:flex-end;position:relative}
+.composer textarea{flex:1;resize:none;min-height:50px;max-height:124px;border-radius:26px;border:1.5px solid var(--line);background:var(--search);padding:14px 18px;outline:0;transition:.18s}
+.composer textarea:focus{border-color:var(--accent2);box-shadow:0 0 0 4px rgba(37,211,102,.18);background:var(--panel)}
+.send{width:50px;height:50px;border-radius:50%;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--onaccent);cursor:pointer;flex:none;display:grid;place-items:center;box-shadow:var(--glow);transition:.18s}
+.send:hover:not(:disabled){transform:translateY(-1px) scale(1.05)}
+.send:disabled{opacity:.45;cursor:default;box-shadow:none}
+.emojipick{position:absolute;left:14px;bottom:calc(100% + 8px);background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:12px;display:grid;grid-template-columns:repeat(8,38px);gap:3px;z-index:6}
+.emojipick button{border:0;background:transparent;font-size:22px;border-radius:11px;padding:5px;cursor:pointer}
+.emojipick button:hover{background:var(--chip);transform:scale(1.15)}
+/* ---------- modals / sheets / menu ---------- */
+.overlay{position:fixed;inset:0;z-index:40;background:rgba(6,20,16,.55);backdrop-filter:blur(5px);display:grid;place-items:center;padding:18px}
+.sheet{width:min(440px,100%);max-height:88dvh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:28px;padding:26px;box-shadow:var(--shadow);animation:rise .35s cubic-bezier(.2,.9,.25,1.15);display:grid;gap:14px}
+.sheet h2{margin:0;font-size:22px;letter-spacing:-.3px}
+.sheet .row{display:flex;gap:11px;align-items:center}
+.sheet .row svg.ic{color:var(--title)}
+.statgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:var(--chip);border:1px solid var(--line);border-radius:18px;padding:13px 15px}
+.stat b{display:block;font-size:19px}.stat small{color:var(--muted);font-weight:600}
+.bigav{width:92px;height:92px;border-radius:50%;color:#fff;display:grid;place-items:center;font-size:38px;font-weight:800;margin:auto;box-shadow:var(--soft)}
+.picklist{display:grid;gap:4px;max-height:46dvh;overflow:auto}
+.menu{position:fixed;z-index:50;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:7px;min-width:210px;animation:pop .18s ease}
+.menu button{display:flex;gap:11px;align-items:center;width:100%;border:0;background:transparent;padding:11px 13px;border-radius:12px;cursor:pointer;font-weight:600;text-align:left}
+.menu button:hover{background:var(--chip)}.menu button svg.ic{width:20px;height:20px;color:var(--title)}
+/* status viewer */
+.statusview{width:min(430px,100%);height:min(760px,92dvh);background:#000;border-radius:28px;overflow:hidden;position:relative;box-shadow:var(--shadow);display:flex;flex-direction:column}
+.statusview .bars{display:flex;gap:5px;padding:14px 14px 4px;z-index:2}
+.statusview .bars i{flex:1;height:3.5px;border-radius:99px;background:rgba(255,255,255,.35)}
+.statusview .bars i.on{background:#fff}
+.statusview .shead{display:flex;gap:11px;align-items:center;padding:10px 16px;color:#fff;z-index:2}
+.statusview .shead .av{width:42px;height:42px;font-size:17px}
+.statusview .shead small{display:block;color:rgba(255,255,255,.75)}
+.statusview .sbody{flex:1;display:grid;place-items:center;color:#fff;padding:18px;text-align:center;font-size:21px;font-weight:600;white-space:pre-wrap;word-break:break-word;min-height:0}
+.statusview .sbody img,.statusview .sbody video{max-width:100%;max-height:100%;border-radius:16px}
+.statusview .nav{position:absolute;top:0;bottom:0;width:34%;border:0;background:transparent;cursor:pointer;z-index:3}
+.statusview .nav.l{left:0}.statusview .nav.r{right:0}
+.statusview .x{position:absolute;top:26px;right:12px;z-index:4;color:#fff}
+.toast{position:fixed;left:50%;top:20px;transform:translate(-50%,-8px);background:var(--ink);color:var(--panel);padding:11px 20px;border-radius:999px;font-weight:700;opacity:0;transition:.22s;z-index:60;max-width:92vw;text-align:center;box-shadow:var(--shadow)}
+.toast.show{opacity:1;transform:translate(-50%,0)}
 #back{display:none}
-@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);width:100%}.app.chat .rail{display:none}.app:not(.chat) .main{display:none}
-#back{display:grid}.b{max-width:86%}
-.head{gap:6px;padding:8px 10px;min-height:56px}.head .mark{width:32px;height:32px}
+@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);width:100%;height:100dvh;margin:0;border-radius:0}
+.app.chat .rail{display:none}.app:not(.chat) .main{display:none}
+#back{display:grid}.b{max-width:87%}
+.head{gap:6px;padding:9px 10px;min-height:58px}.head .mark{width:33px;height:33px}
 .head b{font-size:18px;min-width:0}.head b.plain{font-size:16px}
-.pill{font-size:11px;padding:2px 8px;max-width:34vw;overflow:hidden;text-overflow:ellipsis}
+.pill{font-size:11px;padding:3px 9px;max-width:34vw;overflow:hidden;text-overflow:ellipsis}
 .iconbtn{width:40px;height:40px;flex:none}
-.login{padding:20px}.field,.searchbar input,.composer textarea{font-size:16px}
-.thread{padding:12px}.conv{min-height:64px}.acc button{min-height:40px}
-.composer{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}}
+.field,.searchbar input,.composer textarea{font-size:16px}
+.thread{padding:14px 12px 22px}.conv{min-height:66px}.acc button{min-height:40px}
+.composer{padding:9px 10px calc(9px + env(safe-area-inset-bottom))}
+.card{padding:28px 22px 22px}.emojipick{grid-template-columns:repeat(6,40px)}}
 </style></head><body>
 <div id="login" class="login"><form class="card" id="loginform">
-<div class="mark" id="loginmark"></div><h1>MultiWA Web</h1>
-<p class="muted">Enter the same backup key saved in MultiWA app Settings. Your phone app stays the WhatsApp connection; this page talks to it through the Worker.</p>
-<input class="field" id="key" type="password" placeholder="MultiWA backup key" autocomplete="current-password"><div class="err" id="err"></div>
-<button class="btn" id="loginbtn"></button><p class="muted">by rajeshshop.in</p></form></div>
+<div class="brandrow"><div class="mark" id="loginmark"></div><div><h1>MultiWA Web</h1><p class="sub">by rajeshshop.in</p></div></div>
+<p class="sub">Enter the same backup key saved in MultiWA app Settings. Your phone app stays the WhatsApp connection; this page talks to it through the Worker.</p>
+<div class="feats" id="feats"></div>
+<div class="fieldwrap"><span id="keyic"></span><input class="field" id="key" type="password" placeholder="MultiWA backup key" autocomplete="current-password"></div>
+<div class="err" id="err"></div>
+<button class="btn" id="loginbtn"></button></form></div>
 <div id="app" class="app" hidden>
 <aside class="rail">
 <div class="head"><div class="mark" id="headmark"></div><b>MultiWA</b>
@@ -84,46 +165,73 @@ h1{margin:0;color:var(--title);font-size:28px}.muted{color:var(--muted);margin:0
 <button class="iconbtn" id="refresh" title="Refresh"></button>
 <button class="iconbtn" id="logout" title="Log out"></button></div>
 <div class="acc" id="accounts"></div>
+<div class="tabs"><button id="tabchats"></button><button id="tabstatus"></button></div>
 <div class="searchbar"><span id="searchic"></span><input id="search" placeholder="Search chats"></div>
-<p class="note" id="note"></p><div class="convs" id="convs"></div></aside>
+<p class="note" id="note"></p><div class="convs" id="convs"></div>
+<button class="fab" id="newchat" title="New chat"></button></aside>
 <main class="main">
-<div class="head"><button class="iconbtn" id="back" title="Back"></button><b class="plain" id="title">Chats</b><span class="pill" id="accpill"></span></div>
+<div class="head chathead" id="chathead"><button class="iconbtn" id="back" title="Back"></button><span id="titleav"></span><b class="plain" id="title">Chats</b><span class="pill" id="accpill"></span></div>
 <div class="thread" id="thread"></div>
-<form class="composer" id="composer"><textarea id="text" placeholder="Select a chat first" rows="1" disabled></textarea>
+<form class="composer" id="composer">
+<div class="emojipick" id="emojipick" hidden></div>
+<button type="button" class="iconbtn" id="emojibtn" title="Emoji"></button>
+<textarea id="text" placeholder="Select a chat first" rows="1" disabled></textarea>
 <button class="send" id="sendbtn" title="Send" disabled></button></form></main></div>
+<div id="modal"></div><div id="menu"></div>
 <div class="toast" id="toast"></div>
 <script>
 const $=id=>document.getElementById(id);
-const ICONS={
-logo:'<svg viewBox="0 0 108 108" width="100%" height="100%" aria-label="MultiWA"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#25d366"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#25d366"/><circle cx="35" cy="61" r="4.2" fill="#ffffff"/><circle cx="46" cy="61" r="4.2" fill="#ffffff"/><circle cx="57" cy="61" r="4.2" fill="#ffffff"/></svg>',
-send:'<svg class="ic" viewBox="0 0 24 24"><path d="M3.4 20.4 21.8 12 3.4 3.6l-.01 6.53L14 12 3.39 13.87z"/></svg>',
-back:'<svg class="ic" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z"/></svg>',
-refresh:'<svg class="ic" viewBox="0 0 24 24"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08a6 6 0 1 1-1.41-6.24L13 11h7V4z"/></svg>',
-logout:'<svg class="ic" viewBox="0 0 24 24"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4z"/></svg>',
-search:'<svg class="ic" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>',
-person:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.31 0-10 1.67-10 5v3h20v-3c0-3.33-6.69-5-10-5z"/></svg>',
-info:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-6h2zm0-8h-2V7h2z"/></svg>',
-key:'<svg class="ic" viewBox="0 0 24 24"><path d="M12.65 10A6 6 0 1 0 7 16.65V22h4v-4h4v-4h4v-1.35A5.98 5.98 0 0 0 12.65 10zM7 14a2 2 0 1 1 2-2 2 2 0 0 1-2 2z"/></svg>',
-photo:'<svg class="ic" viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5z"/></svg>',
-video:'<svg class="ic" viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg>',
-voice:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg>',
-doc:'<svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm2 16H8v-2h8zm0-4H8v-2h8zm-3-5V3.5L18.5 9z"/></svg>',
-sticker:'<svg class="ic" viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>',
-clock:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm4.2 14.2L11 13V7h1.5v5.2l4.5 2.7z"/></svg>',
-check:'<svg class="ic" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>'};
-$('loginmark').innerHTML=ICONS.logo;$('headmark').innerHTML=ICONS.logo;
-$('loginbtn').innerHTML=ICONS.key+'Open MultiWA Web';
-$('sendbtn').innerHTML=ICONS.send;$('back').innerHTML=ICONS.back;
-$('refresh').innerHTML=ICONS.refresh;$('logout').innerHTML=ICONS.logout;$('searchic').innerHTML=ICONS.search;
-let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='',threadHash='',convsHash='';
+const P={send:'M3.4 20.4 21.8 12 3.4 3.6l-.01 6.53L14 12 3.39 13.87z',back:'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z',
+refresh:'M17.65 6.35A8 8 0 1 0 19.73 14h-2.08a6 6 0 1 1-1.41-6.24L13 11h7V4z',
+logout:'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4z',
+search:'M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z',
+person:'M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.31 0-10 1.67-10 5v3h20v-3c0-3.33-6.69-5-10-5z',
+group:'M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05A4.22 4.22 0 0 1 17 16.5V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z',
+info:'M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-6h2zm0-8h-2V7h2z',
+key:'M12.65 10A6 6 0 1 0 7 16.65V22h4v-4h4v-4h4v-1.35A5.98 5.98 0 0 0 12.65 10zM7 14a2 2 0 1 1 2-2 2 2 0 0 1-2 2z',
+photo:'M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5z',
+video:'M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z',
+voice:'M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z',
+doc:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm2 16H8v-2h8zm0-4H8v-2h8zm-3-5V3.5L18.5 9z',
+sticker:'M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z',
+clock:'M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm4.2 14.2L11 13V7h1.5v5.2l4.5 2.7z',
+check:'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z',
+plus:'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z',
+chat:'M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z',
+status:'M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm0-13a5 5 0 1 0 5 5 5 5 0 0 0-5-5z',
+close:'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+copy:'M16 1H4a2 2 0 0 0-2 2v14h2V3h12zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11z',
+forward:'M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z',
+download:'M19 9h-4V3H9v6H5l7 7zM5 18v2h14v-2z',
+phone:'M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.4 11.4 0 0 0 3.57.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02z',
+emoji:'M11.99 2a10 10 0 1 0 10 10 10 10 0 0 0-10-10zM12 20a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm3.5-9a1.5 1.5 0 1 0-1.5-1.5A1.5 1.5 0 0 0 15.5 11zm-7 0A1.5 1.5 0 1 0 7 9.5 1.5 1.5 0 0 0 8.5 11zM12 18a6 6 0 0 0 5-2.94H7A6 6 0 0 0 12 18z',
+chev:'M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z',
+star:'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
+lock:'M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 2-2 2 2 0 0 1-2 2zm3.1-9H8.9V6a3.1 3.1 0 0 1 6.2 0z'};
+const ic=n=>`<svg class="ic" viewBox="0 0 24 24"><path d="${P[n]}"/></svg>`;
+const LOGO='<svg viewBox="0 0 108 108" width="100%" height="100%" aria-label="MultiWA"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#25d366"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#25d366"/><circle cx="35" cy="61" r="4.2" fill="#ffffff"/><circle cx="46" cy="61" r="4.2" fill="#ffffff"/><circle cx="57" cy="61" r="4.2" fill="#ffffff"/></svg>';
+$('loginmark').innerHTML=LOGO;$('headmark').innerHTML=LOGO;
+$('loginbtn').innerHTML=ic('key')+'Open MultiWA Web';$('keyic').innerHTML=ic('lock');
+$('feats').innerHTML=[['chat','All accounts'],['photo','Photo & video'],['status','Status'],['lock','Encrypted backup']].map(f=>`<span>${ic(f[0])}${f[1]}</span>`).join('');
+$('sendbtn').innerHTML=ic('send');$('back').innerHTML=ic('back');
+$('refresh').innerHTML=ic('refresh');$('logout').innerHTML=ic('logout');$('searchic').innerHTML=ic('search');
+$('newchat').innerHTML=ic('plus');$('emojibtn').innerHTML=ic('emoji');
+$('tabchats').innerHTML=ic('chat')+'Chats';$('tabstatus').innerHTML=ic('status')+'Status';
+let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3200)}
+function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3400)}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{'x-api-key':key,'content-type':'application/json'}});
 if(!r.ok){let e='';try{e=(await r.json()).error||''}catch(_){}
 throw new Error(r.status===401?'Wrong key. Use the backup key from MultiWA app Settings.':(e||'Server error '+r.status))}return r.json()}
 const mediaLabel=m=>({image:['photo','Photo'],video:['video','Video'],audio:['voice','Voice message'],document:['doc','Document'],sticker:['sticker','Sticker']}[m]||['doc','Media']);
 function fmtTime(ts){if(!ts)return'';const d=new Date(ts),t=new Date();
 return d.toDateString()===t.toDateString()?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleDateString([],{day:'numeric',month:'short'})}
+const HUES=[168,200,262,330,18,96,220,282,140,36];
+function avHtml(name,num,ring){const s=String(name||num||'?');let h=0;for(const c of String(num||s))h=(h*31+c.charCodeAt(0))%997;
+const col=`linear-gradient(135deg,hsl(${HUES[h%HUES.length]} 62% 42%),hsl(${(HUES[h%HUES.length]+38)%360} 66% 32%))`;
+const ini=esc(s.trim().slice(0,1).toUpperCase()||'?');
+return ring?`<span class="av ring"><i style="background:${col}">${ini}</i></span>`:`<span class="av" style="background:${col}">${ini}</span>`}
+const accNow=()=>state?.accounts.find(a=>a.name===selAcc);
 async function load(){
 state=await api('/api/web/state');
 if(!selAcc&&state.accounts.length)selAcc=state.accounts[0].name;
@@ -131,28 +239,50 @@ if(selAcc&&!state.accounts.some(a=>a.name===selAcc))selAcc=state.accounts[0]?.na
 $('login').hidden=true;$('app').hidden=false;
 const phoneOn=state.phone_seen_at&&Date.now()-state.phone_seen_at<35000;
 $('phonepill').innerHTML='<span class="dot'+(phoneOn?' on':'')+'"></span>'+(phoneOn?'Online':state.phone_seen_at?'Seen '+fmtTime(state.phone_seen_at):'Not seen');
-$('note').innerHTML=ICONS.info+'<span>'+esc(state.accounts.length?
+$('note').innerHTML=ic('info')+'<span>'+esc(state.accounts.length?
 ('Backup: '+state.messages+' messages'+(state.last_sync_at?' · last message '+new Date(state.last_sync_at).toLocaleString():'')+
 (state.pending_sends?' · '+state.pending_sends+' send(s) waiting for phone':'')+'. '+(phoneOn?'Phone is online — sending works.':'Phone must be online with MultiWA running to send.')):
 'No backup yet. Open MultiWA, Settings → Backup, save Worker link + key, then Backup now.')+'</span>';
-$('accounts').innerHTML=state.accounts.map(a=>`<button class="${a.name===selAcc?'on':''}" data-acc="${esc(a.name)}">${ICONS.person}${esc(a.name)}</button>`).join('');
-document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selNum='';threadHash='';$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
-$('accpill').innerHTML=selAcc?ICONS.person+esc(selAcc):'';
-renderConvs();
+$('accounts').innerHTML=state.accounts.map(a=>`<button class="${a.name===selAcc?'on':''}" data-acc="${esc(a.name)}">${ic('person')}${esc(a.name)}</button>`).join('');
+document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selNum='';selName='';threadHash='';convsHash='';$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
+$('accpill').innerHTML=selAcc?ic('person')+esc(selAcc):'';
+$('tabchats').classList.toggle('on',view==='chats');$('tabstatus').classList.toggle('on',view==='status');
+$('search').placeholder=view==='chats'?'Search chats':'Search status';
+renderRail();
 if(selNum)await loadThread();else if(!threadHash)renderEmpty();
 }
+function convList(){const acc=accNow();const base=acc?.conversations||[];
+const extra=localChats.filter(l=>l.account===selAcc&&!base.some(c=>c.number===l.number))
+.map(l=>({number:l.number,chat_name:l.name,body:'',media_type:null,ts:l.ts}));
+return[...extra,...base]}
+function renderRail(){view==='chats'?renderConvs():renderStatuses()}
 function renderConvs(){
-const acc=state.accounts.find(a=>a.name===selAcc);
 const q=$('search').value.trim().toLowerCase();
-const list=(acc?.conversations||[]).filter(c=>!q||(c.chat_name||'').toLowerCase().includes(q)||String(c.number).includes(q));
-const html=list.map(c=>{const prev=c.body?esc(c.body):(()=>{const[ic,lb]=mediaLabel(c.media_type);return ICONS[ic]+lb})();
-return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}"><span class="av">${esc((c.chat_name||c.number||'?').slice(0,1).toUpperCase())}</span><span class="cm"><b>${esc(c.chat_name||c.number)}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}</span></button>`}).join('')
-||'<p class="note">'+ICONS.info+'<span>No chats in backup yet.</span></p>';
+const list=convList().filter(c=>!q||(c.chat_name||'').toLowerCase().includes(q)||String(c.number).includes(q));
+const html=list.map(c=>{const prev=c.body?esc(c.body):c.media_type?(()=>{const[ic2,lb]=mediaLabel(c.media_type);return ic(ic2)+lb})():'<i>New chat</i>';
+const grp=String(c.number).startsWith('g:');
+return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}">${avHtml(c.chat_name,c.number)}<span class="cm"><b>${esc(c.chat_name||c.number)}${grp?'':''}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}</span></button>`}).join('')
+||'<p class="note">'+ic('info')+'<span>No chats in backup yet. Tap + to start a new chat by number.</span></p>';
 if(html!==convsHash){convsHash=html;$('convs').innerHTML=html;
 document.querySelectorAll('[data-num]').forEach(b=>b.onclick=()=>openChat(b.dataset.num));}
 }
-function renderEmpty(){threadHash='empty';$('title').textContent='Chats';
-$('thread').innerHTML='<div class="empty"><div class="mark">'+ICONS.logo+'</div><h3>Select a chat</h3><p>Messages sync from your phone backup. Sending works when your phone is online with MultiWA running.</p></div>'}
+function statusGroups(){const acc=accNow();const map=new Map();
+for(const s of(acc?.statuses||[])){const k=s.sender||s.sender_name||'unknown';
+if(!map.has(k))map.set(k,{sender:s.sender,name:s.sender_name||s.sender||'Status',items:[]});map.get(k).items.push(s)}
+for(const g of map.values())g.items.sort((a,b)=>a.created_at-b.created_at);
+return[...map.values()].sort((a,b)=>b.items[b.items.length-1].created_at-a.items[a.items.length-1].created_at)}
+function renderStatuses(){
+const q=$('search').value.trim().toLowerCase();
+const list=statusGroups().filter(g=>!q||g.name.toLowerCase().includes(q));
+const html=list.map((g,i)=>{const last=g.items[g.items.length-1];
+const prev=last.body?esc(last.body):last.media_type?(()=>{const[ic2,lb]=mediaLabel(last.media_type);return ic(ic2)+lb})():'Status';
+return `<button class="conv" data-status="${i}">${avHtml(g.name,g.sender,true)}<span class="cm"><b>${esc(g.name)}</b><small>${prev}</small></span><span class="ct">${fmtTime(last.created_at)}</span></button>`}).join('')
+||'<p class="note">'+ic('status')+'<span>No status in the last 24 hours in backup. Status appears after the phone backup sync.</span></p>';
+if(html!==convsHash){convsHash=html;$('convs').innerHTML=html;
+document.querySelectorAll('[data-status]').forEach(b=>b.onclick=()=>openStatus(list[Number(b.dataset.status)],0));}
+}
+function renderEmpty(){threadHash='empty';$('title').textContent='Chats';$('titleav').innerHTML='';
+$('thread').innerHTML='<div class="empty"><div class="mark">'+LOGO+'</div><h3>MultiWA Web</h3><p>Select a chat, check Status, or tap + for a new chat. Sending works when your phone is online with MultiWA running.</p></div>'}
 const mediaUrls={};
 async function loadMedia(el,mkey){
 if(mediaUrls[mkey]){el.src=mediaUrls[mkey];return}
@@ -161,49 +291,148 @@ if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());mediaUrls[mkey]=u;e
 catch(_){el.replaceWith(Object.assign(document.createElement('span'),{className:'medialabel',textContent:'Media not in backup'}))}}
 async function loadThread(){
 const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
-const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.deleted]));
-if(hash===threadHash)return;threadHash=hash;
-const th=$('thread'),nearBottom=th.scrollHeight-th.scrollTop-th.clientHeight<160,oldTop=th.scrollTop;
-th.innerHTML=j.messages.map(m=>{
+const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.my_reaction,m.deleted,m.edited,m.starred]));
+if(hash===threadHash)return;threadHash=hash;msgById={};
+const th=$('thread'),nearBottom=th.scrollHeight-th.scrollTop-th.clientHeight<170,oldTop=th.scrollTop;
+let lastDay='';
+th.innerHTML=j.messages.map(m=>{msgById[m.id]=m;
+const day=new Date(m.created_at).toDateString();let chip='';
+if(day!==lastDay){lastDay=day;const t=new Date(),y=new Date(Date.now()-864e5);
+chip=`<div class="daychip">${day===t.toDateString()?'Today':day===y.toDateString()?'Yesterday':new Date(m.created_at).toLocaleDateString([],{day:'numeric',month:'long',year:'numeric'})}</div>`}
 let inner='';
 if(m.deleted)inner='<i>This message was deleted</i>';
 else{
-if(m.media_key&&(m.media_type==='image'))inner+=`<img data-mk="${esc(m.media_key)}" alt="Photo">`;
-else if(m.media_key&&(m.media_type==='video'))inner+=`<video data-mk="${esc(m.media_key)}" controls preload="metadata"></video>`;
+if(m.reply_text)inner+=`<div class="quote">${esc(m.reply_text)}</div>`;
+if(m.media_key&&m.media_type==='image')inner+=`<img data-mk="${esc(m.media_key)}" alt="Photo">`;
+else if(m.media_key&&m.media_type==='video')inner+=`<video data-mk="${esc(m.media_key)}" controls preload="metadata"></video>`;
 else if(m.media_key&&(m.media_type==='audio'||m.ptt))inner+=`<audio data-mk="${esc(m.media_key)}" controls preload="metadata"></audio>`;
-else if(m.media_type){const[ic,lb]=mediaLabel(m.media_type);inner+=`<span class="medialabel">${ICONS[ic]}${lb}${m.media_name?' · '+esc(m.media_name):''}</span>`}
+else if(m.media_type){const[ic2,lb]=mediaLabel(m.media_type);inner+=`<span class="medialabel">${ic(ic2)}${lb}${m.media_name?' · '+esc(m.media_name):''}</span>`}
 if(m.body)inner+=esc(m.body);
-if(m.view_once)inner+='<small style="text-align:left">View once · kept in MultiWA</small>';
+const tags=[];
+if(m.view_once)tags.push(['status','View once · kept']);
+if(m.edited)tags.push(['info','Edited']);
+if(m.starred)tags.push(['star','Starred']);
+if(tags.length)inner+='<span class="tags">'+tags.map(t=>`<span class="tag">${ic(t[0])}${t[1]}</span>`).join('')+'</span>';
 }
 const sender=(String(selNum).startsWith('g:')&&m.sender_name&&m.direction!=='out')?`<span class="sender">${esc(m.sender_name)}</span>`:'';
 const st=m.direction==='out'&&m.status?' · '+esc(m.status):'';
-return `<div class="b ${m.direction==='out'?'out':''}">${sender}${inner}<small>${new Date(m.created_at).toLocaleString([],{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}${st}</small></div>`}).join('')
-||'<div class="empty"><p>No messages in backup for this chat yet.</p></div>';
+const react=(m.my_reaction||m.reaction)?`<span class="react">${esc(m.my_reaction||m.reaction)}</span>`:'';
+return chip+`<div class="b ${m.direction==='out'?'out':''}"><button class="menubtn" data-menu="${esc(m.id)}" title="Message options">${ic('chev')}</button>${sender}${inner}<small>${new Date(m.created_at).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}${st}</small>${react}</div>`}).join('')
+||'<div class="empty"><div class="mark">'+LOGO+'</div><h3>No messages yet</h3><p>Send the first message below. Your phone app will deliver it.</p></div>';
 th.querySelectorAll('[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
+th.querySelectorAll('[data-menu]').forEach(b=>b.onclick=e=>{e.stopPropagation();openMenu(b,msgById[b.dataset.menu])});
 th.scrollTop=nearBottom?th.scrollHeight:oldTop;
 }
 function syncComposer(){const on=!!selNum;$('text').disabled=!on;$('sendbtn').disabled=!on;
 $('text').placeholder=on?'Message':'Select a chat first'}
-async function openChat(num){selNum=num;threadHash='';$('app').classList.add('chat');
-const acc=state.accounts.find(a=>a.name===selAcc),c=acc?.conversations.find(x=>x.number===num);
-$('title').textContent=c?.chat_name||num;syncComposer();convsHash='';await load()}
-$('back').onclick=()=>{$('app').classList.remove('chat');selNum='';threadHash='';syncComposer();renderEmpty();convsHash='';renderConvs()};
-$('search').oninput=()=>{convsHash='';renderConvs()};
+async function openChat(num,name){selNum=num;threadHash='';$('app').classList.add('chat');
+const c=convList().find(x=>x.number===num);selName=name||c?.chat_name||num;
+$('title').textContent=selName;$('titleav').innerHTML=avHtml(selName,num);
+syncComposer();convsHash='';await load()}
+$('back').onclick=()=>{$('app').classList.remove('chat');selNum='';selName='';threadHash='';syncComposer();renderEmpty();convsHash='';renderRail()};
+$('search').oninput=()=>{convsHash='';renderRail()};
+$('tabchats').onclick=()=>{view='chats';convsHash='';load().catch(e=>toast(e.message))};
+$('tabstatus').onclick=()=>{view='status';convsHash='';load().catch(e=>toast(e.message))};
 $('refresh').onclick=()=>load().then(()=>toast('Refreshed')).catch(e=>toast(e.message));
 $('logout').onclick=()=>{sessionStorage.removeItem('multiwa_key');location.reload()};
 $('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('composer').requestSubmit()}});
-$('text').addEventListener('input',e=>{e.target.style.height='auto';e.target.style.height=Math.min(120,e.target.scrollHeight)+'px'});
+$('text').addEventListener('input',e=>{e.target.style.height='auto';e.target.style.height=Math.min(124,e.target.scrollHeight)+'px'});
+const EMOJIS=['😀','😂','🥰','😍','😊','🙏','👍','❤️','🔥','🎉','😢','😮','🤔','👏','💯','✅','🌹','☀️','🌙','⭐','🍵','🚗','📱','💰'];
+$('emojipick').innerHTML=EMOJIS.map(e=>`<button type="button">${e}</button>`).join('');
+$('emojipick').querySelectorAll('button').forEach(b=>b.onclick=()=>{const t=$('text');if(t.disabled)return;
+t.value+=b.textContent;t.focus();t.dispatchEvent(new Event('input'))});
+$('emojibtn').onclick=()=>{$('emojipick').hidden=!$('emojipick').hidden};
+document.addEventListener('click',e=>{if(!$('emojipick').hidden&&!e.target.closest('#emojipick,#emojibtn'))$('emojipick').hidden=true;
+if(!e.target.closest('#menu'))$('menu').innerHTML=''});
+async function sendText(number,text){await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,number,message:text})})}
 $('composer').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();
 if(!selNum){toast('Select a chat first');return}if(!t)return;
-$('sendbtn').disabled=true;
-try{await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,number:selNum,message:t})});
-$('text').value='';$('text').style.height='auto';threadHash='';toast('Queued — phone app will send it');await load()}
+$('sendbtn').disabled=true;$('emojipick').hidden=true;
+try{await sendText(selNum,t);$('text').value='';$('text').style.height='auto';threadHash='';toast('Queued — phone app will send it');await load()}
 catch(err){toast(err.message)}finally{syncComposer()}};
+/* ---------- modals ---------- */
+function closeModal(){$('modal').innerHTML=''}
+function showModal(html){$('modal').innerHTML=`<div class="overlay" id="ovl">${html}</div>`;
+$('ovl').onclick=e=>{if(e.target.id==='ovl')closeModal()}}
+$('newchat').onclick=()=>{
+showModal(`<form class="sheet" id="ncform"><div class="row">${ic('chat')}<h2>New chat</h2></div>
+<p class="sub">Type a mobile number. A 10-digit number gets +91 automatically. The message is sent by your phone app.</p>
+<div class="fieldwrap">${ic('phone')}<input class="field" id="ncnum" inputmode="tel" placeholder="Mobile number, e.g. 98765 43210"></div>
+<div class="fieldwrap">${ic('person')}<input class="field" id="ncname" placeholder="Name (optional)"></div>
+<div class="err" id="ncerr"></div>
+<button class="btn">${ic('chat')}Open chat</button></form>`);
+$('ncnum').focus();
+$('ncform').onsubmit=async e=>{e.preventDefault();
+let n=$('ncnum').value.replace(/\D/g,'');if(n.length===10)n='91'+n;
+if(n.length<11||n.length>15){$('ncerr').textContent='Enter a correct mobile number.';return}
+const name=$('ncname').value.trim()||('+'+n);
+if(!localChats.some(l=>l.account===selAcc&&l.number===n))localChats.push({account:selAcc,number:n,name,ts:Date.now()});
+closeModal();view='chats';convsHash='';await openChat(n,name);$('text').focus()}};
+$('chathead').onclick=async e=>{if(e.target.closest('#back')||!selNum)return;
+try{const p=await api('/api/web/profile?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
+const disp=p.chat_name||selName||p.number;
+showModal(`<div class="sheet"><div class="bigav" style="background:linear-gradient(135deg,#00A884,#063E36)">${esc(disp.trim().slice(0,1).toUpperCase())}</div>
+<h2 style="text-align:center">${esc(disp)}</h2>
+<p class="sub" style="text-align:center">${p.is_group?'Group chat':'+'+esc(p.number)} · via ${esc(p.account)}</p>
+<div class="statgrid">
+<div class="stat"><b>${p.total}</b><small>Messages in backup</small></div>
+<div class="stat"><b>${p.media}</b><small>Photos / media</small></div>
+<div class="stat"><b>${p.first_at?new Date(p.first_at).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'—'}</b><small>First message</small></div>
+<div class="stat"><b>${p.last_at?fmtTime(p.last_at):'—'}</b><small>Last message</small></div></div>
+${p.participants?.length?`<div class="row">${ic('group')}<span>${esc(p.participants.join(', '))}</span></div>`:''}
+${p.is_group?'':`<a class="btn" style="text-decoration:none" href="tel:+${esc(p.number)}">${ic('phone')}Call +${esc(p.number)}</a>
+<button class="btn" id="copynum" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('copy')}Copy number</button>`}
+<button class="btn" id="profclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Close</button></div>`);
+$('profclose').onclick=closeModal;
+const cp=$('copynum');if(cp)cp.onclick=()=>navigator.clipboard.writeText('+'+p.number).then(()=>toast('Number copied'));
+}catch(err){toast(err.message)}};
+function openMenu(btn,m){if(!m)return;const r=btn.getBoundingClientRect();
+const items=[];
+if(m.body)items.push(['copy','Copy text',async()=>{await navigator.clipboard.writeText(m.body);toast('Copied')}]);
+if(m.body&&!m.deleted)items.push(['forward','Forward',()=>openForward(m.body)]);
+if(m.media_key)items.push(['download','Download media',async()=>{
+const res=await fetch('/api/web/media/'+m.media_key,{headers:{'x-api-key':key}});
+if(!res.ok){toast('Media not in backup');return}
+const a=document.createElement('a');a.href=URL.createObjectURL(await res.blob());
+a.download=m.media_name||('multiwa-media-'+m.id);a.click();toast('Downloading')}]);
+if(!items.length)items.push(['info','No actions for this message',()=>{}]);
+$('menu').innerHTML=`<div class="menu" style="top:${Math.min(innerHeight-60-items.length*48,r.bottom+4)}px;left:${Math.max(8,Math.min(innerWidth-226,r.left-170))}px">`+
+items.map((it,i)=>`<button data-i="${i}">${ic(it[0])}${it[1]}</button>`).join('')+'</div>';
+$('menu').querySelectorAll('button').forEach(b=>b.onclick=()=>{$('menu').innerHTML='';items[Number(b.dataset.i)][2]()})}
+function openForward(text){
+const list=convList();
+showModal(`<div class="sheet"><div class="row">${ic('forward')}<h2>Forward to</h2></div>
+<p class="sub">“${esc(text.slice(0,90))}${text.length>90?'…':''}”</p>
+<div class="picklist">${list.map(c=>`<button class="conv" data-fwd="${esc(c.number)}">${avHtml(c.chat_name,c.number)}<span class="cm"><b>${esc(c.chat_name||c.number)}</b><small>${String(c.number).startsWith('g:')?'Group':'+'+esc(c.number)}</small></span></button>`).join('')||'<p class="sub">No chats yet.</p>'}</div>
+<button class="btn" id="fwdclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></div>`);
+$('fwdclose').onclick=closeModal;
+document.querySelectorAll('[data-fwd]').forEach(b=>b.onclick=async()=>{
+try{await sendText(b.dataset.fwd,text);closeModal();toast('Forward queued — phone app will send it');threadHash='';await load()}
+catch(e){toast(e.message)}})}
+function openStatus(g,idx){if(!g||!g.items.length)return;idx=Math.max(0,Math.min(g.items.length-1,idx));
+const s=g.items[idx];
+let body='';
+if(s.media_key&&s.media_type==='image')body=`<img data-mk="${esc(s.media_key)}" alt="Status photo">`;
+else if(s.media_key&&s.media_type==='video')body=`<video data-mk="${esc(s.media_key)}" controls autoplay></video>`;
+else if(s.media_key&&(s.media_type==='audio'||s.ptt))body=`<audio data-mk="${esc(s.media_key)}" controls autoplay></audio>`;
+else if(s.media_type){const[ic2,lb]=mediaLabel(s.media_type);body=`<span class="medialabel" style="color:#fff">${ic(ic2)}${lb} — not in backup</span>`}
+if(s.body)body+=`<div>${esc(s.body)}</div>`;
+showModal(`<div class="statusview">
+<div class="bars">${g.items.map((_,i)=>`<i class="${i<=idx?'on':''}"></i>`).join('')}</div>
+<div class="shead">${avHtml(g.name,g.sender)}<div><b>${esc(g.name)}</b><small>${new Date(s.created_at).toLocaleString([],{hour:'numeric',minute:'2-digit',day:'numeric',month:'short'})} · ${idx+1} of ${g.items.length}</small></div></div>
+<button class="iconbtn x" id="stx" title="Close">${ic('close')}</button>
+<div class="sbody">${body||'Status'}</div>
+<button class="nav l" id="stprev" aria-label="Previous"></button><button class="nav r" id="stnext" aria-label="Next"></button></div>`);
+document.querySelectorAll('.statusview [data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
+$('stx').onclick=closeModal;
+$('stprev').onclick=()=>idx>0?openStatus(g,idx-1):closeModal();
+$('stnext').onclick=()=>idx<g.items.length-1?openStatus(g,idx+1):closeModal()}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();$('menu').innerHTML=''}});
 $('loginform').onsubmit=async e=>{e.preventDefault();key=$('key').value.trim();$('err').textContent='';
 if(!key){$('err').textContent='Enter your backup key.';return}
 $('loginbtn').disabled=true;
 try{await load();sessionStorage.setItem('multiwa_key',key)}
 catch(err){$('err').textContent=err.message}finally{$('loginbtn').disabled=false}};
 if(key)load().catch(err=>{sessionStorage.removeItem('multiwa_key');key='';$('err').textContent=err.message});
-setInterval(()=>{if(!$('app').hidden&&!document.hidden)load().catch(()=>{})},5000);
+setInterval(()=>{if(!$('app').hidden&&!document.hidden&&!$('modal').innerHTML)load().catch(()=>{})},5000);
 </script></body></html>
