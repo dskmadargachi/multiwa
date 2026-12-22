@@ -1,6 +1,10 @@
 // Baileys relay: runs one WhatsApp session per account listed in the Cloudflare Worker.
 import makeWASocket, {
   useMultiFileAuthState,
+  proto,
+  messageSecretCrypto,
+  getBinaryNodeChild,
+  getBinaryNodeChildren,
   DisconnectReason,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
@@ -214,6 +218,20 @@ async function uploadMedia(buf, name, mime) {
   return (await r.json()).key
 }
 
+// Cap concurrent incoming-media downloads: a burst of big files used
+// to download all at once and OOM / stall the phone.
+let mediaInFlight = 0
+const mediaWaiters = []
+async function mediaSlot() {
+  if (mediaInFlight < 3) { mediaInFlight++; return }
+  await new Promise((r) => mediaWaiters.push(r))
+  mediaInFlight++
+}
+function mediaRelease() {
+  mediaInFlight = Math.max(0, mediaInFlight - 1)
+  const next = mediaWaiters.shift()
+  if (next) next()
+}
 async function downloadFromWorker(key) {
   const r = await fetch(`${WORKER_URL}/api/relay/media/${key}`, { headers: { 'x-api-key': RELAY_KEY }, signal: AbortSignal.timeout(60000) })
   if (!r.ok) throw new Error(`media fetch ${r.status}`)
@@ -272,7 +290,7 @@ async function syncGroups(id, sock) {
   if (groups.length) await relayQueued('/api/relay/groups', { account: Number(id), groups })
 }
 
-async function applyPresence(id, s) {
+async function applyPresence(id, s, attempt = 0) {
   if (!s?.sock || s.status !== 'online') return
   // Hide-double-tick uses the same presence mechanism Baileys itself uses:
   // presence 'unavailable' makes Baileys send 'inactive' receipts instead of
@@ -284,7 +302,11 @@ async function applyPresence(id, s) {
   // every reconnect is needless account churn (and overrides a last-seen
   // choice the owner made in WhatsApp itself).
   const hideKey = (s.hideOnline ? '1' : '0') + (s.hideLastSeen ? '1' : '0')
-  if (s.appliedHide !== hideKey) {
+  // Never push 'all' just because we (re)connected or logged out: only
+  // write the privacy setting when a hide toggle is/was actually on.
+  const needPush = s.appliedHide !== hideKey &&
+    (hideKey !== '00' || (s.appliedHide && s.appliedHide !== '00'))
+  if (needPush) {
     // Baileys 7.2.2 has NO updatePrivacySettings() - the old call was
     // silently skipped by its own guard, so last-seen never hid. The real
     // API is updateLastSeenPrivacy(value) / updateOnlinePrivacy(value).
@@ -292,10 +314,15 @@ async function applyPresence(id, s) {
       await s.sock.updateLastSeenPrivacy(s.hideLastSeen ? 'none' : 'all')
       await s.sock.updateOnlinePrivacy(s.hideOnline ? 'match_last_seen' : 'all')
       s.appliedHide = hideKey
-      console.log(`[${id}] last-seen privacy -> ${s.hideOnline ? 'none (hidden)' : 'all'}`)
+      s.privacyError = ''
+      console.log(`[${id}] last-seen privacy -> ${s.hideLastSeen ? 'none (hidden)' : 'all'}, online -> ${s.hideOnline ? 'match_last_seen' : 'all'}`)
     } catch (e) {
-      // Leave appliedHide unset so the next reconnect/toggle retries.
+      // Surface the failure in the app (Privacy screen) and retry with
+      // backoff instead of failing silently forever.
+      s.privacyError = 'Privacy setting could not be applied: ' + e.message + ' (retrying)'
       console.log(`[${id}] last-seen privacy failed: ${e.message}`)
+      if (attempt < 5) setTimeout(() => applyPresence(id, s, attempt + 1).catch(() => {}),
+        Math.min(5 * 60 * 1000, 10000 * 2 ** attempt))
     }
   }
 }
@@ -495,7 +522,7 @@ async function startSession(id, name, opts = {}) {
       : (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
     getMessage: async (key) => recentMessages.get(key?.id),
     markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
-    printQRInTerminal: false, syncFullHistory: false, generateHighQualityLinkPreview: false,
+    printQRInTerminal: false, syncFullHistory: true, // full history = full contacts sync (append age cap protects the DB) generateHighQualityLinkPreview: false,
     connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock
@@ -599,7 +626,7 @@ async function startSession(id, name, opts = {}) {
         if (!s.logoutNotice) relayQueued('/api/relay/logged-out', { account: Number(id) })
         s.logoutNotice = true; s.loggingOut = false
         fs.rmSync(authDir(id), { recursive: true, force: true })
-        s.appliedHide = false
+        s.appliedHide = '00'
         // Clean re-link state, not a tight loop: first 401 -> fresh QR
         // soon; repeated 401s (pairing keeps failing) back off hard.
         s.logoutCount = (s.logoutCount || 0) + 1
@@ -618,6 +645,17 @@ async function startSession(id, name, opts = {}) {
   sock.ev.on('messages.update', (updates) => {
     if (s.sock !== sock || s.generation !== gen) return
     for (const u of updates) {
+      // Poll votes (decrypted by Baileys): selectedOptions are SHA-256
+      // hashes of option names; the local server maps them back.
+      if (u.update?.pollUpdates?.length && u.key?.id) {
+        for (const pu of u.update.pollUpdates) {
+          const voterJid = pu.pollUpdateMessageKey?.participant || pu.pollUpdateMessageKey?.remoteJid || ''
+          relayQueued('/api/relay/event', { account: Number(id), kind: 'poll_vote', wa_id: u.key.id,
+            from_me: !!pu.pollUpdateMessageKey?.fromMe,
+            voter: voterJid.split('@')[0].split(':')[0],
+            options: (pu.vote?.selectedOptions || []).map((o) => Buffer.from(o).toString('hex')) })
+        }
+      }
       if (!u.key?.fromMe || !u.key.id || typeof u.update?.status !== 'number') continue
       const st = u.update.status // 3 = delivered, 4 = read, 5 = played
       if (st < 3) continue
@@ -637,30 +675,70 @@ async function startSession(id, name, opts = {}) {
 
   // Baileys synced contacts: WhatsApp itself syncs saved/notify names from
   // the primary phone to this linked device. No phone address-book access.
+  // LID-only contacts whose phone number is not known yet: keep and
+  // retry whenever a LID<->number mapping is learned (was: dropped).
+  if (!s.pendingLidContacts) s.pendingLidContacts = new Map()
   const pushContacts = async (list) => {
-    const out = []
+    const byNum = new Map()
     for (const c of list || []) {
       const saved = String(c?.name || '').trim()
       const notify = String(c?.notify || c?.verifiedName || '').trim()
       if (!saved && !notify) continue
       let num = ''
       const pnJid = c?.phoneNumber || (String(c?.id || '').endsWith('@s.whatsapp.net') ? c.id : '')
+      const lidJid = c?.lid || (String(c?.id || '').endsWith('@lid') ? c.id : '')
       if (pnJid) num = String(pnJid).split('@')[0].split(':')[0].replace(/\D/g, '')
-      else if (c?.lid || String(c?.id || '').endsWith('@lid')) {
-        num = await pnOf(sock, c.lid || c.id)
-        if (!/^\d{11,15}$/.test(num)) continue
+      if (lidJid && num) lidToPn.set(lidJid, num) // learn the pair
+      if (!num && lidJid) {
+        num = await pnOf(sock, lidJid)
+        if (!/^\d{11,15}$/.test(num)) {
+          const prev = s.pendingLidContacts.get(lidJid) || {}
+          s.pendingLidContacts.set(lidJid, { saved_name: saved || prev.saved_name || '',
+            notify_name: notify || prev.notify_name || '' })
+          continue
+        }
       }
       if (num.length < 11 || num.length > 15) continue
-      out.push({ number: num, saved_name: saved, notify_name: notify })
+      const prev = byNum.get(num) || {}
+      byNum.set(num, { number: num, saved_name: saved || prev.saved_name || '',
+        notify_name: notify || prev.notify_name || '' })
     }
+    // flush pending LID contacts that can now be resolved
+    for (const [lidJid, names] of [...s.pendingLidContacts]) {
+      const num = lidToPn.get(lidJid) || await pnOf(sock, lidJid).catch(() => '')
+      if (/^\d{11,15}$/.test(num)) {
+        s.pendingLidContacts.delete(lidJid)
+        const prev = byNum.get(num) || {}
+        byNum.set(num, { number: num, saved_name: names.saved_name || prev.saved_name || '',
+          notify_name: names.notify_name || prev.notify_name || '' })
+      }
+    }
+    const out = [...byNum.values()]
     for (let i = 0; i < out.length; i += 500) {
       await relayQueued('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) })
     }
     if (out.length) logOnce('contacts-' + id, `[${id}] contacts synced: ${out.length}`, 300000)
   }
-  sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
+  // Chat list sync carries the saved name for DM chats and group
+  // subjects; it was ignored, so contacts only came from the (partial)
+  // contacts list. Use it too.
+  const pushChats = async (chats) => {
+    const contacts = [], groups = []
+    for (const ch of chats || []) {
+      const jid = String(ch?.id || '')
+      const name = String(ch?.name || '').trim()
+      if (!jid || !name) continue
+      if (jid.endsWith('@g.us')) groups.push({ id: jid, name })
+      else if (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))
+        contacts.push({ id: jid, lid: ch.lid, phoneNumber: ch.phoneNumber, name })
+    }
+    if (contacts.length) await pushContacts(contacts)
+    if (groups.length) await relayQueued('/api/relay/groups', { account: Number(id), groups: groups.slice(0, 300) })
+  }
+  sock.ev.on('messaging-history.set', ({ contacts, chats, messages }) => {
     if (s.sock !== sock || s.generation !== gen) return
     pushContacts(contacts).catch(() => {})
+    pushChats(chats).catch(() => {})
     // Missed while background/dead: WhatsApp re-delivers recent messages in
     // history sync. They were ignored (only contacts used), so anything
     // missed while the connection was down never came back. Run them
@@ -672,6 +750,8 @@ async function startSession(id, name, opts = {}) {
   })
   sock.ev.on('contacts.upsert', (contacts) => { if (s.sock === sock && s.generation === gen) pushContacts(contacts).catch(() => {}) })
   sock.ev.on('contacts.update', (contacts) => { if (s.sock === sock && s.generation === gen) pushContacts(contacts).catch(() => {}) })
+  sock.ev.on('chats.upsert', (chats) => { if (s.sock === sock && s.generation === gen) pushChats(chats).catch(() => {}) })
+  sock.ev.on('chats.update', (chats) => { if (s.sock === sock && s.generation === gen) pushChats(chats).catch(() => {}) })
 
   // incoming call notice only (no calling support): show in chat
   sock.ev.on('call', async (calls) => {
@@ -722,7 +802,7 @@ async function startSession(id, name, opts = {}) {
         // just for being over 30 minutes old. Local server dedupes by wa_id.
         const raw = JSON.stringify(m.message).slice(0, 4000)
         const keepable = /viewOnce|imageMessage|videoMessage|ptvMessage|audioMessage/.test(raw) || m.key.remoteJid === 'status@broadcast'
-        if (!ts || age > 24 * 3600 * 1000) {
+        if (!ts || age > 7 * 24 * 3600 * 1000) {
           console.log(`[${id}] append skipped age=${Math.round(age / 60000)}m keys=${Object.keys(m.message).join(',')}`)
           continue
         }
@@ -795,8 +875,27 @@ async function startSession(id, name, opts = {}) {
         if (isViewOnce(m.message, msg)) payload.view_once = true
         if (payload.view_once) console.log(`[${id}] view-once received: wrapper=${Object.keys(m.message).join(',')} inner=${Object.keys(msg).join(',')} kind=${kindKey || 'none'}`)
         const keepViewOnce = sessions.get(String(id))?.keepViewOnce !== false // default ON: kept permanently
-        const lm = msg.locationMessage, cm = msg.contactMessage || msg.contactsArrayMessage?.contacts?.[0]
-        const pc = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3
+        const lm = msg.locationMessage || msg.liveLocationMessage, cm = msg.contactMessage || msg.contactsArrayMessage?.contacts?.[0]
+        const pc = msg.pollCreationMessage || msg.pollCreationMessageV2 || msg.pollCreationMessageV3 || msg.pollCreationMessageV5 || msg.pollCreationMessageV6
+        if (pc) {
+          const secret = m.message.messageContextInfo?.messageSecret || msg.messageContextInfo?.messageSecret
+          if (secret) payload.poll_secret = Buffer.from(secret).toString('base64')
+          payload.poll_creator = fromMe ? (sock.user?.id || '') : (partJid || from)
+        }
+        // Types we cannot render fully still get an honest placeholder
+        // bubble instead of being silently dropped.
+        const placeholder = !lm && !cm && !pc && !kindKey && !text ? (
+          msg.groupInviteMessage ? `Group invite: ${msg.groupInviteMessage.groupName || 'a group'}`
+          : msg.buttonsMessage || msg.templateMessage || msg.interactiveMessage ? (msg.buttonsMessage?.contentText || msg.templateMessage?.hydratedTemplate?.hydratedContentText || msg.interactiveMessage?.body?.text || 'Button message')
+          : msg.orderMessage ? `Order: ${msg.orderMessage.orderTitle || 'order'}`
+          : msg.productMessage ? `Product: ${msg.productMessage.product?.title || 'product'}`
+          : msg.eventMessage ? `Event: ${msg.eventMessage.name || 'event'}`
+          : msg.invoiceMessage ? 'Invoice'
+          : msg.requestPhoneNumberMessage ? 'Phone number request'
+          : msg.stickerPackMessage ? 'Sticker pack'
+          : msg.albumMessage ? 'Album'
+          : '') : ''
+        if (placeholder) payload.body = placeholder
         if (lm) {
           payload.media_type = 'location'
           payload.body = JSON.stringify({ lat: lm.degreesLatitude, lng: lm.degreesLongitude, name: lm.name || lm.address || '' })
@@ -834,15 +933,20 @@ async function startSession(id, name, opts = {}) {
             // backoff, alternating unwrapped/raw, before giving up: a single
             // failed try used to lose the file forever ("could not be loaded").
             let buf, lastErr
+            await mediaSlot()
+            try {
             for (let attempt = 0; attempt < 4 && !buf; attempt++) {
               if (attempt) await sleep(attempt * 3000)
               try {
-                buf = await downloadMediaMessage(
-                  attempt % 2 ? m : { key: m.key, message: msg }, 'buffer', {},
-                  { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+                buf = await Promise.race([
+                  downloadMediaMessage(
+                    attempt % 2 ? m : { key: m.key, message: msg }, 'buffer', {},
+                    { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }),
+                  new Promise((_, rej) => setTimeout(() => rej(new Error('media download timed out')), 90000))])
                 if (!buf?.length) throw new Error('empty media download')
               } catch (e) { lastErr = e; buf = null }
             }
+            } finally { mediaRelease() }
             if (!buf) throw lastErr || new Error('media download failed')
             payload.media_key = await uploadMedia(buf, payload.media_name, payload.media_mime)
           } catch (e) {
@@ -997,7 +1101,17 @@ async function doCommand(c) {
       const md = await sock.groupMetadata(gjid(p.group))
       const participants = []
       for (const pt of md.participants || []) participants.push({ number: await pnOf(sock, pt.phoneNumber || pt.id), admin: !!pt.admin })
-      return { name: md.subject || '', desc: md.desc || '', participants, me: meNum, me_admin: participants.some((x) => x.number === meNum && x.admin) }
+      let avatarKey = ''
+      try {
+        const url = await sock.profilePictureUrl(gjid(p.group), 'image')
+        if (url) {
+          const r = await fetch(url, { signal: AbortSignal.timeout(20000) })
+          if (r.ok) { const buf = Buffer.from(await r.arrayBuffer())
+            if (buf.length && buf.length < 2 * 1024 * 1024) avatarKey = await uploadMedia(buf, 'group.jpg', 'image/jpeg') }
+        }
+      } catch { /* no group photo / hidden */ }
+      return { name: md.subject || '', desc: md.desc || '', participants, me: meNum, avatar_key: avatarKey,
+        me_admin: participants.some((x) => x.number === meNum && x.admin) }
     }
     case 'group_add': return partUpdate('add')
     case 'group_remove': return partUpdate('remove')
@@ -1011,7 +1125,37 @@ async function doCommand(c) {
       return {}
     }
     case 'group_leave': await sock.groupLeave(gjid(p.group)); syncGroups(String(c.account_id), sock).catch(() => {}); return {}
-    case 'group_invite': return { link: 'https://chat.whatsapp.com/' + (await sock.groupInviteCode(gjid(p.group))) }
+    case 'group_invite': {
+      const code = await sock.groupInviteCode(gjid(p.group))
+      if (!code) throw new Error('WhatsApp did not give an invite link (are you an admin?)')
+      return { link: 'https://chat.whatsapp.com/' + code }
+    }
+    case 'blocklist': {
+      const list = await sock.fetchBlocklist()
+      const numbers = []
+      for (const jid of list || []) numbers.push(await pnOf(sock, jid))
+      return { numbers: numbers.filter((n) => /^\d{10,15}$/.test(n)) }
+    }
+    case 'privacy_get': return { settings: await sock.fetchPrivacySettings(true) }
+    case 'community_list': {
+      const all = await sock.communityFetchAllParticipating()
+      return { communities: Object.values(all || {}).map((c) => ({ id: c.id || '', name: c.subject || 'Community', desc: c.desc || '' })) }
+    }
+    case 'channel_follow_invite': {
+      const raw = String(p.link || '').trim()
+      const code = raw.replace(/^https?:\/\/whatsapp\.com\/channel\//, '').replace(/\/$/, '')
+      if (!code) throw new Error('Paste the channel link')
+      const meta = await sock.newsletterMetadata('invite', code)
+      const jid = meta?.id || meta?.jid
+      if (!jid) throw new Error('Channel not found from that link')
+      await sock.newsletterFollow(jid)
+      return { id: jid, name: meta?.name || meta?.thread_metadata?.name?.text || 'Channel' }
+    }
+    case 'group_picture': {
+      if (!p.media_key) throw new Error('no picture')
+      await sock.updateProfilePicture(gjid(p.group), await downloadFromWorker(p.media_key))
+      return {}
+    }
     case 'block': await sock.updateBlockStatus(toJid(p.number), 'block'); return {}
     case 'unblock': await sock.updateBlockStatus(toJid(p.number), 'unblock'); return {}
     case 'profile_get': {
@@ -1104,6 +1248,23 @@ async function doAction(a) {
   const jid = toJid(a.number)
   const key = { remoteJid: jid, fromMe: a.direction === 'out', id: a.wa_id }
   if (jid.endsWith('@g.us') && a.direction === 'in' && a.sender) key.participant = a.sender + '@s.whatsapp.net'
+  if (a.kind === 'poll_vote') {
+    if (!a.poll_secret) throw new Error('This poll was received before vote support; open WhatsApp to vote')
+    const { createHash, randomBytes } = await import('node:crypto')
+    const options = JSON.parse(a.text || '[]')
+    const selected = options.map((o) => createHash('sha256').update(o).digest())
+    const plaintext = proto.Message.PollVoteMessage.encode(
+      proto.Message.PollVoteMessage.create({ selectedOptions: selected })).finish()
+    const iv = randomBytes(12)
+    const meJid = s.sock.user?.id || ''
+    const encPayload = messageSecretCrypto.encryptAddon(plaintext,
+      Buffer.from(a.poll_secret, 'base64'), iv, a.wa_id,
+      { originalSender: a.poll_creator || jid, addonSender: meJid }, 'Poll Vote')
+    return s.sock.relayMessage(jid, { pollUpdateMessage: {
+      pollCreationMessageKey: key,
+      vote: { encPayload: Buffer.from(encPayload), encIv: iv },
+      senderTimestampMs: Date.now() } }, {})
+  }
   if (a.kind === 'react') return s.sock.sendMessage(jid, { react: { text: a.text || '', key } })
   if (a.kind === 'edit') return s.sock.sendMessage(jid, { text: a.text, edit: key })
   if (a.kind === 'revoke') return s.sock.sendMessage(jid, { delete: key })
@@ -1117,7 +1278,26 @@ async function send(id, job) {
   // ----- status post -----
   if (job.number === 'status') {
     const me = (s.sock.user?.id || '').split(':')[0].split('@')[0]
-    const list = [...new Set([...(job.recipients || []), me].filter(Boolean))].map((n) => `${n}@s.whatsapp.net`)
+    let recipients = [...new Set([...(job.recipients || []), me].filter(Boolean))]
+    // Respect the owner's WhatsApp status privacy (My contacts /
+    // My contacts except… / Only share with…). Baileys'
+    // fetchPrivacySettings drops the user list, so query raw.
+    try {
+      const reply = await s.sock.query({ tag: 'iq',
+        attrs: { xmlns: 'privacy', to: 's.whatsapp.net', type: 'get' },
+        content: [{ tag: 'privacy', attrs: {} }] })
+      const privacy = getBinaryNodeChild(reply, 'privacy')
+      const cat = getBinaryNodeChildren(privacy, 'category').find((c) => c.attrs?.name === 'status')
+      const value = cat?.attrs?.value || 'contacts'
+      const listed = getBinaryNodeChildren(cat, 'user')
+        .map((u) => String(u.attrs?.jid || '').split('@')[0].split(':')[0]).filter(Boolean)
+      if (value === 'contact_whitelist') recipients = [...new Set([...listed, me])]
+      else if (value === 'contact_blacklist') recipients = recipients.filter((n) => n === me || !listed.includes(n))
+      console.log(`[${id}] status privacy=${value}, sending to ${recipients.length} people`)
+    } catch (e) {
+      throw new Error('Could not check your WhatsApp status privacy, so the status was not posted: ' + e.message)
+    }
+    const list = recipients.map((n) => `${n}@s.whatsapp.net`)
     if (!job.media_key) {
       return s.sock.sendMessage('status@broadcast', { text: job.body },
         { backgroundColor: /^#[0-9a-f]{6}$/i.test(job.media_name || '') ? job.media_name : '#075E54', font: 1, statusJidList: list })
@@ -1154,7 +1334,12 @@ async function send(id, job) {
     const d = JSON.parse(job.body)
     if (job.media_type === 'location') return s.sock.sendMessage(target, { location: { degreesLatitude: d.lat, degreesLongitude: d.lng, name: d.name || undefined } }, opts)
     if (job.media_type === 'contact') return s.sock.sendMessage(target, { contacts: { displayName: d.name, contacts: [{ displayName: d.name, vcard: d.vcard }] } }, opts)
-    return s.sock.sendMessage(target, { poll: { name: d.q, values: d.options, selectableCount: d.multi ? d.options.length : 1 } }, opts)
+    const { randomBytes } = await import('node:crypto')
+    const secret = randomBytes(32)
+    const res = await s.sock.sendMessage(target,
+      { poll: { name: d.q, values: d.options, selectableCount: d.multi ? d.options.length : 1, messageSecret: secret } }, opts)
+    if (res) { res.pollSecret = secret.toString('base64'); res.pollCreator = s.sock.user?.id || '' }
+    return res
   }
   if (!job.media_key) return s.sock.sendMessage(target, { text: job.body }, opts)
 
@@ -1205,7 +1390,7 @@ while (true) {
       }
     }
     const states = {}
-    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', me: s.sock?.user?.id || s.meId || null }
+    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', privacy_error: s.privacyError || '', me: s.sock?.user?.id || s.meId || null }
 
     const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states,
       active: { jobs: [...activeJobs], actions: [...activeActions], commands: [...activeCommands] } })
@@ -1280,7 +1465,7 @@ while (true) {
             try { sockAtLogout.end(undefined) } catch {}
             s.sock = null
             fs.rmSync(authDir(id), { recursive: true, force: true })
-            s.attempts = 0; s.appliedHide = false; s.manualRestart = true; s.status = 'connecting'
+            s.attempts = 0; s.appliedHide = '00'; s.manualRestart = true; s.status = 'connecting'
             scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
           }, 10000)
         } else {
@@ -1291,7 +1476,7 @@ while (true) {
           try { s.sock?.end(undefined) } catch {}
           s.sock = null
           fs.rmSync(authDir(id), { recursive: true, force: true })
-          s.attempts = 0; s.appliedHide = false; s.manualRestart = true; s.status = 'connecting'
+          s.attempts = 0; s.appliedHide = '00'; s.manualRestart = true; s.status = 'connecting'
           scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
         }
       }
@@ -1415,7 +1600,7 @@ while (true) {
             const res = await send(j.account_id, j)
             if (res?.key?.id) { sentWaIds.add(res.key.id); if (sentWaIds.size > 1000) sentWaIds.delete(sentWaIds.keys().next().value) }
             rememberDone('job:' + uid, { ok: true, wa_id: res?.key?.id || null })
-            await relayQueued('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id })
+            await relayQueued('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id, poll_secret: res?.pollSecret || undefined, poll_creator: res?.pollCreator || undefined })
           } catch (e) {
             // Retryable failures go back to pending on the server, so do
             // NOT remember them as done; final failures are deduped.

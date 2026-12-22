@@ -70,7 +70,12 @@ h1{margin:0;color:var(--title);font-size:30px;letter-spacing:-.5px;line-height:1
 .cm{min-width:0;flex:1}.cm b,.cm small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cm b{font-size:16px}.cm small{color:var(--muted);font-size:13.5px}
 .cm small svg.ic{width:15px;height:15px;vertical-align:-3px;margin-right:5px;color:var(--title)}
-.ct{color:var(--muted);font-size:12px;flex:none;align-self:flex-start;padding-top:4px;font-weight:600}
+.ct{color:var(--muted);font-size:12px;flex:none;align-self:flex-start;padding-top:4px;font-weight:600;text-align:right}
+.unread{display:inline-grid;place-items:center;min-width:21px;height:21px;padding:0 6px;border-radius:999px;background:var(--accent);color:var(--onaccent);font-size:12px;font-weight:800;margin-top:4px}
+.pollopt{display:block;background:rgba(0,168,132,.10);border-radius:9px;padding:5px 10px;margin-top:5px}
+.b a{color:var(--title);font-weight:600;word-break:break-all}
+.loadolder{align-self:center;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:8px 18px;font-weight:700;cursor:pointer;box-shadow:var(--soft)}
+.syncerr{margin:10px 14px 0;padding:11px 13px;border-radius:16px;background:rgba(186,26,26,.10);border:1px solid rgba(186,26,26,.35);font-size:13px;font-weight:600}
 .fab{position:absolute;right:18px;bottom:18px;width:58px;height:58px;border-radius:20px;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--onaccent);cursor:pointer;display:grid;place-items:center;box-shadow:var(--glow);transition:.18s;z-index:3}
 .fab:hover{transform:translateY(-2px) rotate(-3deg)}
 .fab svg.ic{width:27px;height:27px}
@@ -183,7 +188,7 @@ background-image:radial-gradient(rgba(0,128,105,.10) 1.1px,transparent 1.1px);ba
 <div class="acc" id="accounts"></div>
 <div class="tabs"><button id="tabchats"></button><button id="tabstatus"></button></div>
 <div class="searchbar"><span id="searchic"></span><input id="search" placeholder="Search chats"></div>
-<p class="note" id="note"></p><div id="outboxfail"></div><div class="convs" id="convs"></div>
+<p class="note" id="note"></p><div id="syncerr"></div><div id="outboxfail"></div><div class="convs" id="convs"></div>
 <button class="fab" id="newchat" title="New chat"></button></aside>
 <main class="main">
 <div class="head chathead" id="chathead"><button class="iconbtn" id="back" title="Back"></button><span id="titleav"></span><b class="plain" id="title">Chats</b><span class="pill" id="accpill"></span></div>
@@ -250,6 +255,17 @@ if(!r.ok){let e='';try{e=(await r.json()).error||''}catch(_){}
 if(r.status===401&&key){sessionStorage.removeItem('multiwa_token');key='';$('app').hidden=true;$('login').hidden=false}
 throw new Error(r.status===401?'Session expired. Enter the backup key again.':(e||'Server error '+r.status))}return r.json()}
 async function outboxAct(id,act){try{await api('/api/web/outbox/'+id+'/'+act,{method:'POST',body:'{}'});threadHash='';toast(act==='retry'?'Queued again — phone app will send it':'Cancelled');await load()}catch(e){toast(e.message)}}
+const linkify=t=>esc(t).replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+function specialHtml(m){
+try{const d=JSON.parse(m.body||'{}');
+if(m.media_type==='poll')return '<b>'+esc(d.q||'Poll')+'</b>'+(d.options||[]).map(o=>{
+let votes=[];try{votes=Object.entries(JSON.parse(m.poll_votes||'{}')).filter(([,v])=>v.includes(o)).map(([k])=>k)}catch(_){}
+let mine=[];try{mine=JSON.parse(m.my_poll_vote||'[]')}catch(_){}
+return `<span class="pollopt">${mine.includes(o)?'✓ ':''}${esc(o)}${votes.length?' · '+votes.length+' vote'+(votes.length>1?'s':''):''}</span>`}).join('');
+if(m.media_type==='location')return `<a href="https://www.google.com/maps?q=${encodeURIComponent(d.lat+','+d.lng)}" target="_blank" rel="noopener noreferrer">📍 ${esc(d.name||'Location')} (${esc(d.lat)}, ${esc(d.lng)})</a>`;
+if(m.media_type==='contact')return '<b>'+esc(d.name||'Contact')+'</b><br>'+esc(String(d.vcard||'').split(/\r?\n/).filter(l=>/^TEL/.test(l)).map(l=>l.split(':').pop()).join(', '));
+}catch(_){}
+return null}
 const mediaLabel=m=>({image:['photo','Photo'],video:['video','Video'],audio:['voice','Voice message'],document:['doc','Document'],sticker:['sticker','Sticker']}[m]||['doc','Media']);
 function fmtTime(ts){if(!ts)return'';const d=new Date(ts),t=new Date();
 return d.toDateString()===t.toDateString()?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleDateString([],{day:'numeric',month:'short'})}
@@ -279,6 +295,23 @@ $('outboxfail').innerHTML=failed.length?`<div class="outboxfail"><b>${failed.len
 document.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry'));
 document.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel'));
 $('accpill').innerHTML=selAcc?ic('person')+esc(selAcc):'';
+$('accpill').style.cursor='pointer';$('accpill').title='Edit my profile';
+$('accpill').onclick=()=>{if(!selAcc)return;
+showModal(`<form class="sheet" id="pfform"><div class="row">${ic('person')}<h2>My profile — ${esc(selAcc)}</h2></div>
+<p class="sub">Changes are queued and applied by your phone app.</p>
+<div class="fieldwrap">${ic('person')}<input class="field" id="pfname" placeholder="Profile name (optional)" maxlength="25"></div>
+<div class="fieldwrap">${ic('info')}<input class="field" id="pfabout" placeholder="About (optional)" maxlength="139"></div>
+<div class="fieldwrap">${ic('photo')}<input class="field" id="pffile" type="file" accept="image/*"></div>
+<div class="err" id="pferr"></div>
+<button class="btn">${ic('check')}Save profile</button>
+<button type="button" class="btn" id="pfclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></form>`);
+$('pfclose').onclick=closeModal;
+$('pfform').onsubmit=async e=>{e.preventDefault();
+const nm=$('pfname').value.trim(),ab=$('pfabout').value.trim(),f=$('pffile').files[0];
+if(!nm&&!ab&&!f){$('pferr').textContent='Change at least one thing.';return}
+try{const pl={};if(nm)pl.name=nm;if(f)pl.media_key=await uploadFile(f);
+await webAction('profile','status',ab,pl);closeModal();toast('Profile update queued — phone app will apply it');await load()}
+catch(err){$('pferr').textContent=err.message}}};
 $('tabchats').classList.toggle('on',view==='chats');$('tabstatus').classList.toggle('on',view==='status');
 $('search').placeholder=view==='chats'?'Search chats':'Search status';
 renderRail();
@@ -294,7 +327,7 @@ const q=$('search').value.trim().toLowerCase();
 const list=convList().filter(c=>!q||(c.chat_name||'').toLowerCase().includes(q)||String(c.number).includes(q));
 const html=list.map(c=>{const prev=c.body?esc(c.body):c.media_type?(()=>{const[ic2,lb]=mediaLabel(c.media_type);return ic(ic2)+lb})():'<i>New chat</i>';
 const grp=String(c.number).startsWith('g:');
-return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}">${avImg(c.chat_name,c.number,c.avatar_key)}<span class="cm"><b>${esc(c.chat_name||c.number)}${grp?'':''}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}</span></button>`}).join('')
+return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}">${avImg(c.chat_name,c.number,c.avatar_key)}<span class="cm"><b>${esc(c.chat_name||c.number)}${grp?'':''}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}${c.unread?`<br><span class="unread">${c.unread>99?'99+':c.unread}</span>`:''}</span></button>`}).join('')
 ||'<p class="note">'+ic('info')+'<span>No chats in backup yet. Tap + to start a new chat by number.</span></p>';
 if(html!==convsHash){convsHash=html;$('convs').innerHTML=html;
 document.querySelectorAll('[data-num]').forEach(b=>b.onclick=()=>openChat(b.dataset.num));hydrateAvatars($('convs'))}
@@ -322,13 +355,21 @@ if(mediaUrls[mkey]){el.src=mediaUrls[mkey];return}
 try{const r=await fetch('/api/web/media/'+mkey,{headers:{'x-api-key':key}});
 if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());mediaUrls[mkey]=u;el.src=u}
 catch(_){el.replaceWith(Object.assign(document.createElement('span'),{className:'medialabel',textContent:'Media not in backup'}))}}
+let olderMsgs=[],olderHasMore=false,olderFor='';
 async function loadThread(){
 const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&account_uid='+encodeURIComponent(selAccUid)+'&number='+encodeURIComponent(selNum));
-const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.my_reaction,m.deleted,m.edited,m.starred,m.outbox_status]));
-if(hash===threadHash)return;threadHash=hash;msgById={};
+const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.my_reaction,m.deleted,m.edited,m.starred,m.outbox_status]))+'|'+olderMsgs.length;
+if(hash===threadHash)return;threadHash=hash;
+if(olderFor!==selAccUid+'|'+selNum){olderMsgs=[];olderHasMore=false;olderFor=selAccUid+'|'+selNum}
+const seen=new Set(j.messages.map(m=>m.id));
+const merged={messages:[...olderMsgs.filter(m=>!seen.has(m.id)),...j.messages],
+has_more:olderMsgs.length?olderHasMore:!!j.has_more};
+renderMessages(merged)}
+function renderMessages(j){msgById={};
 const th=$('thread'),nearBottom=th.scrollHeight-th.scrollTop-th.clientHeight<170,oldTop=th.scrollTop;
 let lastDay='';
-th.innerHTML=j.messages.map(m=>{msgById[m.id]=m;
+window._threadHasMore=!!j.has_more;window._threadOldest=j.messages.length?j.messages[0].created_at:0;
+th.innerHTML=(j.has_more?'<button class="loadolder" id="loadolder">Load older messages</button>':'')+j.messages.map(m=>{msgById[m.id]=m;
 const day=new Date(m.created_at).toDateString();let chip='';
 if(day!==lastDay){lastDay=day;const t=new Date(),y=new Date(Date.now()-864e5);
 chip=`<div class="daychip">${day===t.toDateString()?'Today':day===y.toDateString()?'Yesterday':new Date(m.created_at).toLocaleDateString([],{day:'numeric',month:'long',year:'numeric'})}</div>`}
@@ -336,11 +377,14 @@ let inner='';
 if(m.deleted)inner='<i>This message was deleted</i>';
 else{
 if(m.reply_text)inner+=`<div class="quote">${esc(m.reply_text)}</div>`;
-if(m.media_key&&m.media_type==='image')inner+=`<img data-mk="${esc(m.media_key)}" alt="Photo">`;
+const special=['poll','location','contact'].includes(m.media_type)?specialHtml(m):null;
+if(m.media_key&&(m.media_type==='image'||m.media_type==='sticker'))inner+=`<img data-mk="${esc(m.media_key)}" alt="${m.media_type==='sticker'?'Sticker':'Photo'}"${m.media_type==='sticker'?' style="max-width:150px"':''}>`;
 else if(m.media_key&&m.media_type==='video')inner+=`<video data-mk="${esc(m.media_key)}" controls preload="metadata"></video>`;
 else if(m.media_key&&(m.media_type==='audio'||m.ptt))inner+=`<audio data-mk="${esc(m.media_key)}" controls preload="metadata"></audio>`;
-else if(m.media_type){const[ic2,lb]=mediaLabel(m.media_type);inner+=`<span class="medialabel">${ic(ic2)}${lb}${m.media_name?' · '+esc(m.media_name):''}</span>`}
-if(m.body)inner+=esc(m.body);
+else if(m.media_key&&m.media_type==='document')inner+=`<button class="obtn" data-dl="${esc(m.media_key)}" data-dlname="${esc(m.media_name||'document')}">${ic('download')} ${esc(m.media_name||'Document')}</button>`;
+else if(m.media_type&&!special){const[ic2,lb]=mediaLabel(m.media_type);inner+=`<span class="medialabel">${ic(ic2)}${lb}${m.media_name?' · '+esc(m.media_name):''}</span>`}
+if(special)inner+=special;
+else if(m.body)inner+=linkify(m.body);
 const tags=[];
 if(m.view_once)tags.push(['status','View once · kept']);
 if(m.edited)tags.push(['info','Edited']);
@@ -358,6 +402,15 @@ th.querySelectorAll('[data-menu]').forEach(b=>b.onclick=e=>{e.stopPropagation();
 th.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry'));
 th.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel'));
 th.scrollTop=nearBottom?th.scrollHeight:oldTop;
+th.querySelectorAll('[data-dl]').forEach(b=>b.onclick=async()=>{
+const res=await fetch('/api/web/media/'+b.dataset.dl,{headers:{'x-api-key':key}});
+if(!res.ok){toast('File not in backup');return}
+const a=document.createElement('a');a.href=URL.createObjectURL(await res.blob());a.download=b.dataset.dlname;a.click()});
+const lo=$('loadolder');if(lo)lo.onclick=async()=>{lo.disabled=true;lo.textContent='Loading…';
+try{const older=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&account_uid='+encodeURIComponent(selAccUid)+'&number='+encodeURIComponent(selNum)+'&before='+window._threadOldest);
+olderMsgs=[...older.messages,...olderMsgs];olderHasMore=!!older.has_more;olderFor=selAccUid+'|'+selNum;
+const prevH=th.scrollHeight;threadHash='';await loadThread();th.scrollTop=th.scrollHeight-prevH;
+}catch(e){toast(e.message);lo.disabled=false;lo.textContent='Load older messages'}};
 }
 function syncComposer(){const on=!!selNum;$('text').disabled=!on;$('sendbtn').disabled=!on;$('attachbtn').disabled=!on;
 $('text').placeholder=on?(attachFile?'Add a caption (optional)':'Message'):'Select a chat first'}
@@ -377,12 +430,27 @@ if(!r.ok)throw new Error('Upload failed ('+r.status+')');return (await r.json())
 const mediaTypeOf=f=>f.type.startsWith('image/')?'image':f.type.startsWith('video/')?'video':f.type.startsWith('audio/')?'audio':'document';
 async function webAction(kind,number,message,payload){await api('/api/web/action',{method:'POST',
 body:JSON.stringify({account:selAcc,account_uid:selAccUid,kind,number,message,payload})})}
-async function openChat(num,name){selNum=num;threadHash='';$('app').classList.add('chat');
+async function openChat(num,name){selNum=num;threadHash='';olderMsgs=[];$('app').classList.add('chat');
+if(innerWidth<=760&&!history.state?.chat)history.pushState({chat:num},'');
 const c=convList().find(x=>x.number===num);selName=name||c?.chat_name||num;
 $('title').textContent=selName;$('titleav').innerHTML=avImg(selName,num,c?.avatar_key);hydrateAvatars($('titleav'));
 syncComposer();convsHash='';await load()}
-$('back').onclick=()=>{$('app').classList.remove('chat');selNum='';selName='';threadHash='';syncComposer();renderEmpty();convsHash='';renderRail()};
-$('search').oninput=()=>{convsHash='';renderRail()};
+function goBackToList(){$('app').classList.remove('chat');selNum='';selName='';threadHash='';olderMsgs=[];syncComposer();renderEmpty();convsHash='';renderRail()}
+$('back').onclick=()=>{if(history.state?.chat)history.back();else goBackToList()};
+window.addEventListener('popstate',()=>{if(selNum)goBackToList()});
+let searchTimer=null;
+$('search').oninput=()=>{convsHash='';renderRail();
+clearTimeout(searchTimer);const q=$('search').value.trim();
+if(view==='chats'&&q.length>=2)searchTimer=setTimeout(async()=>{
+try{const j=await api('/api/web/search?q='+encodeURIComponent(q));
+if($('search').value.trim()!==q||!j.results?.length)return;
+const box=document.createElement('div');box.innerHTML='<p class="note">'+ic('search')+'<span>Messages matching “'+esc(q)+'”</span></p>'+
+j.results.map((r,i)=>`<button class="conv" data-sr="${i}">${avHtml(r.chat_name,r.number)}<span class="cm"><b>${esc(r.chat_name||r.number)}</b><small>${esc((r.body||'').slice(0,90))}</small></span><span class="ct">${fmtTime(r.created_at)}</span></button>`).join('');
+$('convs').appendChild(box);
+box.querySelectorAll('[data-sr]').forEach(b=>b.onclick=async()=>{const r=j.results[Number(b.dataset.sr)];
+if(r.account!==selAcc||(r.account_uid||'')!==selAccUid){selAcc=r.account;selAccUid=r.account_uid||'';convsHash=''}
+$('search').value='';await openChat(r.number,r.chat_name||undefined)});
+}catch(_){}},450)};
 $('tabchats').onclick=()=>{view='chats';convsHash='';load().catch(e=>toast(e.message))};
 $('tabstatus').onclick=()=>{view='status';convsHash='';load().catch(e=>toast(e.message))};
 $('refresh').onclick=()=>load().then(()=>toast('Refreshed')).catch(e=>toast(e.message));
@@ -518,16 +586,21 @@ else if(s.media_key&&s.media_type==='video')body=`<video data-mk="${esc(s.media_
 else if(s.media_key&&(s.media_type==='audio'||s.ptt))body=`<audio data-mk="${esc(s.media_key)}" controls autoplay></audio>`;
 else if(s.media_type){const[ic2,lb]=mediaLabel(s.media_type);body=`<span class="medialabel" style="color:#fff">${ic(ic2)}${lb} — not in backup</span>`}
 if(s.body)body+=`<div>${esc(s.body)}</div>`;
-showModal(`<div class="statusview">
+const bg=/^#[0-9a-fA-F]{6}$/.test(s.media_name||'')?s.media_name:'#111B21';
+showModal(`<div class="statusview" style="background:${s.media_key?'#000':bg}">
 <div class="bars">${g.items.map((_,i)=>`<i class="${i<=idx?'on':''}"></i>`).join('')}</div>
-<div class="shead">${avHtml(g.name,g.sender)}<div><b>${esc(g.name)}</b><small>${new Date(s.created_at).toLocaleString([],{hour:'numeric',minute:'2-digit',day:'numeric',month:'short'})} · ${idx+1} of ${g.items.length}</small></div></div>
+<div class="shead">${avImg(g.name,g.sender,s.avatar_key)}<div><b>${esc(g.name)}</b><small>${new Date(s.created_at).toLocaleString([],{hour:'numeric',minute:'2-digit',day:'numeric',month:'short'})} · ${idx+1} of ${g.items.length}</small></div></div>
 <button class="iconbtn x" id="stx" title="Close">${ic('close')}</button>
 <div class="sbody">${body||'Status'}</div>
 <button class="nav l" id="stprev" aria-label="Previous"></button><button class="nav r" id="stnext" aria-label="Next"></button></div>`);
 document.querySelectorAll('.statusview [data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
-$('stx').onclick=closeModal;
-$('stprev').onclick=()=>idx>0?openStatus(g,idx-1):closeModal();
-$('stnext').onclick=()=>idx<g.items.length-1?openStatus(g,idx+1):closeModal()}
+hydrateAvatars($('modal'));
+clearTimeout(window._statusTimer);
+window._statusTimer=setTimeout(()=>{if(document.querySelector('.statusview'))
+idx<g.items.length-1?openStatus(g,idx+1):closeModal()},5000);
+$('stx').onclick=()=>{clearTimeout(window._statusTimer);closeModal()};
+$('stprev').onclick=()=>{clearTimeout(window._statusTimer);idx>0?openStatus(g,idx-1):closeModal()};
+$('stnext').onclick=()=>{clearTimeout(window._statusTimer);idx<g.items.length-1?openStatus(g,idx+1):closeModal()}}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();$('menu').innerHTML=''}});
 $('loginform').onsubmit=async e=>{e.preventDefault();const given=$('key').value.trim();$('err').textContent='';
 if(!given){$('err').textContent='Enter your backup key.';return}
@@ -537,6 +610,10 @@ const j=await r.json().catch(()=>({}));
 if(!r.ok)throw new Error(r.status===429?(j.error||'Too many wrong tries. Wait a few minutes.'):'Wrong key. Use the backup key from MultiWA app Settings.');
 key=j.token;$('key').value='';sessionStorage.setItem('multiwa_token',key);await load()}
 catch(err){$('err').textContent=err.message}finally{$('loginbtn').disabled=false}};
-if(key)load().catch(err=>{sessionStorage.removeItem('multiwa_token');key='';$('err').textContent=err.message});
-setInterval(()=>{if(!$('app').hidden&&!document.hidden&&!$('modal').innerHTML)load().catch(()=>{})},5000);
+if(key)load().catch(err=>{if(!key)$('err').textContent=err.message;
+else{$('login').hidden=true;$('app').hidden=false;
+$('syncerr').innerHTML='<div class="syncerr">Could not connect — your saved login is kept. Retrying…</div>'}});
+setInterval(()=>{if(!$('app').hidden&&!document.hidden)
+load().then(()=>{$('syncerr').innerHTML=''}).catch(e=>{
+if(key)$('syncerr').innerHTML='<div class="syncerr">Connection problem — showing last synced data. '+esc(e.message)+'</div>'})},5000);
 </script></body></html>

@@ -169,6 +169,19 @@ fun PrivacyScreen(
             DesignHeader("Privacy", accountName = account.name, onAccount = onAccount, onBack = onBack)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (account.privacyError.isNotEmpty()) {
+                    Surface(color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.VisibilityOff, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(10.dp))
+                            Text(account.privacyError, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Text("Privacy controls apply to the active account (${account.name}).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -185,7 +198,12 @@ fun PrivacyScreen(
                     Icons.Filled.VisibilityOff, Icons.Filled.Schedule, Icons.Filled.DoneAll,
                     Icons.Filled.Done, Icons.Filled.DeleteSweep, Icons.Filled.Bookmark
                 )
+                // Optimistic switches: flip instantly, server confirms
+                // on the next poll (a failed apply shows the error above
+                // and the switch returns to the real value).
+                var optimistic by remember(account.id) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
                 rows.forEachIndexed { idx, (title, sub, state) ->
+                    val shown = optimistic[state.second] ?: state.first
                     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(rowIcons[idx], contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
@@ -196,7 +214,8 @@ fun PrivacyScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.width(12.dp))
-                        Switch(checked = state.first, onCheckedChange = { v ->
+                        Switch(checked = shown, onCheckedChange = { v ->
+                            optimistic = optimistic + (state.second to v)
                             if (state.second == "hide_read") onToggle("read_receipts", !v)
                             else onToggle(state.second, v)
                         })
@@ -204,7 +223,10 @@ fun PrivacyScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("Hide double tick works from this app; your main WhatsApp phone can still show the double tick.",
+                Text("Hide read receipts and Hide double tick are linked: hiding read receipts " +
+                    "also stops blue ticks, and WhatsApp may still show delivered (double) ticks " +
+                    "from your main phone. Hide double tick works from this app; your main " +
+                    "WhatsApp phone can still show the double tick.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -263,7 +285,26 @@ fun ContactInfoScreen(
     var aboutLoaded by remember(number) { mutableStateOf(false) }
     var showDisappearing by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }
-    val media = msgs.filter { it.mediaKey.isNotEmpty() }
+    var showMediaGrid by remember { mutableStateOf(false) }
+    var serverMedia by remember(number) { mutableStateOf<List<Msg>?>(null) }
+    var mediaCount by remember(number) { mutableIntStateOf(-1) }
+    var isBlocked by remember(number) { mutableStateOf<Boolean?>(null) }
+    val media = serverMedia ?: msgs.filter { it.mediaKey.isNotEmpty() }
+    LaunchedEffect(number) {
+        try {
+            val j = withContext(Dispatchers.IO) {
+                JSONObject(call(url, key, "GET", "/api/chat/media?account=$account&number=$number"))
+            }
+            mediaCount = j.optInt("count", 0)
+            val a = j.optJSONArray("messages")
+            if (a != null) serverMedia = List(a.length()) { parseMsg(a.getJSONObject(it)) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* fall back to loaded msgs */ }
+        try {
+            val r = runCommand(url, key, account, "blocklist")
+            val a = r.optJSONArray("numbers")
+            isBlocked = a != null && List(a.length()) { a.optString(it) }.contains(number)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { isBlocked = null }
+    }
     val title = convTitle(number, name)
     LaunchedEffect(number) {
         try {
@@ -340,14 +381,15 @@ fun ContactInfoScreen(
                     Text("About", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
-                    Text(if (!aboutLoaded) "Loading…" else about.ifBlank { "Hey there! I am using WhatsApp." },
+                    Text(if (!aboutLoaded) "Loading…" else about.ifBlank { "About not available (hidden or could not load)" },
                         style = MaterialTheme.typography.bodyLarge)
                     Spacer(Modifier.height(20.dp))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { showMediaGrid = true }
+                        .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.PermMedia, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(14.dp))
                         Text("Media, links, and docs", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                        Text("${media.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${if (mediaCount >= 0) mediaCount else media.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Icon(Icons.Filled.ChevronRight, contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -373,23 +415,54 @@ fun ContactInfoScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(Modifier.fillMaxWidth().clickable { confirmBlock = true }.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                        Spacer(Modifier.width(14.dp))
-                        Text("Block $title", color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Row(Modifier.fillMaxWidth().clickable { onBlock(false) }.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(14.dp))
-                        Text("Unblock $title", style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (isBlocked == true) {
+                        Row(Modifier.fillMaxWidth().clickable { onBlock(false); isBlocked = false }
+                            .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(14.dp))
+                            Text("Unblock $title", style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth().clickable { confirmBlock = true }.padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(14.dp))
+                            Text("Block $title", color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (isBlocked == null) Text("Block status could not be checked (account offline?).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
+    }
+    if (showMediaGrid) {
+        AlertDialog(onDismissRequest = { showMediaGrid = false },
+            icon = { Icon(Icons.Filled.PermMedia, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Media (${if (mediaCount >= 0) mediaCount else media.size})") },
+            text = {
+                if (media.isEmpty()) Text("No media in this chat yet.")
+                else LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                    items(media.chunked(3)) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(bottom = 8.dp)) {
+                            row.forEach { m ->
+                                Box(Modifier.size(96.dp).clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center) {
+                                    MediaView(m, url, key)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMediaGrid = false }) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp)); Text("Close") } })
     }
     if (showDisappearing) {
         AlertDialog(onDismissRequest = { showDisappearing = false },
@@ -408,7 +481,7 @@ fun ContactInfoScreen(
             icon = { Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Block $title?") },
             text = { Text("Blocked contacts cannot message or call you on WhatsApp.") },
-            confirmButton = { TextButton(onClick = { confirmBlock = false; onBlock(true) }) {
+            confirmButton = { TextButton(onClick = { confirmBlock = false; onBlock(true); isBlocked = true }) {
                 Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Block", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmBlock = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
     }

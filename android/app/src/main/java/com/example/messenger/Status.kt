@@ -140,18 +140,32 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     val others = items.filter { !it.mine }.groupBy { it.sender.ifBlank { it.title.ifBlank { "unknown" } } }.values.sortedByDescending { it.last().ts }
     val ctx = LocalContext.current
     var viewedTick by remember { mutableIntStateOf(0) }
-    val viewedSenders = remember(account, viewedTick) {
-        ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
-            .getStringSet("viewed_status_$account", emptySet()) ?: emptySet()
+    // Viewed is per status item (id + time), expiring after 24h: a
+    // sender's NEW status tomorrow must show as recent again (was:
+    // sender marked viewed forever).
+    val viewedIds = remember(account, viewedTick) {
+        val prefs = ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val raw = prefs.getStringSet("viewed_status_items_$account", emptySet()) ?: emptySet()
+        val fresh = raw.filter { entry ->
+            val ts = entry.substringAfterLast('@').toLongOrNull() ?: 0L
+            now - ts < 24 * 3600 * 1000
+        }.toSet()
+        if (fresh.size != raw.size)
+            prefs.edit().putStringSet("viewed_status_items_$account", fresh).apply()
+        fresh.map { it.substringBefore('@') }.toSet()
     }
-    val recent = others.filter { it.first().sender !in viewedSenders }
-    val viewed = others.filter { it.first().sender in viewedSenders }
+    fun isViewed(list: List<StatusItem>) = list.all { it.id.toString() in viewedIds }
+    val recent = others.filter { !isViewed(it) }
+    val viewed = others.filter { isViewed(it) }
     fun openStatus(list: List<StatusItem>) {
         viewing = list
         if (!list.first().mine) {
             val prefs = ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
-            val set = (prefs.getStringSet("viewed_status_$account", emptySet()) ?: emptySet()) + list.first().sender
-            prefs.edit().putStringSet("viewed_status_$account", set).apply()
+            val now = System.currentTimeMillis()
+            val set = (prefs.getStringSet("viewed_status_items_$account", emptySet()) ?: emptySet()) +
+                list.map { "${it.id}@$now" }
+            prefs.edit().putStringSet("viewed_status_items_$account", set).apply()
             viewedTick++
         }
     }
@@ -304,9 +318,11 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
     fun next() { if (index < list.size - 1) index++ else onClose() }
     fun prev() { if (index > 0) index-- }
 
-    // photos and text stay for 5 seconds; a video moves on when it ends
-    LaunchedEffect(index) {
-        if (item.mediaType != "video") {
+    // Photos/text stay 5s; video moves on when it ends. Auto-advance
+    // pauses while a reply is being typed so the text is not lost.
+    var replyDraft by remember(item.sender) { mutableStateOf("") }
+    LaunchedEffect(index, replyDraft.isBlank()) {
+        if (item.mediaType != "video" && replyDraft.isBlank()) {
             delay(5000)
             next()
         }
@@ -388,7 +404,7 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
                 }
             }
             if (!item.mine && item.sender.isNotBlank() && account != 0) {
-                var reply by remember(item.sender) { mutableStateOf("") }
+                var reply by remember(item.sender) { mutableStateOf(replyDraft) }
                 var sent by remember(item.sender) { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 Row(
@@ -398,7 +414,7 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
-                        reply, { reply = it }, singleLine = true,
+                        reply, { reply = it; replyDraft = it }, singleLine = true,
                         placeholder = { Text(if (sent) "Reply sent" else "Reply to status…", color = Color.White.copy(alpha = 0.7f)) },
                         shape = StatusRoundedShape(999.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -414,7 +430,7 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
                     Box(
                         Modifier.size(52.dp).clip(CircleShape).background(WaGreen)
                             .clickable(enabled = reply.isNotBlank()) {
-                                val text = reply; reply = ""
+                                val text = reply; reply = ""; replyDraft = ""
                                 scope.launch {
                                     try {
                                         withContext(Dispatchers.IO) {
@@ -514,8 +530,7 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
                 withContext(Dispatchers.IO) {
                     val body = JSONObject().put("account", account).put("text", text)
                     if (uri != null) {
-                        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw Exception("File could not be read")
-                        if (bytes.size > 20 * 1024 * 1024) throw Exception("File too large (max 20 MB)")
+                        val bytes = readUriCapped(ctx, uri, 20L * 1024 * 1024)
                         val mime = ctx.contentResolver.getType(uri) ?: "image/jpeg"
                         val video = mime.startsWith("video")
                         val mkey = uploadBytes(url, key, if (video) "status.mp4" else "status.jpg", mime, bytes)
@@ -534,7 +549,21 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) post(uri) }
+    var previewUri by remember { mutableStateOf<Uri?>(null) }
+    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        // Preview first: picking a photo must not post it instantly.
+        if (uri != null) {
+            previewUri = uri; previewBmp = null
+            scope.launch {
+                try {
+                    val bytes = readUriCapped(ctx, uri, 20L * 1024 * 1024)
+                    previewBmp = withContext(Dispatchers.IO) { decodeScaled(bytes, 900) }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { err = e.message ?: "File could not be read" }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
@@ -555,19 +584,32 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
                         )
                     }
                 }
+                if (previewUri != null) {
+                    val bmp = previewBmp
+                    if (bmp != null) Image(bmp.asImageBitmap(), contentDescription = "Status preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)))
+                    else Text("Video selected - it will post with your caption above.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { previewUri = null; previewBmp = null }, enabled = !busy) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Remove photo/video")
+                    }
+                }
                 TextButton(
                     onClick = { try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } catch (e: Exception) { } },
                     enabled = !busy
-                ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add a photo or video instead") }
+                ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (previewUri != null) "Choose a different photo or video" else "Add a photo or video instead") }
                 if (busy) Text("Posting...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "Your status is shown to people you have chatted with, and lasts 24 hours.",
+                    "Your status follows your WhatsApp status privacy (My contacts / except / only share with), and lasts 24 hours.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { post(null) }, enabled = !busy && text.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Post") } },
+        confirmButton = { TextButton(onClick = { post(previewUri) }, enabled = !busy && (text.isNotBlank() || previewUri != null)) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Post") } },
         dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
     )
 }

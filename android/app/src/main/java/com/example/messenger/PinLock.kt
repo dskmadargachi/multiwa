@@ -200,7 +200,7 @@ fun PinLockScreen(onUnlock: () -> Unit) {
             }
         }
     }
-    // Lock screen only: lock icon, title, dots and a big pad.
+    // Lock screen only: lock icon, title, dots and a medium pad (max 76dp).
     // No account pill, no Unlock/Set PIN/Change tabs here - set/change
     // live in Settings (PinSettingsDialog).
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -212,7 +212,7 @@ fun PinLockScreen(onUnlock: () -> Unit) {
             // height left after icon/title/dots/error slot (4 rows + gaps).
             val byWidth = (maxWidth - 72.dp) / 3
             val byHeight = (maxHeight - if (compact) 300.dp else 340.dp) / 4
-            val keySize = minOf(byWidth, byHeight).coerceIn(56.dp, 96.dp)
+            val keySize = minOf(byWidth, byHeight).coerceIn(56.dp, 76.dp) // medium pad (owner: 88-96dp looked too big)
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                     .padding(horizontal = 28.dp, vertical = if (compact) 12.dp else 24.dp),

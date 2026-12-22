@@ -152,7 +152,7 @@ private fun SpecialHeader(icon: androidx.compose.ui.graphics.vector.ImageVector,
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit, onLong: () -> Unit = {}) {
+fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit, onLong: () -> Unit = {}, url: String = "", key: String = "") {
     val ctx = LocalContext.current
     val data = remember(m.body) { try { JSONObject(m.body) } catch (e: Exception) { JSONObject() } }
     when (m.mediaType) {
@@ -191,24 +191,70 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit, onLong: () -> Unit = {}) {
         "poll" -> {
             val q = data.optString("q", "Poll")
             val opts = data.optJSONArray("options") ?: JSONArray()
+            val multi = data.optBoolean("multi", false)
+            val votes = remember(m.pollVotes) {
+                try { JSONObject(m.pollVotes.ifBlank { "{}" }) } catch (e: Exception) { JSONObject() }
+            }
+            val mine = remember(m.myPollVote) {
+                try {
+                    val a = JSONArray(m.myPollVote.ifBlank { "[]" })
+                    List(a.length()) { a.optString(it) }.toSet()
+                } catch (e: Exception) { emptySet() }
+            }
+            val scope = rememberCoroutineScope()
+            var note by remember(m.id) { mutableStateOf("") }
+            fun countFor(opt: String): Int {
+                var n = 0
+                val it = votes.keys()
+                while (it.hasNext()) {
+                    val arr = votes.optJSONArray(it.next()) ?: continue
+                    for (j in 0 until arr.length()) if (arr.optString(j) == opt) n++
+                }
+                return n
+            }
+            val totalVotes = votes.length()
             Column {
-                SpecialHeader(Icons.Filled.Poll, Color(0xFFEF6C00), q, "Poll")
+                SpecialHeader(Icons.Filled.Poll, Color(0xFFEF6C00), q,
+                    if (totalVotes > 0) "Poll · $totalVotes vote" + if (totalVotes > 1) "s" else "" else "Poll")
                 for (i in 0 until opts.length()) {
+                    val opt = opts.optString(i)
+                    val picked = opt in mine
+                    val count = countFor(opt)
                     Surface(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                        color = if (picked) WaGreen.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
+                            .combinedClickable(onClick = {
+                                if (url.isBlank()) return@combinedClickable
+                                val next = if (multi) {
+                                    if (picked) mine - opt else mine + opt
+                                } else setOf(opt)
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            call(url, key, "POST", "/api/messages/poll-vote",
+                                                JSONObject().put("id", m.id).put("options", JSONArray(next.toList())))
+                                        }
+                                        note = "Vote sent"
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { note = e.message ?: "Vote failed" }
+                                }
+                            }, onLongClick = onLong)
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.RadioButtonUnchecked, contentDescription = null,
+                            Icon(if (picked) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                                contentDescription = if (picked) "Your vote" else null,
                                 modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(10.dp))
-                            Text(opts.optString(i))
+                            Text(opt, Modifier.weight(1f))
+                            if (count > 0) Text("$count", fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
                 Text(
-                    "Poll (votes are not shown in this app)",
+                    note.ifBlank { if (multi) "Tap options to vote (more than one allowed)" else "Tap an option to vote" },
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp)
                 )
@@ -486,7 +532,7 @@ fun NewGroupDialog(url: String, key: String, sel: Int, accountName: String = "",
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accountName: String = "", onAccount: () -> Unit = {}, mediaCount: Int = 0, onClose: () -> Unit, onLeft: () -> Unit) {
+fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accountName: String = "", onAccount: () -> Unit = {}, mediaCount: Int = 0, onClose: () -> Unit, onLeft: () -> Unit, onParticipant: (String, String) -> Unit = { _, _ -> }) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
@@ -499,6 +545,23 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
     var renameText by remember { mutableStateOf("") }
     var confirmLeave by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    var removeFor by remember { mutableStateOf<String?>(null) }
+    val groupPicPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true; err = ""; note = ""
+            try {
+                val bytes = readUriCapped(ctx, uri, 5L * 1024 * 1024)
+                val mkey = withContext(Dispatchers.IO) {
+                    uploadBytes(url, key, "group.jpg", ctx.contentResolver.getType(uri) ?: "image/jpeg", bytes)
+                }
+                runCommand(url, key, account, "group_picture",
+                    JSONObject().put("group", group).put("media_key", mkey))
+                note = "Group photo updated."; reload++
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { err = e.message ?: "Could not change group photo" }
+            busy = false
+        }
+    }
     var memberQuery by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
 
@@ -543,10 +606,27 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Groups, contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(48.dp))
+                val groupAvatar = data?.optString("avatar_key", "") ?: ""
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    if (groupAvatar.isNotBlank()) {
+                        Avatar(group, groupAvatar, url, key, size = 96.dp, initials = "G", openFullOnTap = true)
+                    } else {
+                        Box(Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Groups, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(48.dp))
+                        }
+                    }
+                    if (meAdmin) Box(
+                        Modifier.size(32.dp).clip(CircleShape).background(WaGreen)
+                            .clickable(enabled = !busy) {
+                                try { groupPicPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                                catch (e: Exception) { err = "Photo picker could not open." }
+                            },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.PhotoCamera, contentDescription = "Change group photo",
+                            tint = Color(0xFF002109), modifier = Modifier.size(17.dp))
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(data?.optString("name", "Group") ?: "Group", style = MaterialTheme.typography.headlineLarge,
@@ -605,9 +685,12 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
                     items(rows, key = { it.optString("number") }) { p ->
                         val num = p.optString("number")
-                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth()
+                            .clickable(enabled = num != me) { onParticipant(num, p.optString("name", "")) }
+                            .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Avatar(num, "", url, key, size = 48.dp,
-                                initials = initialsOf(p.optString("name", "").ifBlank { num }))
+                                initials = initialsOf(p.optString("name", "").ifBlank { num }),
+                                onClick = if (num != me) ({ onParticipant(num, p.optString("name", "")) }) else null)
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
@@ -637,7 +720,7 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
                                             }, leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null) })
                                         }
                                         DropdownMenuItem(text = { Text("Remove from group", color = MaterialTheme.colorScheme.error) }, onClick = {
-                                            menuFor = null; act("group_remove", JSONObject().put("numbers", JSONArray().put(num)))
+                                            menuFor = null; removeFor = num
                                         }, leadingIcon = { Icon(Icons.Filled.GroupRemove, contentDescription = null, tint = MaterialTheme.colorScheme.error) })
                                     }
                                 }
@@ -664,9 +747,13 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
                     TextButton(enabled = !busy, onClick = {
                         act("group_invite", JSONObject()) { r ->
                             val link = r.optString("link", "")
-                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("Group invite link", link))
-                            note = "Invite link copied: $link"
+                            if (link.isBlank() || link.endsWith("/")) {
+                                err = "WhatsApp did not give an invite link (are you an admin?)"
+                            } else {
+                                val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("Group invite link", link))
+                                note = "Invite link copied: $link"
+                            }
                         }
                     }) { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Copy invite link") }
                 }
@@ -698,6 +785,21 @@ fun GroupInfoSheet(url: String, key: String, account: Int, group: String, accoun
                 }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save") }
             },
             dismissButton = { TextButton(onClick = { renaming = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
+        )
+    }
+    removeFor?.let { num ->
+        AlertDialog(
+            onDismissRequest = { removeFor = null },
+            icon = { Icon(Icons.Filled.GroupRemove, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Remove from group?") },
+            text = { Text(prettyNumber(num) + " will be removed from this group.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removeFor = null
+                    act("group_remove", JSONObject().put("numbers", JSONArray().put(num)))
+                }) { Icon(Icons.Filled.GroupRemove, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { removeFor = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
     if (confirmLeave) {
@@ -763,8 +865,7 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
             scope.launch {
                 busy = true; err = ""; msg = ""
                 try {
-                    val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw Exception("Picture could not be read") }
-                    if (bytes.size > 5 * 1024 * 1024) throw Exception("Picture too large (max 5 MB)")
+                    val bytes = readUriCapped(ctx, uri, 5L * 1024 * 1024)
                     val mkey = withContext(Dispatchers.IO) { uploadBytes(url, key, "profile.jpg", ctx.contentResolver.getType(uri) ?: "image/jpeg", bytes) }
                     runCommand(url, key, account, "profile_picture", JSONObject().put("media_key", mkey))
                     msg = "Profile picture updated."

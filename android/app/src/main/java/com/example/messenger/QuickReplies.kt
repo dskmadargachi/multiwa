@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +40,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -147,12 +150,35 @@ fun QuickRepliesDialog(onPick: (String) -> Unit, onClose: () -> Unit) {
 // Message search inside the open chat: searches the messages already loaded
 // for this thread (text bodies), newest first, with date and direction.
 @Composable
-fun MessageSearchDialog(msgs: List<Msg>, onClose: () -> Unit) {
+fun MessageSearchDialog(msgs: List<Msg>, url: String = "", key: String = "",
+    account: Int = 0, openNumber: String = "",
+    onPick: (Msg) -> Unit = {}, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    val results = remember(query, msgs) {
+    var serverResults by remember { mutableStateOf<List<Pair<Msg, String>>?>(null) }
+    // Search ALL messages on the phone (not only the loaded 100), in
+    // this chat first; tapping a result jumps to that message.
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 2 || url.isBlank() || account == 0) { serverResults = null; return@LaunchedEffect }
+        kotlinx.coroutines.delay(350)
+        try {
+            val j = withContext(Dispatchers.IO) {
+                org.json.JSONObject(call(url, key, "GET",
+                    "/api/search?account=$account&q=" + java.net.URLEncoder.encode(q, "UTF-8")))
+            }
+            val a = j.optJSONArray("messages")
+            serverResults = if (a == null) emptyList() else List(a.length()) { i ->
+                val o = a.getJSONObject(i); parseMsg(o) to o.optString("chat_name", "")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { serverResults = null }
+    }
+    val local = remember(query, msgs) {
         if (query.isBlank()) emptyList()
         else msgs.filter { it.body.contains(query.trim(), ignoreCase = true) }
     }
+    val results = serverResults?.map { it.first } ?: local
+    val chatNames = serverResults?.associate { it.first.id to it.second } ?: emptyMap()
     val fmt = remember { SimpleDateFormat("d MMM, h:mm a", Locale.US) }
     AlertDialog(
         onDismissRequest = onClose,
@@ -163,18 +189,18 @@ fun MessageSearchDialog(msgs: List<Msg>, onClose: () -> Unit) {
                 OutlinedTextField(
                     query, { query = it },
                     singleLine = true,
-                    label = { Text("Search in this chat") },
+                    label = { Text("Search all messages") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     modifier = Modifier.fillMaxWidth()
                 )
                 when {
                     query.isBlank() -> Text(
-                        "Type a word to find messages in this chat.",
+                        "Type a word to find messages in all chats on this account. Tap a result to jump to it.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     results.isEmpty() -> Text(
-                        "No messages match \"$query\" in this chat.",
+                        "No messages match \"$query\".",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -187,11 +213,14 @@ fun MessageSearchDialog(msgs: List<Msg>, onClose: () -> Unit) {
                         )
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                             items(results, key = { it.id }) { m ->
-                                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                                Column(Modifier.fillMaxWidth().clickable { onPick(m) }
+                                    .padding(vertical = 8.dp)) {
                                     Text(m.body, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        (if (m.dir == "out") "You · " else "Them · ") +
+                                        (chatNames[m.id]?.takeIf { it.isNotBlank() }
+                                            ?: convTitle(m.number, "")) + " · " +
+                                            (if (m.dir == "out") "You · " else "Them · ") +
                                             fmt.format(Date(m.ts)),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -22,6 +22,12 @@ import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -51,6 +57,29 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+fun contactsVcf(contacts: List<SyncedContact>): String {
+    val sb = StringBuilder()
+    for (c in contacts.distinctBy { it.number }) {
+        val num = c.number.filter { it.isDigit() }
+        if (num.length < 10) continue // never invent a number (LID-only etc.)
+        val name = c.name.replace("\\", "\\\\").replace("\n", " ").replace(";", "\\;").replace(",", "\\,")
+        sb.append("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:").append(name)
+            .append("\r\nTEL;TYPE=CELL:+").append(num).append("\r\nEND:VCARD\r\n")
+    }
+    return sb.toString()
+}
+
+fun contactsCsv(contacts: List<SyncedContact>): String {
+    fun esc(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
+    val sb = StringBuilder("Name,Phone\r\n")
+    for (c in contacts.distinctBy { it.number }) {
+        val num = c.number.filter { it.isDigit() }
+        if (num.length < 10) continue
+        sb.append(esc(c.name)).append(",").append(esc("+" + num)).append("\r\n")
+    }
+    return sb.toString()
+}
 
 // Contacts list from Baileys synced contacts only: WhatsApp syncs saved /
 // push names from the primary phone to this linked device
@@ -284,9 +313,96 @@ fun SelectContactScreen(
         modifier = Modifier.fillMaxSize()
     ) {
         Column(Modifier.fillMaxSize()) {
+            val dlCtx = LocalContext.current
+            val dlScope = rememberCoroutineScope()
+            var dlFormat by remember { mutableStateOf("vcf") }
+            val saveContacts = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("*/*")) { uri ->
+                if (uri != null) dlScope.launch {
+                    try {
+                        val text = if (dlFormat == "csv") contactsCsv(list) else contactsVcf(list)
+                        withContext(Dispatchers.IO) {
+                            dlCtx.contentResolver.openOutputStream(uri)?.use {
+                                it.write(text.toByteArray(Charsets.UTF_8))
+                            } ?: throw Exception("Could not open that file")
+                        }
+                        android.widget.Toast.makeText(dlCtx,
+                            "Contacts saved (${list.size})", android.widget.Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(dlCtx,
+                            "Could not save contacts", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             DesignHeader("Select contact",
-                subtitle = if (contacts == null) "Loading…" else "${list.size} contacts",
-                accountName = accountName, onAccount = onAccount, onBack = onBack)
+                subtitle = if (contacts == null) "Loading…" else "${list.size} contacts" +
+                    if (accountName.isNotBlank()) " · $accountName" else "",
+                accountName = accountName, onAccount = onAccount, onBack = onBack) {
+                if (list.isNotEmpty()) {
+                    androidx.compose.material3.IconButton(onClick = {
+                        dlFormat = "vcf"
+                        try { saveContacts.launch("multiwa-contacts-" +
+                            accountName.ifBlank { "account" }.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".vcf") }
+                        catch (e: Exception) { }
+                    }) {
+                        Icon(Icons.Filled.Download, contentDescription = "Download contacts (VCF)",
+                            tint = topBarText())
+                    }
+                }
+            }
+            if (list.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            dlFormat = "vcf"
+                            try { saveContacts.launch("multiwa-contacts-" +
+                                accountName.ifBlank { "account" }.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".vcf") }
+                            catch (e: Exception) { }
+                        },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download VCF", maxLines = 1, softWrap = false)
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            dlFormat = "csv"
+                            try { saveContacts.launch("multiwa-contacts-" +
+                                accountName.ifBlank { "account" }.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".csv") }
+                            catch (e: Exception) { }
+                        },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download CSV", maxLines = 1, softWrap = false)
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            try {
+                                val file = java.io.File(dlCtx.cacheDir, "multiwa-contacts.vcf")
+                                file.writeText(contactsVcf(list), Charsets.UTF_8)
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    dlCtx, dlCtx.packageName + ".fileprovider", file)
+                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/x-vcard"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                dlCtx.startActivity(android.content.Intent.createChooser(
+                                    intent, "Share contacts (${accountName.ifBlank { "MultiWA" }})"))
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(dlCtx,
+                                    "Could not share contacts", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
             SearchPill(filter, { filter = it })
             LazyColumn(Modifier.weight(1f)) {
                 item {

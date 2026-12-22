@@ -528,6 +528,10 @@ private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) 
 fun VideoSurface(file: File, modifier: Modifier = Modifier, controls: Boolean = true, onDone: () -> Unit = {}, onError: () -> Unit = {}) {
     var view by remember { mutableStateOf<VideoView?>(null) }
     DisposableEffect(file.absolutePath) { onDispose { try { view?.stopPlayback() } catch (e: Exception) { } } }
+    // key(file): a new file must create a NEW VideoView. Without it the
+    // factory ran once and the next status/gallery video kept playing
+    // the previous file.
+    androidx.compose.runtime.key(file.absolutePath) {
     AndroidView(
         modifier = modifier,
         factory = { c ->
@@ -545,6 +549,7 @@ fun VideoSurface(file: File, modifier: Modifier = Modifier, controls: Boolean = 
             vv
         }
     )
+    }
 }
 
 @Composable

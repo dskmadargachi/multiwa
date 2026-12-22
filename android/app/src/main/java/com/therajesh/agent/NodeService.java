@@ -169,14 +169,28 @@ public class NodeService extends Service {
       NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
       if (Build.VERSION.SDK_INT >= 26)
         nm.createNotificationChannel(new NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_DEFAULT));
+      int accountId = j.optInt("account_id", 0);
+      String number = j.optString("number", "");
+      String accountName = j.optString("account_name", "");
       Intent i = new Intent(this, MainActivity.class);
-      PendingIntent pi = PendingIntent.getActivity(this, 4, i,
+      i.putExtra("open_account", accountId);
+      i.putExtra("open_number", number);
+      i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      // Per-chat notification id + request code: chats no longer
+      // overwrite each other, and tap opens that exact chat.
+      int nid = 1000 + Math.abs((accountId + ":" + number).hashCode() % 100000);
+      PendingIntent pi = PendingIntent.getActivity(this, nid, i,
           PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-      String title = j.optString("title", "MultiWA");
-      String body = j.optString("body", "New message");
+      boolean pinSet = !getSharedPreferences("cfg", MODE_PRIVATE)
+          .getString("pin_hash", "").isEmpty();
+      String title = pinSet ? "MultiWA" : j.optString("title", "MultiWA");
+      String body = pinSet ? "New message"
+          : j.optString("body", "New message")
+              + (accountName.isEmpty() ? "" : "  (" + accountName + ")");
       Notification.Builder b = Build.VERSION.SDK_INT >= 26
           ? new Notification.Builder(this, "messages") : new Notification.Builder(this);
-      nm.notify(4, b.setContentTitle(title).setContentText(body)
+      if (pinSet) b.setVisibility(Notification.VISIBILITY_SECRET);
+      nm.notify(nid, b.setContentTitle(title).setContentText(body)
           .setStyle(new Notification.BigTextStyle().bigText(body))
           .setSmallIcon(com.example.messenger.R.drawable.ic_stat_multiwa)
           .setContentIntent(pi).setAutoCancel(true).build());

@@ -9,6 +9,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -170,18 +172,19 @@ import java.util.Date
 import java.util.Locale
 import java.util.Calendar
 
-data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true, val linked: Boolean = false)
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true, val linked: Boolean = false, val privacyError: String = "")
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
     val mediaKey: String = "", val mediaType: String = "", val mediaName: String = "", val mediaMime: String = "",
     val replyText: String = "", val reaction: String = "", val myReaction: String = "",
     val edited: Boolean = false, val deleted: Boolean = false, val ptt: Boolean = false, val viewOnce: Boolean = false, val starred: Boolean = false,
-    val sender: String = "", val senderName: String = ""
+    val sender: String = "", val senderName: String = "",
+    val pollVotes: String = "", val myPollVote: String = ""
 )
 data class Conv(
     val number: String, val body: String, val dir: String, val mediaType: String, val ts: Long, val unread: Int,
-    val avatar: String = "", val name: String = "", val status: String = "", val pinned: Boolean = false, val archived: Boolean = false
+    val avatar: String = "", val name: String = "", val status: String = "", val pinned: Boolean = false, val archived: Boolean = false, val muted: Boolean = false
 )
 
 fun isGroup(number: String) = number.startsWith("g:")
@@ -233,7 +236,9 @@ fun parseMsg(it: JSONObject) = Msg(
     if (it.isNull("my_reaction")) "" else it.optString("my_reaction", ""),
     it.optInt("edited", 0) == 1, it.optInt("deleted", 0) == 1, it.optInt("ptt", 0) == 1, it.optInt("view_once", 0) == 1, it.optInt("starred", 0) == 1,
     if (it.isNull("sender")) "" else it.optString("sender", ""),
-    if (it.isNull("sender_name")) "" else it.optString("sender_name", "")
+    if (it.isNull("sender_name")) "" else it.optString("sender_name", ""),
+    if (it.isNull("poll_votes")) "" else it.optString("poll_votes", ""),
+    if (it.isNull("my_poll_vote")) "" else it.optString("my_poll_vote", "")
 )
 
 // ---------- binary helpers (media) ----------
@@ -242,7 +247,39 @@ fun callBytes(base: String, key: String, path: String): ByteArray {
     c.connectTimeout = 15000; c.readTimeout = 30000
     c.setRequestProperty("x-api-key", key)
     if (c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}")
-    return c.inputStream.use { it.readBytes() }
+    // Stream with a hard cap: a huge file must not OOM the app.
+    val cap = 30 * 1024 * 1024
+    return c.inputStream.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf); if (n < 0) break
+            if (out.size() + n > cap) throw Exception("File too large (max 30 MB)")
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    }
+}
+
+/** Read a picked file with the size checked BEFORE loading it into RAM. */
+fun readUriCapped(ctx: Context, uri: Uri, maxBytes: Long): ByteArray {
+    val size = try {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            val i = c.getColumnIndex(OpenableColumns.SIZE)
+            if (c.moveToFirst() && i >= 0 && !c.isNull(i)) c.getLong(i) else -1L
+        } ?: -1L
+    } catch (e: Exception) { -1L }
+    if (size > maxBytes) throw Exception("File too large (max ${maxBytes / 1024 / 1024} MB)")
+    return ctx.contentResolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf); if (n < 0) break
+            if (out.size() + n > maxBytes) throw Exception("File too large (max ${maxBytes / 1024 / 1024} MB)")
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    } ?: throw Exception("File could not be read")
 }
 
 fun uploadBytes(base: String, key: String, name: String, mime: String, data: ByteArray): String {
@@ -442,7 +479,23 @@ fun StatusDot(state: String, size: Dp = 10.dp) {
 
 val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
+object PendingOpen {
+    var account by mutableStateOf(0)
+    var number by mutableStateOf("")
+}
+
 class MainActivity : ComponentActivity() {
+    private fun handleOpenIntent(i: Intent?) {
+        val num = i?.getStringExtra("open_number") ?: return
+        if (num.isBlank()) return
+        PendingOpen.account = i.getIntExtra("open_account", 0)
+        PendingOpen.number = num
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenIntent(intent)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         // Crash log first: if startup ever crashes again, three-dot Log
         // (and the startup error screen) shows the stack trace.
@@ -453,6 +506,7 @@ class MainActivity : ComponentActivity() {
             else { android.os.Process.killProcess(android.os.Process.myPid()); kotlin.system.exitProcess(10) }
         }
         super.onCreate(savedInstanceState)
+        handleOpenIntent(intent)
         // Baileys + local server run inside this phone (embedded Node).
         window.decorView.postDelayed({ AgentNodeService.start(this) }, 800)
         // Auto status-bar icon colour: dark icons on the white light-mode
@@ -736,7 +790,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         Text(m.body, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     }
                 } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
-                    SpecialCard(m, onOpenChat, onLong)
+                    SpecialCard(m, onOpenChat, onLong, url, key)
                 } else {
                     if (m.mediaKey.isNotEmpty() || m.mediaType in listOf("image", "video", "audio", "document", "sticker"))
                         MediaView(m, url, key, chatTitle, onForward, onDeleteMsg, onLong, gallery, onForwardItem, onDeleteItem)
@@ -902,12 +956,13 @@ fun Composer(
     attachment: String, onAttach: () -> Unit, onClearAttach: () -> Unit,
     canSend: Boolean, onSend: () -> Unit,
     barLabel: String = "", onClearBar: () -> Unit = {},
-    recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {},
+    recording: Boolean = false, canRecord: Boolean = false, onMic: () -> Unit = {}, onCancelRecord: () -> Unit = {},
     onCamera: () -> Unit = {},
     viewOnce: Boolean = false, onToggleViewOnce: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var showQuick by remember { mutableStateOf(false) }
+    var showEmoji by remember { mutableStateOf(false) }
     var quickVersion by remember { mutableIntStateOf(0) }
     val quickReplies = remember(quickVersion) { loadQuickReplies(ctx) }
     if (showQuick) QuickRepliesDialog(
@@ -973,7 +1028,14 @@ fun Composer(
                         Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
                         Spacer(Modifier.width(10.dp))
                         Text("Recording... tap the red square to send", color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = onCancelRecord) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cancel", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -1000,14 +1062,36 @@ fun Composer(
                     colors = AssistChipDefaults.assistChipColors(containerColor = inBubble())
                 )
             }
+            if (showEmoji) {
+                val emojis = listOf("😀","😂","🥰","😍","😊","🙏","👍","❤️","🔥","🎉","😢","😮","🤔","👏","💯","✅","🌹","☀️","🌙","⭐","🍵","🚗","📱","💰","😴","🤣","😎","🥺","😡","👌","🙌","💪")
+                Surface(color = inBubble(), shape = RoundedCornerShape(16.dp), shadowElevation = 2.dp) {
+                    Column(Modifier.padding(8.dp)) {
+                        emojis.chunked(8).forEach { row ->
+                            Row {
+                                row.forEach { e ->
+                                    Text(e, fontSize = 24.sp, modifier = Modifier
+                                        .clickable { onText(text + e) }
+                                        .padding(horizontal = 7.dp, vertical = 5.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     text, onText,
                     placeholder = { Text(if (attachment.isNotEmpty()) "Caption (optional)" else "Message") },
                     leadingIcon = {
-                        IconButton(onClick = { showQuick = true }) {
-                            Icon(Icons.Filled.EmojiEmotions, contentDescription = "Quick replies",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row {
+                            IconButton(onClick = { showEmoji = !showEmoji }) {
+                                Icon(Icons.Filled.EmojiEmotions, contentDescription = "Emoji",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { showQuick = true }) {
+                                Icon(Icons.Filled.Bolt, contentDescription = "Quick replies",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     },
                     trailingIcon = {
@@ -1125,6 +1209,11 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                     fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                 )
+                if (c.muted) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Filled.VisibilityOff, contentDescription = "Muted", modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (c.pinned) {
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.Filled.PushPin, contentDescription = "Pinned", modifier = Modifier.size(15.dp),
@@ -1259,6 +1348,9 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
     var cardLines by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var busyKind by remember { mutableStateOf("") } // backup | restore
     var confirmRestore by remember { mutableStateOf(false) }
+    var filePassword by remember { mutableStateOf("") }
+    var restorePasswordFor by remember { mutableStateOf<android.net.Uri?>(null) }
+    var restorePasswordText by remember { mutableStateOf("") }
     var lastBackupLine by remember { mutableStateOf("") }
     fun fmtIst(ms: Long): String {
         if (ms <= 0) return "No backup yet"
@@ -1352,12 +1444,18 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
         if (uri != null) scope.launch {
             busy = true; busyKind = "backup"
             try {
-                val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/backup/export") }
+                val bytes = withContext(Dispatchers.IO) {
+                    call(url, key, "POST", "/api/backup/export",
+                        JSONObject().apply { if (filePassword.isNotBlank()) put("password", filePassword) })
+                        .toByteArray(Charsets.UTF_8)
+                }
                 withContext(Dispatchers.IO) {
                     settingsCtx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         ?: throw Exception("Could not open that file")
                 }
-                status = "Backup file saved. Keep it safe - it has your contacts and messages."
+                status = if (filePassword.isNotBlank())
+                    "Encrypted backup file saved. Remember the password - without it the file cannot be restored."
+                else "Backup file saved. Keep it safe - it has your contacts and messages."
             } catch (e: Exception) { status = e.message ?: "Could not save backup file" }
             busy = false; busyKind = ""
         }
@@ -1371,11 +1469,17 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     settingsCtx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
                         ?: throw Exception("Could not open that file")
                 }
-                val j = withContext(Dispatchers.IO) {
-                    JSONObject(call(url, key, "POST", "/api/backup/import", JSONObject(text)))
+                val parsed = JSONObject(text)
+                if (parsed.optString("kind") == "multiwa-local-backup-encrypted") {
+                    restorePasswordFor = uri; restorePasswordText = ""
+                    status = "This backup file is encrypted. Enter its password."
+                } else {
+                    val j = withContext(Dispatchers.IO) {
+                        JSONObject(call(url, key, "POST", "/api/backup/import", parsed))
+                    }
+                    status = "Restore from file done: ${j.optInt("contacts")} contacts, ${j.optInt("messages")} messages"
+                    refresh()
                 }
-                status = "Restore from file done: ${j.optInt("contacts")} contacts, ${j.optInt("messages")} messages"
-                refresh()
             } catch (e: Exception) { status = e.message ?: "Restore from file failed" }
             busy = false; busyKind = ""
         }
@@ -1576,6 +1680,16 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     Spacer(Modifier.width(8.dp)); Text("Restore", maxLines = 1, softWrap = false)
                 }
                 Text("Local backup file", fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    filePassword, { filePassword = it }, singleLine = true,
+                    label = { Text("Backup file password (optional)") },
+                    placeholder = { Text("Leave empty for a plain file") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("With a password, the saved file is encrypted. Old plain backup files still restore normally.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Save contacts and messages to a file on this phone, or restore from a file you saved before. No account link needed.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -1701,6 +1815,43 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 }
             }
         }
+    }
+    restorePasswordFor?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { restorePasswordFor = null },
+            icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Backup file password") },
+            text = {
+                OutlinedTextField(restorePasswordText, { restorePasswordText = it }, singleLine = true,
+                    label = { Text("Password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(enabled = restorePasswordText.isNotEmpty() && !busy, onClick = {
+                    val pw = restorePasswordText
+                    restorePasswordFor = null; busy = true; busyKind = "restore"
+                    scope.launch {
+                        try {
+                            val text = withContext(Dispatchers.IO) {
+                                settingsCtx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                                    ?: throw Exception("Could not open that file")
+                            }
+                            val payload = JSONObject(text).put("password", pw)
+                            val j = withContext(Dispatchers.IO) {
+                                JSONObject(call(url, key, "POST", "/api/backup/import", payload))
+                            }
+                            status = "Restore from file done: ${j.optInt("contacts")} contacts, ${j.optInt("messages")} messages"
+                            refresh()
+                        } catch (e: Exception) { status = e.message ?: "Restore from file failed" }
+                        busy = false; busyKind = ""
+                    }
+                }) { Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Restore") }
+            },
+            dismissButton = { TextButton(onClick = { restorePasswordFor = null }) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp)); Text("Cancel") } }
+        )
     }
     if (confirmRestore) {
         AlertDialog(
@@ -2186,17 +2337,29 @@ fun MessengerScreen() {
     val prefs = remember { ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE) }
     val url = "http://127.0.0.1:18765" // on-phone local server only
     val key = remember { localAppKey(ctx) }
-    var openNumber by remember { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
+    var openNumber by rememberSaveable { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
     var newChat by remember { mutableStateOf(false) }
     var threadAvatar by remember { mutableStateOf("") }
     var presence by remember { mutableStateOf("unknown") }
     var lastSeen by remember { mutableStateOf(0L) }
     var threadName by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) }                    // 0 = chats, 1 = status, 2 = settings
+    var tab by rememberSaveable { mutableIntStateOf(0) }                    // 0 = chats, 1 = status, 2 = settings
     var groups by remember { mutableStateOf(listOf<Pair<String, String>>()) }
     var recMime by remember { mutableStateOf("audio/mp4") }
     var recName by remember { mutableStateOf("voice.m4a") }
     var chatToDelete by remember { mutableStateOf<String?>(null) }
+    var chatOptionsFor by remember { mutableStateOf<Conv?>(null) }
+    var showStarred by remember { mutableStateOf(false) }
+    var showBlocked by remember { mutableStateOf(false) }
+    var showCommunities by remember { mutableStateOf(false) }
+    var showBroadcastLists by remember { mutableStateOf(false) }
+    var threadHasMore by remember { mutableStateOf(false) }
+    var threadTotal by remember { mutableIntStateOf(0) }
+    var loadingOlder by remember { mutableStateOf(false) }
+    var highlightId by remember { mutableIntStateOf(0) }
+    var recAccount by remember { mutableIntStateOf(0) }
+    var recNumber by remember { mutableStateOf("") }
+    val threadListState = rememberLazyListState()
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
     var msgToRevoke by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
@@ -2210,8 +2373,8 @@ fun MessengerScreen() {
     var archivedOpen by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(PinLock.isSet(ctx)) }
     var showUpdate by remember { mutableStateOf(false) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var listMenu by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
@@ -2282,6 +2445,7 @@ fun MessengerScreen() {
             showAccounts = false; showUpdate = false; showLog = false
             showPin = false; showMsgSearch = false; showContacts = false
             showPrivacy = false; showGroups = false; showGroupInfo = false
+            showStarred = false; showBlocked = false; showCommunities = false; showBroadcastLists = false
             showFirstRestore = false; contactInfoTarget = null; profileFor = null
             chatToDelete = null; msgToDelete = null; msgToRevoke = null
             actionMsg = null; forwardMsg = null; promptKind = ""; tool = ""
@@ -2290,11 +2454,41 @@ fun MessengerScreen() {
     }
 
     fun clearComposeState() { replyTo = null; editing = null }
+    fun draftKey() = "draft_${sel}_${openNumber ?: ""}"
+    fun cancelRecording() {
+        val r = recorder
+        recording = false; recorder = null; recAccount = 0; recNumber = ""
+        try { r?.stop() } catch (e: Exception) { }
+        try { r?.release() } catch (e: Exception) { }
+        try { recFile?.delete() } catch (e: Exception) { }
+    }
+    // Per-chat draft restore, one-view reset, recording stays bound to
+    // the chat it started in (switching chat cancels it).
+    LaunchedEffect(openNumber, sel) {
+        viewOnceSend = false
+        if (recording && (recAccount != sel || recNumber != (openNumber ?: ""))) cancelRecording()
+        if (openNumber != null && editing == null) text = prefs.getString(draftKey(), "") ?: ""
+    }
+    // Notification tap: open that account + chat (after PIN unlock).
+    LaunchedEffect(PendingOpen.number, locked, accounts) {
+        val num = PendingOpen.number
+        if (num.isNotBlank() && !locked && accounts.isNotEmpty()) {
+            val accId = PendingOpen.account
+            if (accId != 0 && accId != sel && accounts.any { it.id == accId }) {
+                resetForAccountSwitch()
+                sel = accId; prefs.edit().putInt("sel", accId).apply()
+            }
+            tab = 0; newChat = false; openNumber = num; msgs = emptyList()
+            threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
+            PendingOpen.number = ""; PendingOpen.account = 0; tick++
+        }
+    }
     // Account switch must never carry the previous account's open chat,
     // draft, attachment or reply into the new account (Send would go
     // from the wrong account). Reset everything chat-scoped.
     fun resetForAccountSwitch() {
         clearComposeState()
+        if (recording) cancelRecording()
         openNumber = null; newChat = false; msgs = emptyList(); convs = emptyList()
         text = ""; number = ""; attUri = null; attName = ""; viewOnceSend = false
         threadAvatar = ""; threadName = ""; presence = "unknown"; lastSeen = 0L
@@ -2305,10 +2499,35 @@ fun MessengerScreen() {
         tool = ""; attachMenu = false; menuOpen = false; groups = emptyList()
         query = ""; searchOpen = false; tick++
     }
-    BackHandler(enabled = searchOpen && !inThread) { searchOpen = false; query = "" }
-    BackHandler(enabled = inThread) {
-        clearComposeState()
-        openNumber = null; newChat = false; text = ""; attUri = null; attName = ""; msgs = emptyList(); threadAvatar = ""; presence = "unknown"; tick++
+    // System Back goes one step back, never straight out of the app
+    // (except from the chat list itself).
+    BackHandler(enabled = !locked && (contactInfoTarget != null || showPrivacy || showGroups ||
+        showAccounts || showLog || showPin || showGroupInfo || showContacts || newChat ||
+        showStarred || showBlocked || showCommunities || showBroadcastLists ||
+        archivedOpen || searchOpen || inThread || tab != 0)) {
+        when {
+            contactInfoTarget != null -> contactInfoTarget = null
+            showPrivacy -> showPrivacy = false
+            showGroups -> showGroups = false
+            showAccounts -> showAccounts = false
+            showLog -> showLog = false
+            showPin -> showPin = false
+            showGroupInfo -> showGroupInfo = false
+            showStarred -> showStarred = false
+            showBlocked -> showBlocked = false
+            showCommunities -> showCommunities = false
+            showBroadcastLists -> showBroadcastLists = false
+            showContacts || newChat -> { showContacts = false; newChat = false }
+            archivedOpen -> archivedOpen = false
+            searchOpen && !inThread -> { searchOpen = false; query = "" }
+            inThread -> {
+                clearComposeState()
+                if (recording) cancelRecording()
+                openNumber = null; newChat = false; attUri = null; attName = ""
+                msgs = emptyList(); threadAvatar = ""; presence = "unknown"; tick++
+            }
+            tab != 0 -> tab = 0
+        }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -2321,6 +2540,16 @@ fun MessengerScreen() {
         }
     }
 
+    val visualPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            attUri = uri
+            attName = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && i >= 0) c.getString(i) else null
+            } ?: "media"
+        }
+    }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     val cameraPicker = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val u = cameraUri
@@ -2347,7 +2576,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 val newAccounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true), it.optBoolean("linked", false)) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true), it.optBoolean("linked", false), it.optString("privacy_error", "")) }
                 }.distinctBy { it.id }
                 if (newAccounts != accounts) accounts = newAccounts
                 if (accounts.none { it.id == sel }) {
@@ -2369,7 +2598,7 @@ fun MessengerScreen() {
                                 if (it.isNull("avatar")) "" else it.getString("avatar"),
                                 if (it.isNull("name")) "" else it.optString("name", ""),
                                 if (it.isNull("status")) "" else it.optString("status", ""),
-                                it.optBoolean("pinned", false), it.optBoolean("archived", false)
+                                it.optBoolean("pinned", false), it.optBoolean("archived", false), it.optBoolean("muted", false)
                             )
                         }
                     }.distinctBy { it.number }
@@ -2382,8 +2611,14 @@ fun MessengerScreen() {
                         j
                     }
                     val a = r.getJSONArray("messages")
-                    val newMsgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }.distinctBy { it.id }
+                    val latest = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }.distinctBy { it.id }
+                    val latestIds = latest.map { it.id }.toSet()
+                    val olderKept = msgs.filter { it.id !in latestIds &&
+                        (latest.isEmpty() || it.ts < latest.last().ts || (it.ts == latest.last().ts && it.id < latest.last().id)) }
+                    val newMsgs = latest + olderKept
                     if (newMsgs != msgs) msgs = newMsgs
+                    if (olderKept.isEmpty()) threadHasMore = r.optBoolean("has_more", false)
+                    threadTotal = r.optInt("total", newMsgs.size)
                     threadAvatar = if (r.isNull("avatar")) "" else r.optString("avatar", "")
                     if (!r.isNull("name")) threadName = r.optString("name", "")
                     if (!isGroup(num) && pollN % 3 == 1) {
@@ -2413,9 +2648,11 @@ fun MessengerScreen() {
         try { r?.stop() } catch (e: Exception) { good = false }
         try { r?.release() } catch (e: Exception) { }
         if (!good || f == null || !f.exists() || f.length() < 1500) { error = "Recording too short"; return }
-        val target = openNumber ?: return
+        val target = recNumber.ifBlank { openNumber ?: return }
         val rt = replyTo
-        val accId = sel; val vo = viewOnceSend; val rn = recName; val rm = recMime
+        val accId = if (recAccount != 0) recAccount else sel
+        val vo = viewOnceSend; val rn = recName; val rm = recMime
+        recAccount = 0; recNumber = 
         scope.launch {
             sending = true
             try {
@@ -2457,6 +2694,7 @@ fun MessengerScreen() {
             r.setOutputFile(f.absolutePath)
             r.prepare(); r.start()
             recorder = r; recFile = f; recording = true
+            recAccount = sel; recNumber = openNumber ?: 
         } catch (e: Exception) { error = "Could not start recording"; recording = false }
     }
 
@@ -2512,8 +2750,7 @@ fun MessengerScreen() {
                     if (rt != null) body.put("reply_id", rt.id)
                     val u = att
                     if (u != null) {
-                        val bytes = ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } ?: throw Exception("File could not be read")
-                        if (bytes.size > 20 * 1024 * 1024) throw Exception("File too large (max 20 MB)")
+                        val bytes = readUriCapped(ctx, u, 20L * 1024 * 1024)
                         val mime = ctx.contentResolver.getType(u) ?: "application/octet-stream"
                         val mkey = uploadBytes(url, key, attN, mime, bytes)
                         val type = when {
@@ -2528,7 +2765,8 @@ fun MessengerScreen() {
                     call(url, key, "POST", "/api/messages", body)
                 }
                 if (sel == accId) {
-                    text = ""; attUri = null; attName = ""; replyTo = null; viewOnceSend = false
+                    text = ""; prefs.edit().remove("draft_${accId}_$target").apply()
+                    attUri = null; attName = ""; replyTo = null; viewOnceSend = false
                     if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
                 }
                 tick++
@@ -2558,7 +2796,8 @@ fun MessengerScreen() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
-                        clearComposeState(); text = ""
+                        clearComposeState()
+                        if (recording) cancelRecording()
                         openNumber = null; newChat = false; attUri = null; attName = ""; msgs = emptyList(); tick++
                     }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats", tint = topBarText()) }
                     Avatar(openNumber!!, threadAvatar, url, key, 40.dp,
@@ -2619,6 +2858,8 @@ fun MessengerScreen() {
                                 scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curA = convs.find { it.number == num }?.archived ?: false
                                 scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
+                            DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.muted == true) "Unmute notifications" else "Mute notifications") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curM = convs.find { it.number == num }?.muted ?: false
+                                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("muted", !curM)) }; tick++; snack.showSnackbar(if (curM) "Notifications on" else "Muted - no notifications for this chat") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
                                 scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
@@ -2659,6 +2900,14 @@ fun MessengerScreen() {
                                 leadingIcon = { Icon(Icons.Filled.Contacts, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Groups") }, onClick = { listMenu = false; showGroups = true },
                                 leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Starred messages") }, onClick = { listMenu = false; showStarred = true },
+                                leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Blocked contacts") }, onClick = { listMenu = false; showBlocked = true },
+                                leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Communities & channels") }, onClick = { listMenu = false; showCommunities = true },
+                                leadingIcon = { Icon(Icons.Filled.Podcasts, contentDescription = null) })
+                            DropdownMenuItem(text = { Text("Broadcast lists") }, onClick = { listMenu = false; showBroadcastLists = true },
+                                leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Log") }, onClick = { listMenu = false; showLog = true },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                             HorizontalDivider()
@@ -2717,7 +2966,9 @@ fun MessengerScreen() {
                 val target = openNumber ?: number
                 Composer(
                     number, { number = it }, showNumber = newChat,
-                    text = text, onText = { text = it },
+                    text = text, onText = { text = it
+                        if (openNumber != null && editing == null)
+                            prefs.edit().putString(draftKey(), it).apply() },
                     attachment = attName, onAttach = { attachMenu = true },
                     onClearAttach = { attUri = null; attName = "" },
                     canSend = !sending && target.isNotBlank() && (text.isNotBlank() || attUri != null) && sel != 0,
@@ -2728,7 +2979,7 @@ fun MessengerScreen() {
                         else -> ""
                     },
                     onClearBar = { if (editing != null) text = ""; clearComposeState() },
-                    recording = recording,
+                    recording = recording, onCancelRecord = { cancelRecording() },
                     canRecord = openNumber != null && !sending && text.isBlank() && attUri == null && editing == null,
                     onMic = {
                         if (recording) stopAndSendVoice()
@@ -2867,7 +3118,7 @@ fun MessengerScreen() {
                         } else {
                             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
                                 items(shownConvs, key = { it.number }) { c ->
-                                    ConvRow(c, url, key, onLong = { chatToDelete = c.number },
+                                    ConvRow(c, url, key, onLong = { chatOptionsFor = c },
                                         onAvatar = { if (isGroup(c.number)) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; msgs = emptyList(); showGroupInfo = true }
                                             else contactInfoTarget = Triple(c.number, c.name, c.avatar) }) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
                                     HorizontalDivider(
@@ -2886,6 +3137,7 @@ fun MessengerScreen() {
                     // newest message at the bottom
                     LazyColumn(
                         Modifier.fillMaxSize(),
+                        state = threadListState,
                         reverseLayout = true,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -2915,6 +3167,9 @@ fun MessengerScreen() {
                         val galleryMsgs = msgs.filter { it.mediaType == "image" || it.mediaType == "video" }.reversed()
                         items(rows, key = { if (it is Msg) "m" + it.id else "d$it" }) { r ->
                             if (r is Msg) {
+                                Box(Modifier.then(
+                                    if (r.id == highlightId) Modifier.background(WaGreen.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                                    else Modifier)) {
                                 Bubble(r, url, key, showSender = isGroup(openNumber ?: ""),
                                     onOpenChat = { n -> openNumber = n; threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L; msgs = emptyList() },
                                     onLong = { actionMsg = r },
@@ -2924,7 +3179,49 @@ fun MessengerScreen() {
                                     gallery = galleryMsgs,
                                     onForwardItem = { forwardMsg = it },
                                     onDeleteItem = { msgToDelete = it })
+                                }
                             } else DayChip(dayLabel(r as Long))
+                        }
+                        if (threadHasMore) {
+                            item(key = "load-older") {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center) {
+                                    OutlinedButton(enabled = !loadingOlder, shape = RoundedCornerShape(999.dp),
+                                        onClick = {
+                                            val num = openNumber ?: return@OutlinedButton
+                                            val beforeId = msgs.lastOrNull()?.id ?: return@OutlinedButton
+                                            loadingOlder = true
+                                            scope.launch {
+                                                try {
+                                                    val r = withContext(Dispatchers.IO) {
+                                                        JSONObject(call(url, key, "GET",
+                                                            "/api/thread?account=$sel&number=$num&limit=100&before_id=$beforeId"))
+                                                    }
+                                                    val a = r.getJSONArray("messages")
+                                                    val older = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }
+                                                    val ids = msgs.map { it.id }.toSet()
+                                                    msgs = msgs + older.filter { it.id !in ids }
+                                                    threadHasMore = r.optBoolean("has_more", false)
+                                                    threadTotal = r.optInt("total", msgs.size)
+                                                } catch (e: Exception) { error = e.message ?: "Could not load older messages" }
+                                                loadingOlder = false
+                                            }
+                                        }) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (loadingOlder) "Loading…" else "Load older messages (${msgs.size} of $threadTotal)",
+                                            maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        } else if (threadTotal > msgs.size) {
+                            item(key = "all-loaded") {
+                                Text("Showing ${msgs.size} of $threadTotal messages",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            }
                         }
                     }
                 }
@@ -3051,7 +3348,7 @@ fun MessengerScreen() {
                                 Modifier.width(76.dp).clip(RoundedCornerShape(12.dp)).clickable {
                                     attachMenu = false
                                     try { when (label) {
-                                        "Gallery" -> picker.launch("image/*")
+                                        "Gallery" -> visualPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                                         "Camera" -> {
                                             val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
                                             val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
@@ -3125,7 +3422,8 @@ fun MessengerScreen() {
             onAccount = { showAccounts = true },
             mediaCount = msgs.count { it.mediaKey.isNotEmpty() },
             onClose = { showGroupInfo = false },
-            onLeft = { showGroupInfo = false; openNumber = null; msgs = emptyList(); tick++ }
+            onLeft = { showGroupInfo = false; openNumber = null; msgs = emptyList(); tick++ },
+            onParticipant = { num, name -> contactInfoTarget = Triple(num, name, "") }
         )
     }
     profileFor?.let { id -> ProfileDialog(url, key, id) { profileFor = null } }
@@ -3194,7 +3492,20 @@ fun MessengerScreen() {
 
     if (showPin) PinSettingsDialog { showPin = false }
 
-    if (showMsgSearch) MessageSearchDialog(msgs) { showMsgSearch = false }
+    if (showMsgSearch) MessageSearchDialog(msgs, url, key, sel, openNumber ?: "",
+        onPick = { m ->
+            showMsgSearch = false
+            if (m.number.isNotBlank() && m.number != openNumber) {
+                openNumber = m.number; threadName = ""; threadAvatar = ""; msgs = emptyList(); tab = 0
+            }
+            highlightId = m.id
+            scope.launch {
+                delay(350)
+                val idx = msgs.indexOfFirst { it.id == m.id }
+                if (idx >= 0) try { threadListState.animateScrollToItem(idx) } catch (e: Exception) { }
+                delay(2500); if (highlightId == m.id) highlightId = 0
+            }
+        }) { showMsgSearch = false }
 
     if (showContacts || newChat) {
         SelectContactScreen(url, key, sel, cur?.name ?: "",
@@ -3417,15 +3728,39 @@ fun MessengerScreen() {
     }
 
     forwardMsg?.let { m ->
-        AlertDialog(onDismissRequest = { forwardMsg = null }, icon = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            title = { Text("Forward to") },
-            text = { OutlinedTextField(forwardNumber, { forwardNumber = it }, label = { Text("Phone number") }, singleLine = true) },
-            confirmButton = { TextButton(enabled = forwardNumber.isNotBlank(), onClick = {
-                val num = forwardNumber; forwardMsg = null; forwardNumber = ""
+        ForwardPickerDialog(url, key, sel, convs,
+            onPick = { num ->
+                forwardMsg = null
                 scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/forward", JSONObject().put("id", m.id).put("number", num)) }; tick++; snack.showSnackbar("Forwarded") } catch (ex: Exception) { error = ex.message ?: "Could not forward" } }
-            }) { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Forward") } },
-            dismissButton = { TextButton(onClick = { forwardMsg = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
+            },
+            onClose = { forwardMsg = null })
     }
+    chatOptionsFor?.let { c ->
+        ChatOptionsSheet(c,
+            onPin = { chatOptionsFor = null
+                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", c.number).put("pinned", !c.pinned)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } },
+            onArchive = { chatOptionsFor = null
+                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", c.number).put("archived", !c.archived)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } },
+            onMute = { chatOptionsFor = null
+                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", c.number).put("muted", !c.muted)) }; tick++; snack.showSnackbar(if (c.muted) "Notifications on" else "Muted") } catch (e: Exception) { error = e.message ?: "Failed" } } },
+            onDelete = { chatOptionsFor = null; chatToDelete = c.number },
+            onClose = { chatOptionsFor = null })
+    }
+    if (showStarred) StarredScreen(url, key, sel, cur?.name ?: "",
+        onAccount = { showAccounts = true }, onBack = { showStarred = false },
+        onOpen = { m ->
+            showStarred = false; tab = 0; openNumber = m.number; threadName = ""
+            threadAvatar = ""; msgs = emptyList(); highlightId = m.id
+            scope.launch { delay(600); val idx = msgs.indexOfFirst { it.id == m.id }
+                if (idx >= 0) try { threadListState.animateScrollToItem(idx) } catch (e: Exception) { }
+                delay(2500); if (highlightId == m.id) highlightId = 0 }
+        })
+    if (showBlocked) BlockedScreen(url, key, sel, cur?.name ?: "",
+        onAccount = { showAccounts = true }, onBack = { showBlocked = false })
+    if (showCommunities) CommunitiesScreen(url, key, sel, cur?.name ?: "",
+        onAccount = { showAccounts = true }, onBack = { showCommunities = false })
+    if (showBroadcastLists) BroadcastListsScreen(url, key, sel, cur?.name ?: "",
+        onAccount = { showAccounts = true }, onBack = { showBroadcastLists = false })
     if (promptKind.isNotEmpty()) {
         AlertDialog(onDismissRequest = { promptKind = "" },
             icon = { Icon(when (promptKind) { "broadcast" -> Icons.Filled.Campaign; "community" -> Icons.Filled.Groups; else -> Icons.Filled.Podcasts }, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
