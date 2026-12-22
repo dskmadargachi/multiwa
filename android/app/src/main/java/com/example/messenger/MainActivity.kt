@@ -1128,23 +1128,23 @@ fun BrandMark(size: Dp = 24.dp) {
         val w = this.size.width; val h = this.size.height
         fun x(v: Float) = w * v / 108f
         fun y(v: Float) = h * v / 108f
-        val mint = Color(0xFF5EEABE); val teal = Color(0xFF063E36)
-        // Back bubble (mint) x40-84 y26-60, corner 14
+        val mint = Color.White; val teal = Color(0xFF063E36); val green = Color(0xFF25D366)
+        // Back bubble (white) x40-84 y26-60, corner 14
         drawRoundRect(mint, androidx.compose.ui.geometry.Offset(x(40f), y(26f)),
             androidx.compose.ui.geometry.Size(x(44f), y(34f)),
             androidx.compose.ui.geometry.CornerRadius(x(14f), y(14f)))
         drawCircle(teal, x(3.5f), androidx.compose.ui.geometry.Offset(x(58f), y(36f)))
         drawCircle(teal, x(3.5f), androidx.compose.ui.geometry.Offset(x(70f), y(36f)))
-        // Front bubble tail + body (white) x24-68 y44-78, corner 14
+        // Front bubble tail + body (green) x24-68 y44-78, corner 14
         val tail = androidx.compose.ui.graphics.Path().apply {
             moveTo(x(32f), y(76f)); lineTo(x(28f), y(90f)); lineTo(x(44f), y(78f)); close()
         }
-        drawPath(tail, Color.White)
-        drawRoundRect(Color.White, androidx.compose.ui.geometry.Offset(x(24f), y(44f)),
+        drawPath(tail, green)
+        drawRoundRect(green, androidx.compose.ui.geometry.Offset(x(24f), y(44f)),
             androidx.compose.ui.geometry.Size(x(44f), y(34f)),
             androidx.compose.ui.geometry.CornerRadius(x(14f), y(14f)))
         for (cx in listOf(35f, 46f, 57f))
-            drawCircle(teal, x(4.2f), androidx.compose.ui.geometry.Offset(x(cx), y(61f)))
+            drawCircle(Color.White, x(4.2f), androidx.compose.ui.geometry.Offset(x(cx), y(61f)))
     }
 }
 

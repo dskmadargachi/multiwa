@@ -14,7 +14,7 @@
     </style>
   </defs>
   <rect width="1200" height="330" rx="26" fill="#0b141a"/>
-  <g transform="translate(428,14) scale(0.4074)"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#5eeabe"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#ffffff"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="35" cy="61" r="4.2" fill="#063e36"/><circle cx="46" cy="61" r="4.2" fill="#063e36"/><circle cx="57" cy="61" r="4.2" fill="#063e36"/></g>
+  <g transform="translate(428,14) scale(0.4074)"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#25d366"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#25d366"/><circle cx="35" cy="61" r="4.2" fill="#ffffff"/><circle cx="46" cy="61" r="4.2" fill="#ffffff"/><circle cx="57" cy="61" r="4.2" fill="#ffffff"/></g>
   <text x="624" y="56" font-size="32" font-weight="800" fill="#e9edef" text-anchor="middle">Why MultiWA</text>
 
   <g class="bob">

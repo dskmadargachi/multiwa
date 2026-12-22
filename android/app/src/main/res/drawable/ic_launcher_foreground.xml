@@ -1,16 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- MultiWA mark: two overlapping chat bubbles = many WhatsApp accounts
-     in one chat app. Back bubble mint, front bubble white with deep-teal
-     dots, on deep teal (#063E36). Not a WhatsApp-logo copy (no handset).
+     in one chat app. Back bubble white, front bubble green (#25D366) with white dots, on deep teal (#063E36). Not a WhatsApp-logo copy (no handset).
      This exact geometry is reused in-app, notification, README and Web. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" android:fillColor="#5EEABE" />
+    <path android:pathData="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" android:fillColor="#FFFFFF" />
     <path android:pathData="M54.5,36 a3.5,3.5 0 1,0 7.0,0 a3.5,3.5 0 1,0 -7.0,0 M66.5,36 a3.5,3.5 0 1,0 7.0,0 a3.5,3.5 0 1,0 -7.0,0" android:fillColor="#063E36" />
-    <path android:pathData="M32,76 L28,90 L44,78 z" android:fillColor="#FFFFFF" />
-    <path android:pathData="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" android:fillColor="#FFFFFF" />
-    <path android:pathData="M30.8,61 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0 M41.8,61 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0 M52.8,61 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0" android:fillColor="#063E36" />
+    <path android:pathData="M32,76 L28,90 L44,78 z" android:fillColor="#25D366" />
+    <path android:pathData="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" android:fillColor="#25D366" />
+    <path android:pathData="M30.8,61 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0 M41.8,61 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0 M52.8,61 a4.2,4.2 0 1,0 8.4,0 a4.2,4.2 0 1,0 -8.4,0" android:fillColor="#FFFFFF" />
 </vector>
