@@ -159,7 +159,7 @@ assets/      README banner / diagram SVGs
 
 ## Current release
 
-**MultiWA v1.31** (versionCode 37) — full-photo viewer fixed (it loaded
+**MultiWA v1.33** (versionCode 39) — PIN lock / set / change screens no longer cut off on shorter screens (compact pad + scrollable layout, auto-unlock unchanged). On top of v1.32: update dialog shows Close when up to date. On top of v1.31: full-photo viewer fixed (it loaded
 on the main thread and always failed; now IO + retries + thumbnail
 fallback), chat video tap-to-play hardened the same way, missing media
 can be re-downloaded from WhatsApp, and the duplicate Forward/Save/Delete

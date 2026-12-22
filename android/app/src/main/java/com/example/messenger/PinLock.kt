@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.security.MessageDigest
@@ -89,31 +92,33 @@ fun PinDots(length: Int, max: Int = 6) {
 fun PinPad(
     onDigit: (Char) -> Unit,
     onBackspace: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    keySize: Dp = 72.dp
 ) {
+    val gap = if (keySize < 66.dp) 8.dp else 12.dp
     val rows = listOf(
         listOf('1', '2', '3'),
         listOf('4', '5', '6'),
         listOf('7', '8', '9')
     )
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp),
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(gap),
         horizontalAlignment = Alignment.CenterHorizontally) {
         for (row in rows) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (d in row) PinKey(d.toString()) { onDigit(d) }
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                for (d in row) PinKey(d.toString(), keySize) { onDigit(d) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Row(horizontalArrangement = Arrangement.spacedBy(gap),
             verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.size(72.dp))
-            PinKey("0") { onDigit('0') }
+            Spacer(Modifier.size(keySize))
+            PinKey("0", keySize) { onDigit('0') }
             Box(
-                Modifier.size(72.dp).clip(CircleShape)
+                Modifier.size(keySize).clip(CircleShape)
                     .clickable { onBackspace() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete digit",
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(if (keySize < 66.dp) 24.dp else 28.dp),
                     tint = MaterialTheme.colorScheme.onSurface)
             }
         }
@@ -121,14 +126,14 @@ fun PinPad(
 }
 
 @Composable
-private fun PinKey(label: String, onClick: () -> Unit) {
+private fun PinKey(label: String, keySize: Dp = 72.dp, onClick: () -> Unit) {
     Box(
-        Modifier.size(72.dp).clip(CircleShape)
+        Modifier.size(keySize).clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+        Text(label, fontSize = if (keySize < 66.dp) 24.sp else 28.sp, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface)
     }
 }
@@ -170,30 +175,34 @@ fun PinLockScreen(accountName: String = "", onUnlock: () -> Unit) {
                     }
                 }
             }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val compact = maxHeight < 700.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
         Column(
-            Modifier.weight(1f).fillMaxWidth().padding(28.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = if (compact) 12.dp else 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = if (compact) Arrangement.Top else Arrangement.Center
         ) {
             Box(
-                Modifier.size(72.dp).clip(CircleShape)
+                Modifier.size(if (compact) 52.dp else 72.dp).clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(34.dp),
+                Icon(Icons.Filled.Lock, contentDescription = null,
+                    modifier = Modifier.size(if (compact) 26.dp else 34.dp),
                     tint = MaterialTheme.colorScheme.primary)
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (compact) 10.dp else 20.dp))
             Text("Enter PIN to unlock", style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(6.dp))
             Text("Unlocks automatically when 4 digits are entered",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(if (compact) 14.dp else 26.dp))
             PinDots(pin.length)
             // Fixed-height error slot: showing/hiding the message must never
             // move the pad up or down.
-            Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(if (compact) 40.dp else 52.dp), contentAlignment = Alignment.Center) {
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
             }
@@ -205,8 +214,10 @@ fun PinLockScreen(accountName: String = "", onUnlock: () -> Unit) {
                         if (pin.length >= 4) tryUnlock(pin)
                     }
                 },
-                onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) }
+                onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+                keySize = if (compact) 60.dp else 72.dp
             )
+        }
         }
         }
     }
@@ -244,18 +255,22 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     }
                 }
             }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val compact = maxHeight < 620.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
             Column(
-                Modifier.weight(1f).fillMaxWidth().padding(28.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 28.dp, vertical = if (compact) 8.dp else 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = if (compact) Arrangement.Top else Arrangement.Center
             ) {
-                Box(Modifier.size(72.dp).clip(CircleShape)
+                Box(Modifier.size(if (compact) 48.dp else 72.dp).clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(34.dp),
+                    Icon(Icons.Filled.Lock, contentDescription = null,
+                        modifier = Modifier.size(if (compact) 24.dp else 34.dp),
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
                 Text(
                     if (isSet) "PIN lock is ON. The app locks when opened and after 1 minute in the background."
                     else "The app will ask for this PIN when opened and after 1 minute in the background.",
@@ -272,8 +287,10 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                 }
                 PinPad(
                     onDigit = { d -> if (entry.length < 6) { entry += d; msg = "" } },
-                    onBackspace = { if (entry.isNotEmpty()) entry = entry.dropLast(1) }
+                    onBackspace = { if (entry.isNotEmpty()) entry = entry.dropLast(1) },
+                    keySize = if (compact) 56.dp else 72.dp
                 )
+                Spacer(Modifier.height(10.dp))
                 Text(
                     "Keep the PIN safe. If you forget it, the only way back is clearing MultiWA app data from phone Settings (server backup can then restore chats).",
                     style = MaterialTheme.typography.labelSmall,
@@ -281,8 +298,12 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     textAlign = TextAlign.Center
                 )
             }
-                Spacer(Modifier.height(20.dp))
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            }
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(
                     enabled = entry.length >= 4,
                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
