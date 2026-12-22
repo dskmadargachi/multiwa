@@ -37,6 +37,12 @@ try {
     let creds = null
     try { creds = JSON.parse(fs.readFileSync(path.join(authRoot, entry, 'creds.json'), 'utf8')) } catch {}
     if (!creds?.me?.id) continue
+    // A folder left behind by a deleted account must not resurrect it
+    // (delete -> orphan recovery -> delete -> logout loop).
+    if ((db.deleted_accounts || []).some((d) => d.id === id || (d.me_id && d.me_id === creds.me.id))) {
+      try { fs.rmSync(path.join(authRoot, entry), { recursive: true, force: true }) } catch {}
+      continue
+    }
     db.accounts.push({ id, uuid: newAccountUuid(), name: String(creds.me.name || ('MultiWA ' + id)).slice(0, 40),
       status: 'offline', qr: null, relay_seen: 0, command: null, created_at: Date.now(),
       hide_online: false, hide_last_seen: false, read_receipts: true, hide_double_tick: false,
@@ -96,6 +102,17 @@ const norm = (s) => {
   if (s === 'status') return 'status'
   const n = s.replace(/\D/g, '')
   return n.length === 10 ? DEFAULT_CC + n : n
+}
+// Rate-limited log (same reason as relay): repeated identical failures
+// must not bury the owner's Log.
+const logOnceState = new Map()
+function logOnce(key, msg, windowMs = 300000) {
+  const nowMs = Date.now()
+  const st = logOnceState.get(key)
+  if (!st || nowMs - st.at >= windowMs) {
+    console.log(st?.suppressed ? `${msg} (repeated ${st.suppressed} more times)` : msg)
+    logOnceState.set(key, { at: nowMs, suppressed: 0 })
+  } else st.suppressed++
 }
 const MAX_MEDIA = 25 * 1024 * 1024
 // media_key must be a real UUID and the resolved path must stay inside
@@ -201,7 +218,16 @@ async function handle(req, res, url, raw) {
     const id = Number(am[1])
     if (req.method === 'DELETE' && !am[2]) {
       const gone = accById(id)
-      if (gone) deleteSessionBackup(gone).catch(() => {})
+      if (gone) {
+        deleteSessionBackup(gone).catch(() => {})
+        // Remember the deletion and wipe the auth folder HERE, not only
+        // via the relay: if the app died before the relay stopped the
+        // session, orphan recovery resurrected the deleted account on
+        // next start and its removal then logged the real session out.
+        db.deleted_accounts = [...(db.deleted_accounts || []).slice(-50),
+          { id, me_id: localCreds(gone)?.me?.id || gone.last_me_id || '', at: now }]
+        try { fs.rmSync(path.join(AUTH_ROOT, String(id)), { recursive: true, force: true }) } catch {}
+      }
       for (const m of db.messages.filter((x) => x.account_id === id)) delMedia(m.media_key)
       db.messages = db.messages.filter((x) => x.account_id !== id)
       db.avatars = db.avatars.filter((x) => x.account_id !== id)
@@ -703,7 +729,7 @@ async function handle(req, res, url, raw) {
       if (st.me) a.last_me_id = st.me
     }
     const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
-      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_view_once: a.keep_view_once !== false }))
+      .map((a) => ({ id: a.id, name: a.name, command: a.command || null, me_id: localCreds(a)?.me?.id || '', hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_view_once: a.keep_view_once !== false }))
     for (const a of db.accounts) a.command = null
     // Job lease + heartbeat: a claimed job/action/command is leased to
     // the relay; each sync the relay lists what it is still working on
@@ -1085,12 +1111,16 @@ async function pushSessions(b, manual) {
         String(!!plain.identity_android) + String(plain.account_uuid || '')).digest('hex')
     const prev = b.session_state[acc.uuid] || b.session_state[acc.name]
     if (prev?.hash === hash) continue
-    // No time throttle: a snapshot up to 5 minutes stale, restored after
-    // keys advanced, gets the device logged out by WhatsApp. The hash
-    // check above already prevents needless uploads.
-    await backupFetch(b, '/api/backup/session', { method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ account_name: acc.name, account_uid: acc.uuid, blob: encryptSession(plain, b.key) }) })
+    // Per-account isolation: one account's failed upload must not stop
+    // the others' session backups.
+    try {
+      await backupFetch(b, '/api/backup/session', { method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ account_name: acc.name, account_uid: acc.uuid, blob: encryptSession(plain, b.key) }) })
+    } catch (e) {
+      logOnce('session-push-' + acc.id, `session backup push failed for "${acc.name}": ${backupErrText(e)}`)
+      continue
+    }
     b.session_state[acc.uuid] = { hash, at: Date.now() }
     delete b.session_state[acc.name]
     pushed++
@@ -1098,16 +1128,31 @@ async function pushSessions(b, manual) {
   if (pushed) save()
   return pushed
 }
-async function pullSessions(b) {
+async function pullSessions(b, manual = false) {
   const r = await backupFetch(b, '/api/backup/sessions')
   const j = await r.json()
   let restored = 0
+  // Skip cache: pullSessions used to PBKDF2-decrypt every blob and
+  // re-log "restore skipped" on EVERY 60s sync. Remember the decision
+  // for this exact blob + this exact local state; only a changed blob,
+  // a changed local link state, or a manual Restore re-evaluates it.
+  b.restore_skip = b.restore_skip || {}
+  const localSig = db.accounts.map((a) => a.id + ':' + (localCreds(a)?.me?.id || '-')).sort().join(',')
   for (const row of j.sessions || []) {
     const name = String(row.account_name || '').slice(0, 40)
     if (!name || !row.blob) continue
+    const blobHash = crypto.createHash('sha256').update(String(row.blob)).digest('hex').slice(0, 16)
+    const skipKey = (row.account_uid || name) + ':' + blobHash
+    if (!manual && b.restore_skip[skipKey]?.sig === localSig) continue
+    const rememberSkip = (reason) => { b.restore_skip[skipKey] = { sig: localSig, reason, at: Date.now() }; save() }
     let plain
     try { plain = decryptSession(row.blob, b.key) }
-    catch { throw new Error('session backup could not be opened - wrong backup key?') }
+    catch {
+      // One unreadable blob must not abort the whole backup sync.
+      rememberSkip('decrypt-failed')
+      logOnce('session-decrypt', 'session backup could not be opened - wrong backup key? (other backup stages continue)')
+      continue
+    }
     if (!plain?.files?.['creds.json']) continue
     let blobCreds = null
     try { blobCreds = JSON.parse(plain.files['creds.json']) } catch { continue }
@@ -1130,7 +1175,13 @@ async function pullSessions(b) {
       if (merged) { save(); console.log('contacts restored from server backup:', merged, 'for', name) }
     }
     // Guard 1: never restore over an account that is already linked here.
-    if (acc && localLinked(acc)) continue
+    if (acc && localLinked(acc)) {
+      if (localCreds(acc)?.me?.id !== meId)
+        logOnce('restore-linked-diff-' + name,
+          `session restore skipped for "${name}": a different WhatsApp account is linked here - log it out first, then Restore`, 3600000)
+      rememberSkip('already-linked')
+      continue
+    }
     // Guard 2: never create a second live copy of the same WhatsApp
     // device identity under a different account name. Two sockets with
     // the same creds fight (440 connectionReplaced) and WhatsApp then
@@ -1138,7 +1189,8 @@ async function pullSessions(b) {
     const dup = db.accounts.find((a) => a !== acc && localCreds(a)?.me?.id === meId)
     if (dup) {
       b.restore_note = `Restore skipped: this WhatsApp account is already linked here as "${dup.name}".`
-      console.log('session restore skipped: identity already linked as', dup.name)
+      logOnce('restore-dup-' + name, 'session restore skipped: identity already linked as ' + dup.name, 3600000)
+      rememberSkip('duplicate-identity')
       continue
     }
     // Guard 3: a session WhatsApp already logged out (401) is dead
@@ -1146,7 +1198,8 @@ async function pullSessions(b) {
     const tomb = (b.tombstones || {})[meId]
     if (tomb && (!plain.backed_up_at || plain.backed_up_at <= tomb)) {
       b.restore_note = 'Restore skipped: WhatsApp already logged that session out. Link again with QR or phone number.'
-      console.log('session restore skipped: tombstoned dead session for', name)
+      logOnce('restore-tomb-' + name, 'session restore skipped: tombstoned dead session for ' + name, 3600000)
+      rememberSkip('tombstoned')
       continue
     }
     if (!acc) {
@@ -1172,7 +1225,8 @@ async function pullSessions(b) {
       // at once -> 401 conflict -> device logged out.
       acc.command = 'restart'; save()
       b.restore_note = 'Restore postponed: the account connection did not stop in time. Tap Restore from server again.'
-      console.log('session restore aborted: socket did not pause for', name)
+      logOnce('restore-pause-' + name, 'session restore aborted: socket did not pause for ' + name, 3600000)
+      rememberSkip('pause-timeout')
       continue
     }
     const dir = path.join(AUTH_ROOT, String(acc.id))
@@ -1215,147 +1269,300 @@ async function deleteSessionBackup(acc) {
 }
 
 let backupBusy = false
-let sessionPushTimer = null
+let sessionPushTimer = null, sessionPushFails = 0, lastSessionPushAt = 0
 function scheduleSessionPush() {
   if (sessionPushTimer) return
+  // Coalesce creds-changed bursts (history sync fires many): at most
+  // one session push per 20s, and a failing server backs off instead
+  // of being hammered every few seconds.
+  const wait = Math.max(5000, lastSessionPushAt + 20000 - Date.now(),
+    sessionPushFails ? Math.min(5 * 60 * 1000, 15000 * 2 ** Math.min(sessionPushFails, 5)) : 0)
   sessionPushTimer = setTimeout(async () => {
     sessionPushTimer = null
     const b = backupCfg()
     if (!b.enabled || !b.key) return
     if (backupBusy) { scheduleSessionPush(); return }
-    backupBusy = true
-    try { await pushSessions(b, false); b.last_ok = Date.now(); save() }
-    catch (e) { b.last_error = e.message || String(e); save(); console.log('session backup push failed:', b.last_error) }
-    finally { backupBusy = false }
-  }, 5000)
+    backupBusy = true; lastSessionPushAt = Date.now()
+    try { await pushSessions(b, false); sessionPushFails = 0; b.last_ok = Date.now(); save() }
+    catch (e) {
+      sessionPushFails++
+      b.last_error = backupErrText(e); save()
+      logOnce('session-push', 'session backup push failed: ' + b.last_error)
+    } finally { backupBusy = false }
+  }, wait)
+}
+// Backup fetch with a size-scaled timeout and bounded retry.
+// Old bug: one flat 30s timeout for everything - a multi-MB session
+// blob or a 25MB media upload on a slow phone network always timed
+// out, the whole sync aborted, and the next sync retried the same
+// head-of-line item forever ("backup sync timeout / fetch failed"
+// every minute). Timeout now scales with payload size; transient
+// network/5xx failures retry with backoff (push/session/media are
+// upserts, so a retry after a lost response is harmless); the log
+// carries the real cause code (ENOTFOUND/ETIMEDOUT/...) instead of
+// undici's bare "fetch failed".
+function backupErrText(e) {
+  const cause = e?.cause?.code || e?.cause?.message || ''
+  const msg = e?.name === 'TimeoutError' || /timed out|timeout/i.test(e?.message || '')
+    ? 'timed out' : (e?.message || String(e))
+  return cause && !msg.includes(cause) ? `${msg} (${cause})` : msg
 }
 async function backupFetch(b, path, opts = {}) {
-  const r = await fetch(b.url + path, { ...opts, signal: AbortSignal.timeout(30000),
-    headers: { 'x-api-key': b.key, ...(opts.headers || {}) } })
-  if (!r.ok) throw new Error('backup server HTTP ' + r.status)
-  return r
+  const bodyBytes = opts.body ? (Buffer.isBuffer(opts.body) ? opts.body.length : String(opts.body).length) : 0
+  const timeoutMs = Math.round(opts.timeoutMs || Math.min(180000, Math.max(30000, 30000 + bodyBytes / 40)))
+  const retries = opts.retries ?? ((opts.method || 'GET') === 'GET' ? 2 : 1)
+  let lastErr
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt) await sleepMs(Math.min(15000, 2000 * 2 ** attempt) * (0.75 + Math.random() * 0.5))
+    try {
+      const r = await fetch(b.url + path, { method: opts.method, body: opts.body,
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'x-api-key': b.key, ...(opts.headers || {}) } })
+      if (!r.ok) {
+        const err = new Error('backup server HTTP ' + r.status)
+        err.status = r.status
+        if (r.status < 500 && r.status !== 429) throw err // 4xx will not fix itself
+        lastErr = err; continue
+      }
+      return r
+    } catch (e) {
+      if (e.status && e.status < 500 && e.status !== 429) throw e
+      lastErr = e
+    }
+  }
+  throw new Error(backupErrText(lastErr))
+}
+// Per-stage backoff: one failing stage (e.g. profiles) must not block
+// or delay the others, and must not retry every minute forever.
+function stageDue(b, stage, manual) {
+  if (manual) return true
+  const st = (b.stage_state || {})[stage]
+  return !st || Date.now() >= (st.next_try || 0)
+}
+function stageDone(b, stage) {
+  b.stage_state = b.stage_state || {}
+  if (b.stage_state[stage]?.fails) { b.stage_state[stage] = { fails: 0, next_try: 0, last_error: '' }; save() }
+}
+function stageFailed(b, stage, e) {
+  b.stage_state = b.stage_state || {}
+  const st = b.stage_state[stage] || { fails: 0 }
+  st.fails = (st.fails || 0) + 1
+  st.next_try = Date.now() + Math.min(30 * 60 * 1000, 60000 * 2 ** Math.min(st.fails, 5))
+  st.last_error = backupErrText(e)
+  b.stage_state[stage] = st; save()
+  logOnce('backup-stage-' + stage,
+    `backup ${stage} failed: ${st.last_error} (retry in ${Math.round((st.next_try - Date.now()) / 60000)} min)`)
+  return st.last_error
 }
 async function syncBackup(manual = false) {
   const b = backupCfg()
   if (!b.enabled) return { ok: false, error: 'backup is off' }
   if (!b.key) return { ok: false, error: 'backup key not set' }
   if (backupBusy) return { ok: false, error: 'backup already running' }
-  if (!manual && Date.now() < (b.next_try || 0)) return { ok: false, error: 'waiting to retry' }
   backupBusy = true
   let pushed = 0, pulled = 0, sessionsRestored = 0
+  const stageErrors = []
+  const wantMessages = b.backup_messages !== false
+  const wantMedia = (m) => {
+    const t = m.media_type || (String(m.media_mime || '').startsWith('image/') ? 'image' : String(m.media_mime || '').startsWith('video/') ? 'video' : '')
+    if (t === 'image') return b.backup_photos !== false
+    if (t === 'video') return b.backup_videos === true
+    return true
+  }
+  const msgRow = (m) => {
+    const acc = accById(m.account_id)
+    return { uid: m.backup_uid || `${b.device_id}:${m.account_id}:${m.id}`,
+      account_name: acc?.name || '', account_uid: acc?.uuid || '', direction: m.direction, number: m.number, body: m.body || '',
+      wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null,
+      status: m.status, created_at: m.created_at, updated_at: m.updated_at || m.created_at,
+      media_key: wantMedia(m) ? (m.backup_media_key || null) : null, media_type: m.media_type || null,
+      media_name: m.media_name || null, media_mime: m.media_mime || null,
+      reply_text: m.reply_text || null, reaction: m.reaction || null, my_reaction: m.my_reaction || null,
+      edited: m.edited ? 1 : 0, deleted: m.deleted ? 1 : 0, ptt: m.ptt ? 1 : 0,
+      view_once: m.view_once ? 1 : 0, starred: m.starred ? 1 : 0,
+      sender: m.sender || null, sender_name: m.sender_name || null,
+      chat_name: db.chat_meta.find((c) => c.account_id === m.account_id && c.number === m.number)?.name || null }
+  }
+  // Upload one message's media; failure marks only that message for a
+  // later retry instead of aborting the batch/sync (head-of-line bug).
+  const uploadMsgMedia = async (m) => {
+    const meta = mediaMeta(m.media_key) || {}
+    const buf = fs.readFileSync(mediaPath(m.media_key))
+    if (buf.length > MAX_MEDIA) { m.backup_media_skip = 1; return false }
+    const up = await backupFetch(b, '/api/backup/media?name=' + encodeURIComponent(m.media_name || meta.name || 'file') +
+      '&mime=' + encodeURIComponent(m.media_mime || meta.mime || 'application/octet-stream'),
+      { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: buf })
+    m.backup_media_key = (await up.json()).key
+    m.backup_media_tries = 0; m.backup_media_next = 0
+    b.last_media_backup = Date.now()
+    return true
+  }
   try {
-    sessionsRestored = await pullSessions(b)
-    const wantMessages = b.backup_messages !== false
-    const wantMedia = (m) => {
-      const t = m.media_type || (String(m.media_mime || '').startsWith('image/') ? 'image' : String(m.media_mime || '').startsWith('video/') ? 'video' : '')
-      if (t === 'image') return b.backup_photos !== false
-      if (t === 'video') return b.backup_videos === true
-      return true
+    // Stage 1: session restore. Needed promptly only when nothing is
+    // linked (fresh install); when accounts are already linked it is
+    // a 30-minute check, not a decrypt-every-minute chore.
+    const anyLinked = db.accounts.some((a) => localLinked(a))
+    if (stageDue(b, 'sessions', manual) &&
+        (manual || !anyLinked || Date.now() - (b.last_session_pull || 0) > 30 * 60 * 1000)) {
+      try {
+        sessionsRestored = await pullSessions(b, manual)
+        b.last_session_pull = Date.now(); stageDone(b, 'sessions')
+      } catch (e) { stageErrors.push(stageFailed(b, 'sessions', e)) }
     }
-    if (wantMessages) {
-    // push new/changed messages in batches (upsert by uid on the server)
-    const since = Math.max(0, (b.last_push || 0) - 120000)
-    const todo = db.messages.filter((m) => (m.updated_at || m.created_at) > since)
-      .sort((x, y) => (x.updated_at || x.created_at) - (y.updated_at || y.created_at))
-    let maxTs = b.last_push || 0
-    for (let i = 0; i < todo.length; i += 100) {
-      const batch = []
-      for (const m of todo.slice(i, i + 100)) {
-        if (m.media_key && !m.backup_media_key && mediaExists(m.media_key) && wantMedia(m)) {
-          const meta = mediaMeta(m.media_key) || {}
-          const up = await backupFetch(b, '/api/backup/media?name=' + encodeURIComponent(m.media_name || meta.name || 'file') +
-            '&mime=' + encodeURIComponent(m.media_mime || meta.mime || 'application/octet-stream'),
-            { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(m.media_key)) })
-          m.backup_media_key = (await up.json()).key
-          b.last_media_backup = Date.now()
+    if (wantMessages && stageDue(b, 'messages', manual)) {
+      try {
+        // Push new/changed messages in small batches (25: the Worker
+        // writes each row to D1 sequentially, so 100-row batches blew
+        // the client timeout and were retried whole). Cap per sync so
+        // one sync cannot hold the backup lock for an hour; the next
+        // sync continues from last_push.
+        const since = Math.max(0, (b.last_push || 0) - 120000)
+        const todo = db.messages.filter((m) => (m.updated_at || m.created_at) > since)
+          .sort((x, y) => (x.updated_at || x.created_at) - (y.updated_at || y.created_at))
+          .slice(0, 500)
+        let maxTs = b.last_push || 0
+        for (let i = 0; i < todo.length; i += 25) {
+          const batch = []
+          for (const m of todo.slice(i, i + 25)) {
+            if (m.media_key && !m.backup_media_key && !m.backup_media_skip &&
+                mediaExists(m.media_key) && wantMedia(m) && Date.now() >= (m.backup_media_next || 0)) {
+              try { await uploadMsgMedia(m) } catch (e) {
+                m.backup_media_tries = (m.backup_media_tries || 0) + 1
+                m.backup_media_next = Date.now() + Math.min(30 * 60 * 1000, 60000 * 2 ** Math.min(m.backup_media_tries, 5))
+                logOnce('media-backup-' + m.id, `media backup failed for one message: ${backupErrText(e)} (text still backed up, media retries later)`)
+              }
+            }
+            batch.push(msgRow(m))
+            maxTs = Math.max(maxTs, m.updated_at || m.created_at)
+          }
+          const r = await backupFetch(b, '/api/backup/push', { method: 'POST',
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: batch }) })
+          pushed += (await r.json()).saved || 0
+          b.last_push = maxTs; save()
         }
-        const acc = accById(m.account_id)
-        batch.push({ uid: m.backup_uid || `${b.device_id}:${m.account_id}:${m.id}`,
-          account_name: acc?.name || '', account_uid: acc?.uuid || '', direction: m.direction, number: m.number, body: m.body || '',
-          wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null,
-          status: m.status, created_at: m.created_at, updated_at: m.updated_at || m.created_at,
-          media_key: wantMedia(m) ? (m.backup_media_key || null) : null, media_type: m.media_type || null,
-          media_name: m.media_name || null, media_mime: m.media_mime || null,
-          reply_text: m.reply_text || null, reaction: m.reaction || null, my_reaction: m.my_reaction || null,
-          edited: m.edited ? 1 : 0, deleted: m.deleted ? 1 : 0, ptt: m.ptt ? 1 : 0,
-          view_once: m.view_once ? 1 : 0, starred: m.starred ? 1 : 0,
-          sender: m.sender || null, sender_name: m.sender_name || null,
-          chat_name: db.chat_meta.find((c) => c.account_id === m.account_id && c.number === m.number)?.name || null })
-        maxTs = Math.max(maxTs, m.updated_at || m.created_at)
-      }
-      const r = await backupFetch(b, '/api/backup/push', { method: 'POST',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: batch }) })
-      pushed += (await r.json()).saved || 0
-      b.last_push = maxTs; save()
+        // Media that failed earlier: retry a few, then re-push just
+        // those rows so the server row gains its media_key.
+        const mediaTodo = db.messages.filter((m) => m.media_key && !m.backup_media_key &&
+          !m.backup_media_skip && mediaExists(m.media_key) && wantMedia(m) &&
+          Date.now() >= (m.backup_media_next || 0) && (m.updated_at || m.created_at) <= since)
+          .slice(0, 10)
+        const mediaRows = []
+        for (const m of mediaTodo) {
+          try { if (await uploadMsgMedia(m)) mediaRows.push(msgRow(m)) }
+          catch (e) {
+            m.backup_media_tries = (m.backup_media_tries || 0) + 1
+            m.backup_media_next = Date.now() + Math.min(30 * 60 * 1000, 60000 * 2 ** Math.min(m.backup_media_tries, 5))
+          }
+        }
+        if (mediaRows.length) {
+          await backupFetch(b, '/api/backup/push', { method: 'POST',
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: mediaRows }) })
+          save()
+        }
+        stageDone(b, 'messages')
+      } catch (e) { stageErrors.push(stageFailed(b, 'messages', e)) }
     }
-    // profiles (avatar + about) so MultiWA Web shows real photo/about
-    try {
-      const profiles = []
-      for (const a of db.avatars) {
-        const acc = accById(a.account_id); if (!acc) continue
-        if (a.media_key && mediaExists(a.media_key) && a.backup_src !== a.media_key) {
-          const up = await backupFetch(b, '/api/backup/media?name=avatar.jpg&mime=image/jpeg',
-            { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(a.media_key)) })
-          a.backup_key = (await up.json()).key; a.backup_src = a.media_key; save()
+    if (wantMessages && stageDue(b, 'profiles', manual)) {
+      // Profiles (avatar + about) for MultiWA Web: only CHANGED ones,
+      // in chunks of 50, each avatar isolated. Old code re-pushed
+      // every profile every minute and one failing avatar upload
+      // aborted all of them, every minute ("profile backup failed").
+      try {
+        const changed = []
+        let avatarFails = 0
+        for (const a of db.avatars) {
+          const acc = accById(a.account_id); if (!acc) continue
+          const hash = crypto.createHash('sha256')
+            .update([acc.uuid, a.number, a.about || '', a.media_key || ''].join('|')).digest('hex')
+          if (a.profile_hash === hash) continue
+          if (a.media_key && mediaExists(a.media_key) && a.backup_src !== a.media_key &&
+              Date.now() >= (a.profile_next_try || 0)) {
+            try {
+              const up = await backupFetch(b, '/api/backup/media?name=avatar.jpg&mime=image/jpeg',
+                { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(a.media_key)) })
+              a.backup_key = (await up.json()).key; a.backup_src = a.media_key; a.profile_next_try = 0
+            } catch (e) {
+              avatarFails++
+              a.profile_next_try = Date.now() + 15 * 60 * 1000
+              logOnce('avatar-backup', `profile photo backup failed for one contact: ${backupErrText(e)} (about text still backed up)`)
+              // fall through: push about + previous avatar_key now
+            }
+          }
+          changed.push({ row: { account_name: acc.name, account_uid: acc.uuid, number: a.number,
+            about: a.about || '', avatar_key: a.backup_key || null }, a, hash })
         }
-        profiles.push({ account_name: acc.name, account_uid: acc.uuid, number: a.number, about: a.about || '', avatar_key: a.backup_key || null })
-      }
-      if (profiles.length) await backupFetch(b, '/api/backup/push', { method: 'POST',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: [], profiles }) })
-    } catch (e) { console.log('profile backup failed:', e.message) }
-    // pull anything this phone does not have (restore after reinstall)
-    for (let page = 0; page < 50; page++) {
-      const r = await backupFetch(b, `/api/backup/pull?after=${b.last_pull || 0}&limit=200`)
-      const j = await r.json()
-      if (!j.messages?.length) { b.last_pull = j.last_seq ?? b.last_pull; break }
-      for (const m of j.messages) {
-        const ownUid = m.uid.startsWith(b.device_id + ':')
-        const exists = db.messages.some((x) => x.backup_uid === m.uid ||
-          (ownUid && x.account_id === Number(m.uid.split(':')[1]) && x.id === Number(m.uid.split(':')[2])))
-        if (exists) continue
-        let acc = (m.account_uid && db.accounts.find((a) => a.uuid === m.account_uid)) ||
-          db.accounts.find((a) => a.name === m.account_name)
-        if (!acc) {
-          acc = { id: nextId('accounts'), uuid: /^[0-9a-f-]{36}$/i.test(m.account_uid || '') ? m.account_uid : newAccountUuid(),
-            name: m.account_name || 'MultiWA 1', status: 'offline', qr: null,
-            relay_seen: 0, command: null, created_at: Date.now(), hide_online: false, read_receipts: true, hide_double_tick: false }
-          db.accounts.push(acc)
+        for (let i = 0; i < changed.length; i += 50) {
+          const slice = changed.slice(i, i + 50)
+          await backupFetch(b, '/api/backup/push', { method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ messages: [], profiles: slice.map((x) => x.row) }) })
+          for (const x of slice) if (Date.now() >= (x.a.profile_next_try || 0)) x.a.profile_hash = x.hash
+          save()
         }
-        let mk = null
-        if (m.media_key && validMediaKey(m.media_key) && wantMedia(m)) {
-          try {
-            const mr = await backupFetch(b, '/api/backup/media/' + m.media_key)
-            mk = putMedia(Buffer.from(await mr.arrayBuffer()), m.media_name || 'file', m.media_mime || 'application/octet-stream')
-          } catch { /* media gone on server: restore the text without it */ }
-        }
-        db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: m.direction, number: m.number,
-          body: m.body || '', status: m.direction === 'out' ? (['delivered', 'read'].includes(m.status) ? m.status : 'sent') : 'received',
-          created_at: m.created_at, updated_at: m.updated_at || m.created_at, media_key: mk,
-          backup_media_key: validMediaKey(m.media_key) ? m.media_key : null, backup_uid: m.uid,
-          media_type: m.media_type, media_name: m.media_name, media_mime: m.media_mime,
-          reply_text: m.reply_text, reaction: m.reaction, my_reaction: m.my_reaction,
-          edited: m.edited, deleted: m.deleted, ptt: m.ptt, view_once: m.view_once, starred: m.starred,
-          sender: m.sender, sender_name: m.sender_name, wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null, read_at: m.created_at })
-        if (m.chat_name && m.number !== 'status') {
-          let c = db.chat_meta.find((x) => x.account_id === acc.id && x.number === m.number)
-          if (!c) { c = { account_id: acc.id, number: m.number }; db.chat_meta.push(c) }
-          if (!c.name) c.name = m.chat_name
-        }
-        pulled++
-      }
-      b.last_pull = j.last_seq; save()
-      if (j.messages.length < 200) break
+        if (changed.length) logOnce('profile-backup-ok',
+          `profile backup: ${changed.length} changed profile(s) pushed${avatarFails ? `, ${avatarFails} photo(s) retry later` : ''}`, 3600000)
+        stageDone(b, 'profiles')
+      } catch (e) { stageErrors.push(stageFailed(b, 'profiles', e)) }
     }
-    } // wantMessages
-    await pushSessions(b, manual)
+    if (wantMessages && stageDue(b, 'pull', manual)) {
+      try {
+        for (let page = 0; page < 50; page++) {
+          const r = await backupFetch(b, `/api/backup/pull?after=${b.last_pull || 0}&limit=200`)
+          const j = await r.json()
+          if (!j.messages?.length) { b.last_pull = j.last_seq ?? b.last_pull; break }
+          for (const m of j.messages) {
+            const ownUid = m.uid.startsWith(b.device_id + ':')
+            const exists = db.messages.some((x) => x.backup_uid === m.uid ||
+              (ownUid && x.account_id === Number(m.uid.split(':')[1]) && x.id === Number(m.uid.split(':')[2])))
+            if (exists) continue
+            // Reuse a same-name account instead of creating a duplicate
+            // row (duplicates later fight over the same session).
+            let acc = (m.account_uid && db.accounts.find((a) => a.uuid === m.account_uid)) ||
+              db.accounts.find((a) => a.name === m.account_name)
+            if (!acc) {
+              acc = { id: nextId('accounts'), uuid: /^[0-9a-f-]{36}$/i.test(m.account_uid || '') ? m.account_uid : newAccountUuid(),
+                name: m.account_name || 'MultiWA 1', status: 'offline', qr: null,
+                relay_seen: 0, command: null, created_at: Date.now(), hide_online: false, read_receipts: true, hide_double_tick: false }
+              db.accounts.push(acc)
+            }
+            let mk = null
+            if (m.media_key && validMediaKey(m.media_key) && wantMedia(m)) {
+              try {
+                const mr = await backupFetch(b, '/api/backup/media/' + m.media_key, { retries: 0 })
+                mk = putMedia(Buffer.from(await mr.arrayBuffer()), m.media_name || 'file', m.media_mime || 'application/octet-stream')
+              } catch { /* media gone on server: restore the text without it */ }
+            }
+            db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: m.direction, number: m.number,
+              body: m.body || '', status: m.direction === 'out' ? (['delivered', 'read'].includes(m.status) ? m.status : 'sent') : 'received',
+              created_at: m.created_at, updated_at: m.updated_at || m.created_at, media_key: mk,
+              backup_media_key: validMediaKey(m.media_key) ? m.media_key : null, backup_uid: m.uid,
+              media_type: m.media_type, media_name: m.media_name, media_mime: m.media_mime,
+              reply_text: m.reply_text, reaction: m.reaction, my_reaction: m.my_reaction,
+              edited: m.edited, deleted: m.deleted, ptt: m.ptt, view_once: m.view_once, starred: m.starred,
+              sender: m.sender, sender_name: m.sender_name, wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null, read_at: m.created_at })
+            if (m.chat_name && m.number !== 'status') {
+              let c = db.chat_meta.find((x) => x.account_id === acc.id && x.number === m.number)
+              if (!c) { c = { account_id: acc.id, number: m.number }; db.chat_meta.push(c) }
+              if (!c.name) c.name = m.chat_name
+            }
+            pulled++
+          }
+          b.last_pull = j.last_seq; save()
+          if (j.messages.length < 200) break
+        }
+        stageDone(b, 'pull')
+      } catch (e) { stageErrors.push(stageFailed(b, 'pull', e)) }
+    }
+    if (stageDue(b, 'session-push', manual)) {
+      try { await pushSessions(b, manual); stageDone(b, 'session-push') }
+      catch (e) { stageErrors.push(stageFailed(b, 'session-push', e)) }
+    }
+    if (stageErrors.length) {
+      b.last_error = stageErrors[0]; save()
+      return { ok: false, error: b.last_error, pushed, pulled, sessions_restored: sessionsRestored }
+    }
     b.last_ok = Date.now(); b.last_error = ''; b.fails = 0; b.next_try = 0; save()
     return { ok: true, pushed, pulled, sessions_restored: sessionsRestored }
-  } catch (e) {
-    b.fails = (b.fails || 0) + 1
-    b.next_try = Date.now() + Math.min(30 * 60 * 1000, 60000 * 2 ** Math.min(b.fails, 5))
-    b.last_error = e.message || String(e); save()
-    console.log('backup sync failed:', b.last_error)
-    return { ok: false, error: b.last_error, pushed, pulled }
   } finally { backupBusy = false }
 }
 setInterval(() => { const b = db.backup; if (b?.enabled && b.key) syncBackup().catch(() => {}) }, 60000)
@@ -1364,7 +1571,7 @@ let webOutboxBusy=false
 async function pollWebOutbox(){
   const b=backupCfg(); if(!b.key||webOutboxBusy) return; webOutboxBusy=true
   try{
-    const r=await backupFetch(b,'/api/backup/outbox'); const j=await r.json()
+    const r=await backupFetch(b,'/api/backup/outbox',{retries:0,timeoutMs:20000}); const j=await r.json()
     const done=[], failed=[]
     for(const o of (j.outbox||[])){
       const kind=o.kind||'text', pl=o.payload||{}
@@ -1417,13 +1624,13 @@ async function pollWebOutbox(){
           reply_id:q?.id||null,reply_wa_id:pl.reply_wa_id||null,reply_text:pl.reply_text||null})
         done.push(o.id)
       }catch(e){
-        console.log('web outbox item failed, will retry:',kind,e.message)
+        logOnce('web-outbox-item','web outbox item failed, will retry: '+kind+' '+backupErrText(e))
         if(ageMs>24*3600*1000) failed.push({id:o.id,error:e.message||'phone could not send this'})
       }
     }
     if(done.length||failed.length){ save(); await backupFetch(b,'/api/backup/outbox/done',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({ids:done,failed})}) }
-  }catch{} finally{webOutboxBusy=false}
+  }catch(e){ logOnce('web-outbox','web outbox poll failed: '+backupErrText(e)) } finally{webOutboxBusy=false}
 }
 setInterval(pollWebOutbox,10000)
 

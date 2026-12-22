@@ -4,6 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
+  DEFAULT_CONNECTION_CONFIG,
   Browsers,
   downloadMediaMessage,
   normalizeMessageContent,
@@ -12,10 +13,9 @@ import pino from 'pino'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
 
-// Baileys can throw async errors (e.g. 428 "Connection Closed") while a socket is reconnecting.
-// Log them instead of crashing the whole relay.
-process.on('unhandledRejection', (e) => console.log('unhandled:', e?.message || e))
-process.on('uncaughtException', (e) => console.log('uncaught:', e?.message || e))
+// Baileys can throw async errors (e.g. 428 "Connection Closed") while a
+// socket is reconnecting. main.js already logs unhandled/uncaught once;
+// registering a second handler here printed every such error twice.
 
 const WORKER_URL = (process.env.WORKER_URL || 'http://127.0.0.1:18765').replace(/\/$/, '')
 const RELAY_KEY = process.env.RELAY_KEY || '' // per-install secret from main.js, never a fixed key
@@ -36,6 +36,20 @@ function rememberMessage(m) {
   if (recentMessages.size > 500) recentMessages.delete(recentMessages.keys().next().value)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// Rate-limited log: the same failure repeating every few seconds (sync
+// error, QR rotation, version fetch) buried the useful lines in the
+// owner's Log. First occurrence prints, repeats inside the window are
+// counted and summarised once when the window passes.
+const logOnceState = new Map()
+function logOnce(key, msg, windowMs = 60000) {
+  const nowMs = Date.now()
+  const st = logOnceState.get(key)
+  if (!st || nowMs - st.at >= windowMs) {
+    if (st?.suppressed) console.log(`${msg} (repeated ${st.suppressed} more times)`)
+    else console.log(msg)
+    logOnceState.set(key, { at: nowMs, suppressed: 0 })
+  } else st.suppressed++
+}
 const AUTH_ROOT = process.env.AUTH_DIR || 'auth'
 const authDir = (id) => `${AUTH_ROOT}/${id}`
 
@@ -285,50 +299,122 @@ async function applyPresence(id, s) {
     }
   }
 }
-let versionCache = { at: 0, version: undefined }
+// ---- WhatsApp version handling (428 root cause) ----
+// Old bug: fetchLatest* never throw on failure, they return
+// {version: <bundled>, isLatest:false}. The old code cached that bundled
+// version as if fresh for 6 hours, so one failed/timed-out fetch pinned
+// every reconnect to a stale version and WhatsApp closed each connect
+// with 428, with no refetch attempt for hours. Now: only a live
+// isLatest version is cached (and persisted to disk so an app restart
+// keeps it); a failed fetch falls back to the NEWER of last-known-good
+// and bundled, and retries with its own backoff instead of blocking
+// every start for 2x8s. Concurrent account starts share one fetch.
+const BUNDLED_VERSION = Array.isArray(DEFAULT_CONNECTION_CONFIG?.version)
+  ? DEFAULT_CONNECTION_CONFIG.version : undefined
+const VERSION_FILE = `${DATA_DIR}/wa-version.json`
+function cmpVersion(a, b) {
+  if (!Array.isArray(a)) return -1
+  if (!Array.isArray(b)) return 1
+  for (let i = 0; i < 3; i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d }
+  return 0
+}
+const newerVersion = (a, b) => (cmpVersion(a, b) >= 0 ? a : b)
+let versionCache = { at: 0, version: undefined, source: '' }
+try {
+  const j = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'))
+  if (Array.isArray(j.version)) versionCache = { at: Number(j.at) || 0, version: j.version, source: 'saved' }
+} catch {}
+let versionInFlight = null, versionNextTry = 0, versionFails = 0, versionInvalidatedAt = 0
+function bestKnownVersion() { return newerVersion(versionCache.version, BUNDLED_VERSION) }
+function invalidateVersionCache(why) {
+  // A 428 close can mean the cached version went stale. Drop its
+  // freshness (keep it as fallback) so the next start refetches, but
+  // at most once per 10 minutes so a network-caused 428 loop cannot
+  // turn into a version-fetch loop.
+  if (Date.now() - versionInvalidatedAt < 10 * 60 * 1000) return
+  versionInvalidatedAt = Date.now()
+  versionCache = { ...versionCache, at: 0 }
+  versionNextTry = 0
+  logOnce('version-invalidate', `WA version cache invalidated (${why}) - will refetch`, 10 * 60 * 1000)
+}
 async function fetchVersion() {
-  if (Date.now() - versionCache.at < 6 * 3600 * 1000) return versionCache.version
-  // Android Agent lesson: fetchLatestBaileysVersion has NO timeout; if DNS/TLS
-  // stalls on the phone, startSession hung forever, session stayed "offline"
-  // and no QR ever appeared (sync loop never retries an existing session).
-  // Prefer live WA Web revision, 8s cap each, fall back to built-in version.
-  let version
-  for (const [label, fn] of [['WA Web', fetchLatestWaWebVersion], ['Baileys', fetchLatestBaileysVersion]]) {
-    if (typeof fn !== 'function') continue
-    try {
-      const r = await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timed out after 8s')), 8000))])
-      if (r?.version && r.isLatest) { console.log(`WA version ${r.version.join('.')} (${label})`); versionCache = { at: Date.now(), version: r.version }; return r.version }
-      if (r?.version && !version) version = r.version
-    } catch (e) { console.log(`${label} version fetch failed: ${e.message}`) }
-  }
-  // Do NOT cache a failed fetch for 6h: the bundled version goes stale and
-  // WhatsApp then closes every connect with 428. Retry next connect.
-  if (version) versionCache = { at: Date.now(), version }
-  else console.log('WA version fetch failed - using bundled version this time, will retry')
-  return version
+  if (versionCache.version && Date.now() - versionCache.at < 6 * 3600 * 1000)
+    return bestKnownVersion()
+  if (Date.now() < versionNextTry) return bestKnownVersion()
+  if (versionInFlight) return versionInFlight
+  versionInFlight = (async () => {
+    // Both sources in parallel with a hard cap each: sequential 8s+8s
+    // stalls delayed every socket start (and every QR) on a bad network.
+    const attempt = async (label, fn) => {
+      if (typeof fn !== 'function') return null
+      const r = await Promise.race([fn(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timed out after 6s')), 6000))])
+      if (r?.version && r.isLatest) return { label, version: r.version }
+      throw new Error(r?.error?.message || 'not latest')
+    }
+    const results = await Promise.allSettled([
+      attempt('WA Web', fetchLatestWaWebVersion),
+      attempt('Baileys', fetchLatestBaileysVersion),
+    ])
+    const good = results.filter((r) => r.status === 'fulfilled' && r.value)
+      .map((r) => r.value).sort((x, y) => cmpVersion(y.version, x.version))[0]
+    if (good) {
+      const changed = cmpVersion(good.version, versionCache.version) !== 0
+      versionCache = { at: Date.now(), version: good.version, source: good.label }
+      versionFails = 0; versionNextTry = 0
+      try { fs.writeFileSync(VERSION_FILE + '.tmp', JSON.stringify(versionCache))
+        fs.renameSync(VERSION_FILE + '.tmp', VERSION_FILE) } catch {}
+      if (changed) console.log(`WA version ${good.version.join('.')} (${good.label})`)
+      return bestKnownVersion()
+    }
+    versionFails++
+    versionNextTry = Date.now() + Math.min(10 * 60 * 1000, 60000 * 2 ** Math.min(versionFails - 1, 4))
+    const why = results.map((r) => r.status === 'rejected' ? r.reason?.message : '').filter(Boolean).join('; ')
+    const fallback = bestKnownVersion()
+    logOnce('version-fetch-fail',
+      `WA version fetch failed (${why || 'unknown'}) - using ${fallback ? fallback.join('.') : 'bundled'} ` +
+      `(${versionCache.version ? 'last known good' : 'bundled'}), retry in ${Math.round((versionNextTry - Date.now()) / 1000)}s`,
+      5 * 60 * 1000)
+    return fallback
+  })().finally(() => { versionInFlight = null })
+  return versionInFlight
 }
 // Reconnect pacing: exponential backoff with jitter, capped at 5 minutes.
 // A fixed 3-second retry forever hammers WhatsApp (ban risk), drains the
-// battery, and fights any other session that replaced this one.
+// battery, and fights any other session that replaced this one. Every
+// code path grows with attempts: a repeated 515/428 must not retry at
+// 800ms/3s forever just because the first one was harmless.
 function reconnectDelay(s, code) {
   if (s.forceDelay) { const d = s.forceDelay; s.forceDelay = 0; return d }
-  if (s.manualRestart) return 1000
-  if (code === DisconnectReason.restartRequired) return 800 // normal after QR scan
-  if (code === DisconnectReason.forbidden) return 10 * 60 * 1000 // restricted: back right off
+  const att = Math.min(s.attempts || 0, 8)
+  const jitter = (base) => Math.round(base * (0.75 + Math.random() * 0.5))
+  if (s.manualRestart) { s.manualRestart = false; return 1000 }
+  if (code === DisconnectReason.restartRequired && att < 2) return 800 // normal after QR scan
+  if (code === DisconnectReason.forbidden) return jitter(10 * 60 * 1000) // restricted: back right off
   // 440 conflict: another copy of this session is connected. Never wipe
   // auth for this, and back off harder each time instead of fighting it.
-  if (code === DisconnectReason.connectionReplaced) return Math.min(15 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(s.attempts || 0, 3))
-  const base = Math.min(5 * 60 * 1000, 3000 * 2 ** Math.min(s.attempts || 0, 7))
-  return Math.round(base * (0.75 + Math.random() * 0.5))
+  if (code === DisconnectReason.connectionReplaced)
+    return jitter(Math.min(15 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(att, 3)))
+  if (code === 428) return jitter(Math.min(5 * 60 * 1000, 5000 * 2 ** att))
+  return jitter(Math.min(5 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
 }
-function scheduleReconnect(id, s, code) {
-  if (s.stopped) { s.status = 'offline'; return }
+function scheduleReconnect(id, s, code, opts = {}) {
+  if (s.stopped || s.paused) { if (s.stopped) s.status = 'offline'; return false }
+  // One pending reconnect per account: watchdog + close handler + a
+  // command racing each other used to clear/reschedule the timer and
+  // inflate attempts, then start overlapping sockets.
+  if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
   const delay = reconnectDelay(s, code)
   s.attempts = (s.attempts || 0) + 1
-  s.error = (s.error ? s.error + ' - ' : '') + `auto-reconnect in ${Math.round(delay / 1000)}s`
+  s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
+    `auto-reconnect in ${Math.round(delay / 1000)}s`
   console.log(`[${id}] reconnect in ${Math.round(delay / 1000)}s (attempt ${s.attempts})`)
-  s.reconnectTimer = setTimeout(() => { s.reconnectTimer = null; s.manualRestart = false; startSession(id, s.name) }, delay)
+  s.reconnectTimer = setTimeout(() => {
+    s.reconnectTimer = null
+    startSession(id, s.name, { fromTimer: true }).catch((e) => logOnce('start-' + id, `[${id}] start error: ${e.message}`))
+  }, delay)
+  return true
 }
 
 async function startSession(id, name, opts = {}) {
@@ -349,6 +435,18 @@ async function startSession(id, name, opts = {}) {
   if (opts.hideDoubleTick !== undefined) s.hideDoubleTick = !!opts.hideDoubleTick
   if (s.paused) { s.status = 'paused'; return } // restore in progress: do not touch auth folder
   if (s.starting) return
+  // Single-socket guard (duplicate socket/QR root cause): `starting`
+  // clears as soon as the socket object exists, so any later duplicate
+  // start call (sync loop, watchdog, command, timer race) used to end
+  // the live socket and create a second one - a fresh QR, a 440/428
+  // fight, and creds churn. A live socket in online/qr/connecting is
+  // left alone; only an explicit force (restart/logout paths end the
+  // socket first) or the reconnect timer may start a new one. A
+  // pending reconnect timer also means "already handled".
+  if (!opts.force && !opts.fromTimer) {
+    if (s.sock && ['online', 'qr', 'connecting'].includes(s.status)) return
+    if (s.reconnectTimer) return
+  }
   // Generation token: every start/stop/pause bumps it; handlers and
   // in-flight starts from an older generation must never touch state,
   // so two sockets for one account can never be live together.
@@ -385,7 +483,7 @@ async function startSession(id, name, opts = {}) {
     try { fs.writeFileSync(identityMarker, 'android\n') } catch {}
   }
   s.androidIdentity = androidIdentity
-  console.log(`[${id}] companion identity: ${androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`)
+  logOnce(`identity-${id}-${androidIdentity}`, `[${id}] companion identity: ${androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`, 3600000)
   const sock = makeWASocket({
     ...(version ? { version } : {}),
     auth: state,
@@ -401,7 +499,8 @@ async function startSession(id, name, opts = {}) {
     connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock
-  console.log(`[${id}] socket created - waiting for QR`)
+  s.qrCount = 0; s.versionUsed = version || BUNDLED_VERSION
+  console.log(`[${id}] socket created - ${registered ? 'reconnecting saved session (no QR needed)' : 'waiting for QR/pairing'}`)
 
   // creds.update -> save, then tell the local server (debounced) so the
   // encrypted session backup is refreshed within seconds, not up to
@@ -412,7 +511,7 @@ async function startSession(id, name, opts = {}) {
   // over a just-restored auth folder.
   sock.ev.on('creds.update', () => {
     if (s.sock !== sock || s.paused || s.generation !== gen) return
-    saveCreds()
+    Promise.resolve(saveCreds()).catch((e) => logOnce('creds-save-' + id, `[${id}] creds save failed: ${e.message}`))
     if (!state.creds?.me?.id) return
     const nowMs = Date.now()
     if (nowMs - (s.lastCredsNotify || 0) < 15000) {
@@ -428,9 +527,28 @@ async function startSession(id, name, opts = {}) {
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (s.sock !== sock || s.generation !== gen) return // old socket
-    if (qr) { s.status = 'qr'; s.qr = qr; if (!s.logoutNotice) s.error = ''; console.log(`[${id}] QR ready`) }
+    if (qr) {
+      s.status = 'qr'; s.qr = qr; if (!s.logoutNotice) s.error = ''
+      s.qrCount = (s.qrCount || 0) + 1
+      // QR rotates every ~20-60s while unscanned: log the first only,
+      // and after ~12 rotations (several minutes, nobody scanning) stop
+      // minting QRs and back off instead of churning forever.
+      if (s.qrCount === 1) console.log(`[${id}] QR ready - scan it or use phone-number login`)
+      if (s.qrCount >= 12) {
+        console.log(`[${id}] QR not scanned after ${s.qrCount} rotations - pausing QR, will retry in 5 min (or tap restart)`)
+        s.qrCount = 0; s.qr = null; s.status = 'connecting'
+        s.error = 'QR code expired (not scanned). Tap restart on this account to get a fresh QR.'
+        s.forceDelay = 5 * 60 * 1000
+        const old = s.sock; s.sock = null
+        s.generation = (s.generation || 0) + 1
+        try { old?.end(undefined) } catch {}
+        scheduleReconnect(id, s, undefined, { force: true })
+      }
+    }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
+      s.status = 'online'; s.qr = null; s.qrCount = 0; s.consecutive428 = 0; s.loggingOut = false
+      s.meId = sock.user?.id || s.meId || ''
+      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
       // Restored session: upload a fresh batch of pre-keys so peers never
       // reuse pre-keys the pre-restore session may already have consumed.
       try {
@@ -456,8 +574,16 @@ async function startSession(id, name, opts = {}) {
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
       const detail = 'code ' + code + (lastDisconnect?.error?.message ? ': ' + lastDisconnect.error.message : '')
-      console.log(`[${id}] connection closed - ${detail}`)
+      logOnce(`close-${id}-${code}`, `[${id}] connection closed - ${detail}`, 120000)
+      // Drop the dead socket reference: leaving it set made the
+      // single-socket guard (and status reporting) treat a closed
+      // socket as live, and later starts ended/replaced it racily.
+      if (s.sock === sock) s.sock = null
       s.status = 'connecting'; s.qr = null; s.error = detail; s.connectingSince = Date.now()
+      if (code === 428) {
+        s.consecutive428 = (s.consecutive428 || 0) + 1
+        if (s.consecutive428 >= 2) invalidateVersionCache('repeated 428')
+      } else if (code !== undefined) s.consecutive428 = 0
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
       if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
@@ -470,8 +596,8 @@ async function startSession(id, name, opts = {}) {
         // (Normal disconnects 440/515/network never wipe auth.)
         console.log(`[${id}] logged out by WhatsApp (401) - session invalid, re-link required`)
         s.error = 'WhatsApp logged this device out. Scan the QR code or use phone-number login to link again.'
-        s.logoutNotice = true
-        relayQueued('/api/relay/logged-out', { account: Number(id) })
+        if (!s.logoutNotice) relayQueued('/api/relay/logged-out', { account: Number(id) })
+        s.logoutNotice = true; s.loggingOut = false
         fs.rmSync(authDir(id), { recursive: true, force: true })
         s.appliedHide = false
         // Clean re-link state, not a tight loop: first 401 -> fresh QR
@@ -530,7 +656,7 @@ async function startSession(id, name, opts = {}) {
     for (let i = 0; i < out.length; i += 500) {
       await relayQueued('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) })
     }
-    if (out.length) console.log(`[${id}] contacts synced: ${out.length}`)
+    if (out.length) logOnce('contacts-' + id, `[${id}] contacts synced: ${out.length}`, 300000)
   }
   sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
     if (s.sock !== sock || s.generation !== gen) return
@@ -544,8 +670,8 @@ async function startSession(id, name, opts = {}) {
       processUpsert(messages, 'append')
     }
   })
-  sock.ev.on('contacts.upsert', (contacts) => { pushContacts(contacts).catch(() => {}) })
-  sock.ev.on('contacts.update', (contacts) => { pushContacts(contacts).catch(() => {}) })
+  sock.ev.on('contacts.upsert', (contacts) => { if (s.sock === sock && s.generation === gen) pushContacts(contacts).catch(() => {}) })
+  sock.ev.on('contacts.update', (contacts) => { if (s.sock === sock && s.generation === gen) pushContacts(contacts).catch(() => {}) })
 
   // incoming call notice only (no calling support): show in chat
   sock.ev.on('call', async (calls) => {
@@ -571,7 +697,9 @@ async function startSession(id, name, opts = {}) {
     for (const m of messages) {
       // Log EVERY incoming envelope shape (no body) so a missing message can
       // be traced from the owner's Log instead of guessing.
-      console.log(`[${id}] upsert type=${type} fromMe=${!!m.key?.fromMe} jid=${String(m.key?.remoteJid || '').split('@')[1] || '?'} keys=${m.message ? Object.keys(m.message).join(',') : 'NONE'} stub=${m.messageStubType || ''} stubParams=${(m.messageStubParameters || []).join('|')} isViewOnce=${!!m.key?.isViewOnce}`)
+      if (!m.message || m.key?.isViewOnce)
+        logOnce(`upsert-${id}-${m.message ? 'vo' : 'empty'}`,
+          `[${id}] upsert type=${type} keys=${m.message ? Object.keys(m.message).join(',') : 'NONE'} isViewOnce=${!!m.key?.isViewOnce}`)
       rememberMessage(m)
       if (!m.message) {
         // Empty view-once envelope: WhatsApp withheld the media from this
@@ -730,7 +858,7 @@ async function startSession(id, name, opts = {}) {
             return
           }
         }
-        console.log(`[${id}] ${isStatus ? 'status' : isGroup ? 'group ' + (payload.chat_name || '') : from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
+        logOnce(`incoming-${id}`, `[${id}] incoming ${isStatus ? 'status' : isGroup ? 'group' : 'chat'}${payload.media_type ? ' [' + payload.media_type + ']' : ''}${payload.view_once ? ' [view-once]' : ''}`, 300000)
         await relayQueued('/api/relay/incoming', payload)
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
@@ -802,10 +930,17 @@ async function stopSession(id) {
   s.generation = (s.generation || 0) + 1
   if (s.groupTimer) clearInterval(s.groupTimer)
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
-  try { await s.sock?.logout() } catch {} // unlinks the device from the phone
+  // Never logout() a duplicate copy: if another live account holds the
+  // same WhatsApp identity, logging this copy out unlinks the real
+  // session too (the "2-5 removed" log, then the main account died).
+  const myId = s.meId || s.sock?.user?.id || ''
+  const dupLive = myId && [...sessions.entries()].some(([oid, os]) =>
+    oid !== id && !os.stopped && (os.meId || os.sock?.user?.id || '') === myId)
+  if (dupLive) { try { s.sock?.end(undefined) } catch {} }
+  else { try { await s.sock?.logout() } catch {} } // unlinks the device from the phone
   fs.rmSync(authDir(id), { recursive: true, force: true })
   sessions.delete(id)
-  console.log(`[${id}] removed`)
+  console.log(`[${id}] removed${dupLive ? ' (duplicate copy - real session kept linked)' : ''}`)
 }
 
 async function doCommand(c) {
@@ -1059,26 +1194,57 @@ while (true) {
     // re-links itself, no QR needed. QR state is left alone (waiting
     // for the owner to scan is not stuck).
     for (const [id, s] of sessions) {
-      if (s.status === 'connecting' && s.sock && !s.reconnectTimer && !s.stopped &&
+      if (s.status === 'connecting' && s.sock && !s.reconnectTimer && !s.stopped && !s.paused && !s.starting &&
           s.connectingSince && Date.now() - s.connectingSince > 90000) {
         console.log(`[${id}] connecting for over 90s with no answer - restarting socket`)
         s.error = 'Connection timed out'
         s.generation = (s.generation || 0) + 1
         const old = s.sock; s.sock = null
         try { old.end(undefined) } catch {}
-        scheduleReconnect(id, s, undefined)
+        scheduleReconnect(id, s, undefined, { force: true })
       }
     }
     const states = {}
-    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', me: s.sock?.user?.id || null }
+    for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', me: s.sock?.user?.id || s.meId || null }
 
     const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states,
       active: { jobs: [...activeJobs], actions: [...activeActions], commands: [...activeCommands] } })
     const wanted = new Set(accounts.map((a) => String(a.id)))
+    // Duplicate-identity guard: two account rows holding the same
+    // WhatsApp session (restore/message-pull duplicates) must never
+    // both connect - they fight (440), then WhatsApp logs the device
+    // out (401). Only the first row gets a socket; the copy is held
+    // paused with a clear error until the owner deletes it.
+    const identityOwner = new Map()
+    for (const a of accounts) if (a.me_id && !identityOwner.has(a.me_id)) identityOwner.set(a.me_id, String(a.id))
 
     for (const a of accounts) {
       const id = String(a.id)
       const s = sessions.get(id)
+      if (s) s.missingSince = 0
+      const dupOf = a.me_id && identityOwner.get(a.me_id) !== id ? identityOwner.get(a.me_id) : null
+      if (dupOf && a.command !== 'pause') {
+        if (!s) sessions.set(id, { sock: null, status: 'paused', qr: null, stopped: false, paused: true,
+          duplicateOf: dupOf, name: a.name, hideOnline: !!a.hide_online, hideLastSeen: !!a.hide_last_seen,
+          keepViewOnce: a.keep_view_once !== false, readReceipts: a.read_receipts !== false,
+          hideDoubleTick: !!a.hide_double_tick, attempts: 0, appliedHide: '00', logoutCount: 0,
+          error: 'Duplicate copy of another account on this phone - delete this copy. The original stays linked.' })
+        else if (!s.duplicateOf) {
+          s.duplicateOf = dupOf; s.paused = true; s.status = 'paused'; s.qr = null
+          s.error = 'Duplicate copy of another account on this phone - delete this copy. The original stays linked.'
+          s.generation = (s.generation || 0) + 1
+          if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
+          if (s.sock) { const oldSock = s.sock; s.sock = null; try { oldSock.end(undefined) } catch {} }
+        }
+        logOnce('dup-account-' + id, `[${id}] duplicate of account ${dupOf} (same WhatsApp identity) - socket held, delete this copy`, 3600000)
+        continue
+      }
+      if (s?.duplicateOf && !dupOf) {
+        // The original was deleted: this copy is now the only holder
+        // of the identity, so let it connect again.
+        s.duplicateOf = null; s.paused = false; s.status = 'connecting'; s.error = ''
+        scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
+      }
       if (!s) {
         // A brand-new account may already carry a command (pause during
         // restore): create the session, then fall through to apply it
@@ -1099,16 +1265,34 @@ while (true) {
       s.keepViewOnce = a.keep_view_once !== false
       if (s.hideOnline !== hide || s.hideLastSeen !== hideSeen || s.hideDoubleTick !== hideTick) { s.hideOnline = hide; s.hideLastSeen = hideSeen; s.hideDoubleTick = hideTick; applyPresence(id, s) }
       s.readReceipts = a.read_receipts !== false
-      if (a.command === 'logout') {
-        s.generation = (s.generation || 0) + 1
-        if (s.status === 'online' && s.sock) s.sock.logout().catch(() => {}) // close handler wipes auth, fresh QR
-        else {
+      if (a.command === 'logout' && !s.loggingOut) {
+        // Do NOT bump generation here: the old code did, so the close
+        // handler ignored the logout close, auth was never wiped and
+        // no fresh QR ever came - the account sat dead "online".
+        s.loggingOut = true
+        if (s.status === 'online' && s.sock) {
+          const sockAtLogout = s.sock
+          sockAtLogout.logout().catch(() => {}) // close handler wipes auth, fresh QR
+          // Fallback if WhatsApp never answers the logout:
+          setTimeout(() => {
+            if (s.sock !== sockAtLogout || !s.loggingOut) return
+            s.loggingOut = false; s.generation = (s.generation || 0) + 1
+            try { sockAtLogout.end(undefined) } catch {}
+            s.sock = null
+            fs.rmSync(authDir(id), { recursive: true, force: true })
+            s.attempts = 0; s.appliedHide = false; s.manualRestart = true; s.status = 'connecting'
+            scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
+          }, 10000)
+        } else {
           // Offline/QR state: logout() would silently do nothing and the
           // command would be lost. Wipe the dead session and re-link.
+          s.loggingOut = false
+          s.generation = (s.generation || 0) + 1
           try { s.sock?.end(undefined) } catch {}
+          s.sock = null
           fs.rmSync(authDir(id), { recursive: true, force: true })
-          s.attempts = 0; s.appliedHide = false; s.manualRestart = true
-          scheduleReconnect(id, s, DisconnectReason.restartRequired)
+          s.attempts = 0; s.appliedHide = false; s.manualRestart = true; s.status = 'connecting'
+          scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
         }
       }
       if (a.command === 'pause') {
@@ -1124,12 +1308,30 @@ while (true) {
       if (a.command === 'restart') {
         const wasPaused = s.paused
         s.paused = false
-        s.manualRestart = true; s.attempts = 0
-        if (wasPaused || !s.sock) scheduleReconnect(id, s, DisconnectReason.restartRequired)
-        else { try { s.sock.end(new Error('restart')) } catch {} } // close handler reconnects fast
+        s.manualRestart = true; s.attempts = 0; s.qrCount = 0
+        if (wasPaused || !s.sock) scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
+        else {
+          const sockAtRestart = s.sock
+          s.status = 'connecting'; s.connectingSince = Date.now()
+          try { sockAtRestart.end(new Error('restart')) } catch {} // close handler reconnects fast
+          setTimeout(() => { // no close event came: force the reconnect
+            if (s.sock !== sockAtRestart) return
+            s.sock = null; s.generation = (s.generation || 0) + 1
+            scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
+          }, 10000)
+        }
       }
     }
-    for (const id of [...sessions.keys()]) if (!wanted.has(id)) await stopSession(id)
+    // Grace period before removing a session: one sync response with a
+    // missing/empty account list (db save race, restore swap) must not
+    // logout+wipe live sessions. Only an account missing for >15s of
+    // consecutive syncs is really deleted.
+    for (const id of [...sessions.keys()]) {
+      if (wanted.has(id)) continue
+      const s = sessions.get(id)
+      if (!s.missingSince) { s.missingSince = Date.now(); continue }
+      if (Date.now() - s.missingSince > 15000) await stopSession(id)
+    }
 
     for (const w of watch || []) {
       const s = sessions.get(String(w.account_id))
@@ -1139,7 +1341,7 @@ while (true) {
       s.sock.presenceSubscribe(toJid(w.number)).catch(() => {})
     }
 
-    refreshAvatars().catch((e) => console.log('avatar error:', e.message))
+    refreshAvatars().catch((e) => logOnce('avatar-error', 'avatar error: ' + e.message, 300000))
 
     // One batch at a time per kind: the sync loop ticks every 3s, and
     // overlapping batches used to double the effective send rate and
@@ -1226,7 +1428,7 @@ while (true) {
       })().catch(() => {}).finally(() => sendingAccounts.delete(accId))
     }
   } catch (e) {
-    console.log('sync error:', e.message)
+    logOnce('relay-sync-error', 'sync error: ' + e.message)
   }
   await sleep(3000)
 }
