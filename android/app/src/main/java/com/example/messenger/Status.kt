@@ -110,7 +110,8 @@ private fun parseStatus(j: JSONObject): StatusItem {
 // ------------------------------------------------------------------ the Status tab
 
 @Composable
-fun StatusScreen(url: String, key: String, account: Int, accountName: String = "") {
+fun StatusScreen(url: String, key: String, account: Int, accountName: String = "",
+    onProfile: (number: String, name: String, avatar: String) -> Unit = { _, _, _ -> }) {
     val scope = rememberCoroutineScope()
     var items by remember(account) { mutableStateOf(listOf<StatusItem>()) }
     var error by remember { mutableStateOf("") }
@@ -217,7 +218,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                 }
             }
             items(recent, key = { "r" + it.first().sender }) { list ->
-                StatusRow(list, url, key, viewed = false) { openStatus(list) }
+                StatusRow(list, url, key, viewed = false, onProfile = onProfile) { openStatus(list) }
             }
             if (viewed.isNotEmpty()) {
                 item {
@@ -226,7 +227,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
                 items(viewed, key = { "v" + it.first().sender }) { list ->
-                    StatusRow(list, url, key, viewed = true) { openStatus(list) }
+                    StatusRow(list, url, key, viewed = true, onProfile = onProfile) { openStatus(list) }
                 }
             }
         }
@@ -263,14 +264,17 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
 }
 
 @Composable
-private fun StatusRow(list: List<StatusItem>, url: String, key: String, viewed: Boolean, onClick: () -> Unit) {
+private fun StatusRow(list: List<StatusItem>, url: String, key: String, viewed: Boolean,
+    onProfile: (String, String, String) -> Unit = { _, _, _ -> }, onClick: () -> Unit) {
     val first = list.last()
     Row(
         Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.border(2.5.dp, if (viewed) MaterialTheme.colorScheme.outlineVariant else WaGreen, CircleShape).padding(3.dp)) {
-            Avatar(first.sender, first.avatar, url, key, 48.dp, initials = initialsOf(first.title.removePrefix("+")))
+            Avatar(first.sender, first.avatar, url, key, 48.dp, initials = initialsOf(first.title.removePrefix("+")),
+                onClick = if (!first.mine && first.sender.isNotBlank())
+                    ({ onProfile(first.sender, first.title, first.avatar) }) else null)
         }
         Spacer(Modifier.width(14.dp))
         Column {

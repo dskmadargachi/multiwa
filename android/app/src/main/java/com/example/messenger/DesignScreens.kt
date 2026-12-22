@@ -261,7 +261,7 @@ fun ContactInfoScreen(
             DesignHeader("Contact info", accountName = accountName, onAccount = onAccount, onBack = onBack)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Avatar(number, avatar, url, key, size = 96.dp, initials = initialsOf(title))
+                Avatar(number, avatar, url, key, size = 96.dp, initials = initialsOf(title), openFullOnTap = true)
                 Spacer(Modifier.height(12.dp))
                 Text(title, style = MaterialTheme.typography.headlineLarge)
                 Text(prettyNumber(number), fontFamily = FontFamily.Monospace, fontSize = 13.sp,

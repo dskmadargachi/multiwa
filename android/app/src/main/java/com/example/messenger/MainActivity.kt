@@ -978,7 +978,11 @@ fun Composer(
 }
 
 @Composable
-fun Avatar(number: String, avatarKey: String, url: String, key: String, size: androidx.compose.ui.unit.Dp = 44.dp, initials: String = number.takeLast(2)) {
+fun Avatar(number: String, avatarKey: String, url: String, key: String, size: androidx.compose.ui.unit.Dp = 44.dp, initials: String = number.takeLast(2),
+    onClick: (() -> Unit)? = null, openFullOnTap: Boolean = false) {
+    // WhatsApp rule (Rajesh): avatar tap opens the profile page, never the
+    // big picture directly. Only the profile page's own picture
+    // (openFullOnTap) opens the full photo. No onClick = row handles tap.
     var bmp by remember(avatarKey) { mutableStateOf(if (avatarKey.isEmpty()) null else imageCache.get("av:" + avatarKey)) }
     LaunchedEffect(avatarKey) {
         if (avatarKey.isNotEmpty() && bmp == null) {
@@ -998,14 +1002,15 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
             b.asImageBitmap(), contentDescription = "Profile picture",
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape)
-                .clickable(enabled = avatarKey.isNotEmpty()) { showFull = true }
+                .then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
+                      else if (onClick != null) Modifier.clickable { onClick() } else Modifier)
         )
     } else {
         val (bg, fg) = avatarColors(number)
         Box(
             Modifier.size(size).clip(CircleShape).background(
                 Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))
-            ),
+            ).then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
             contentAlignment = Alignment.Center
         ) {
             if (isGroup(number)) {
@@ -1020,7 +1025,7 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -> Unit) {
+fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () -> Unit = {}, onClick: () -> Unit) {
     val unread = c.unread > 0
     Row(
         Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong)
@@ -1028,7 +1033,8 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onClick: () -
         verticalAlignment = Alignment.CenterVertically
     ) {
         Avatar(c.number, c.avatar, url, key, size = 48.dp,
-            initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2))
+            initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2),
+            onClick = onAvatar)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2028,7 +2034,7 @@ fun MessengerScreen() {
     var showMsgSearch by remember { mutableStateOf(false) }
     var showContacts by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
-    var showContactInfo by remember { mutableStateOf(false) }
+    var contactInfoTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) } // number, name, avatar
     var showGroups by remember { mutableStateOf(false) }
     var archivedOpen by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(PinLock.isSet(ctx)) }
@@ -2344,10 +2350,12 @@ fun MessengerScreen() {
                         openNumber = null; newChat = false; attUri = null; attName = ""; msgs = emptyList(); tick++
                     }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats", tint = topBarText()) }
                     Avatar(openNumber!!, threadAvatar, url, key, 40.dp,
-                        initials = if (threadName.isNotBlank()) initialsOf(threadName) else if (isGroup(openNumber!!)) "G" else openNumber!!.takeLast(2))
+                        initials = if (threadName.isNotBlank()) initialsOf(threadName) else if (isGroup(openNumber!!)) "G" else openNumber!!.takeLast(2),
+                        onClick = { if (isGroup(openNumber!!)) showGroupInfo = true
+                            else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) })
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f).clickable {
-                        if (isGroup(openNumber!!)) showGroupInfo = true else showContactInfo = true
+                        if (isGroup(openNumber!!)) showGroupInfo = true else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar)
                     }) {
                         Text(convTitle(openNumber!!, threadName), color = topBarText(),
                             style = MaterialTheme.typography.headlineMedium,
@@ -2374,7 +2382,7 @@ fun MessengerScreen() {
                                 DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },
                                     leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
                             } else {
-                                DropdownMenuItem(text = { Text("Contact info") }, onClick = { menuOpen = false; showContactInfo = true },
+                                DropdownMenuItem(text = { Text("Contact info") }, onClick = { menuOpen = false; contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
                                 DropdownMenuItem(text = { Text("Block contact") }, onClick = {
                                     menuOpen = false
@@ -2542,7 +2550,8 @@ fun MessengerScreen() {
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!inThread && tab == 1 && cur != null) {
-                    StatusScreen(url, key, sel, accountName = cur.name)
+                    StatusScreen(url, key, sel, accountName = cur.name,
+                        onProfile = { num, name, av -> contactInfoTarget = Triple(num, name, av) })
                 } else if (!inThread && tab == 2) {
                     // Settings must work even with no account added.
                     BackupDialog(url, key, accountName = cur?.name ?: "", accountNumber = cur?.number ?: "",
@@ -2636,7 +2645,9 @@ fun MessengerScreen() {
                         } else {
                             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
                                 items(shownConvs, key = { it.number }) { c ->
-                                    ConvRow(c, url, key, onLong = { chatToDelete = c.number }) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
+                                    ConvRow(c, url, key, onLong = { chatToDelete = c.number },
+                                        onAvatar = { if (isGroup(c.number)) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; msgs = emptyList(); showGroupInfo = true }
+                                            else contactInfoTarget = Triple(c.number, c.name, c.avatar) }) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
                                     HorizontalDivider(
                                         color = MaterialTheme.colorScheme.outlineVariant,
                                         modifier = Modifier.padding(start = 82.dp, end = 16.dp)
@@ -2913,14 +2924,19 @@ fun MessengerScreen() {
             onBack = { showPrivacy = false })
     }
 
-    if (showContactInfo && openNumber != null && !isGroup(openNumber!!)) {
-        ContactInfoScreen(url, key, sel, cur?.name ?: "", openNumber!!, threadName, threadAvatar, msgs,
+    contactInfoTarget?.let { (ciNum, ciName, ciAvatar) ->
+        ContactInfoScreen(url, key, sel, cur?.name ?: "", ciNum, ciName, ciAvatar,
+            if (openNumber == ciNum) msgs else emptyList(),
             onAccount = { showAccounts = true },
-            onBack = { showContactInfo = false },
-            onMessage = { showContactInfo = false },
-            onSearch = { showContactInfo = false; showMsgSearch = true },
+            onBack = { contactInfoTarget = null },
+            onMessage = { // WhatsApp rule: Message opens that contact's chat
+                contactInfoTarget = null; showContacts = false; newChat = false
+                if (openNumber != ciNum) { openNumber = ciNum; threadName = ciName
+                    threadAvatar = ciAvatar; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
+            },
+            onSearch = { contactInfoTarget = null; showMsgSearch = true },
             onBlock = { block ->
-                val num = openNumber!!
+                val num = ciNum
                 scope.launch {
                     try {
                         runCommand(url, key, sel, if (block) "block" else "unblock", JSONObject().put("number", num))
@@ -2930,7 +2946,7 @@ fun MessengerScreen() {
                 }
             },
             onDisappearing = { secs ->
-                val num = openNumber!!
+                val num = ciNum
                 scope.launch {
                     try {
                         runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", secs))
@@ -2963,6 +2979,7 @@ fun MessengerScreen() {
                 showContacts = false; openNumber = num; threadName = name; threadAvatar = ""
                 presence = "unknown"; lastSeen = 0L; newChat = false; msgs = emptyList()
             },
+            onProfile = { num, name, av -> contactInfoTarget = Triple(num, name, av) },
             onNewGroup = { showContacts = false; newChat = false; tool = "newgroup" },
             onBroadcast = { showContacts = false; newChat = false; promptKind = "broadcast" },
             onMessageNumber = { raw ->

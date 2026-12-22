@@ -262,6 +262,7 @@ fun SelectContactScreen(
     url: String, key: String, sel: Int, accountName: String,
     onAccount: () -> Unit, onBack: () -> Unit,
     onPick: (number: String, name: String) -> Unit,
+    onProfile: (number: String, name: String, avatar: String) -> Unit = { _, _, _ -> },
     onNewGroup: () -> Unit, onBroadcast: () -> Unit,
     onMessageNumber: (String) -> Unit, checking: Boolean = false
 ) {
@@ -372,7 +373,7 @@ fun SelectContactScreen(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(c.number, c.avatar, url, key, size = 48.dp, initials = initialsOf(c.name))
+                        Avatar(c.number, c.avatar, url, key, size = 48.dp, initials = initialsOf(c.name), onClick = { onProfile(c.number, c.name, c.avatar) })
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(c.name, style = MaterialTheme.typography.bodyLarge,
