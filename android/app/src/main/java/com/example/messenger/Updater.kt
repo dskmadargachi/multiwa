@@ -355,7 +355,7 @@ fun UpdateDialog(onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(999.dp)
                 ) {
-                    if (update != null) {
+                    if (update != null && error.isEmpty()) {
                         Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp)); Text("Later")
                     } else {
