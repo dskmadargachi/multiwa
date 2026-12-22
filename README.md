@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.29-00a884?style=for-the-badge" alt="Version v1.29"></a>
+  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.30-00a884?style=for-the-badge" alt="Version v1.30"></a>
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-encrypted-128c7e?style=for-the-badge" alt="Encrypted backup">
@@ -159,8 +159,9 @@ assets/      README banner / diagram SVGs
 
 ## Current release
 
-**MultiWA v1.29** (versionCode 35) — WhatsApp-green header (#075E54)
-with white title/icons in light mode, deep-green header in dark mode,
+**MultiWA v1.30** (versionCode 36) — WhatsApp-style white header with
+green title text in light mode, dark header with green title in dark
+mode, and the Settings screen top gap fixed. On top of v1.29:
 matching vector icons on every option (menus, privacy rows, dialogs,
 buttons), and a stacked full-width Download / Later update dialog.
 On top of v1.28: one icon everywhere: launcher,

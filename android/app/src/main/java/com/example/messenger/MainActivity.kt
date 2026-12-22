@@ -333,11 +333,13 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 
-// v1.29: WhatsApp-green header (owner order) — classic WhatsApp teal-green
-// #075E54 in light mode with white title/icons; deep green in dark mode.
-@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF0B3D36) else WaTeal
+// v1.30: WhatsApp-style header (owner order) — plain white header in light
+// mode with only the title text green; dark header in dark mode, green title.
+// Icons/names stay dark (light mode) / light (dark mode) like WhatsApp.
+@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF111B21) else Color.White
 @Composable fun topBarBrush(): Brush = Brush.horizontalGradient(listOf(topBarColor(), topBarColor()))
-@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE8F2FB) else Color.White
+@Composable fun topBarTitle() = if (isSystemInDarkTheme()) WaGreen else Color(0xFF008069)
+@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE8F2FB) else Color(0xFF111B21)
 @Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFECE5DD)
 @Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005047) else Color(0xFFD9FDD3)
 @Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
@@ -358,8 +360,8 @@ fun KeptBadge() {
 fun AccountPill(name: String, onClick: () -> Unit) {
     Row(
         Modifier.clip(RoundedCornerShape(999.dp))
-            .background(Color.White.copy(alpha = 0.16f))
-            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
             .clickable { onClick() }.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -451,7 +453,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Baileys + local server run inside this phone (embedded Node).
         window.decorView.postDelayed({ AgentNodeService.start(this) }, 800)
-        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+        // Auto status-bar icon colour: dark icons on the white light-mode
+        // header, light icons on the dark-mode header (v1.30).
+        enableEdgeToEdge()
         setContent { AppTheme { MessengerScreen() } }
         // Permission dialog after first frame, never over the splash screen.
         window.decorView.postDelayed({
@@ -2401,6 +2405,11 @@ fun MessengerScreen() {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        // Headers/bottom bar apply their own system insets. Without this,
+        // Scaffold also added the status-bar inset to the content, so the
+        // Settings screen (own DesignHeader, no Scaffold topBar) sat a whole
+        // status-bar height too low with a blank strip above it (v1.30).
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snack) },
         topBar = {
             if (openNumber != null) {
@@ -2493,7 +2502,7 @@ fun MessengerScreen() {
                         .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (tab == 1) "Status" else "MultiWA", color = topBarText(),
+                    Text(if (tab == 1) "Status" else "MultiWA", color = topBarTitle(),
                         style = MaterialTheme.typography.headlineLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     AccountPill(cur?.name ?: "Account") { showAccounts = true }

@@ -103,7 +103,7 @@ fun DesignHeader(
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = topBarText(), style = MaterialTheme.typography.headlineLarge,
+            Text(title, color = topBarTitle(), style = MaterialTheme.typography.headlineLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) Text(subtitle, color = topBarText().copy(alpha = 0.85f),
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
