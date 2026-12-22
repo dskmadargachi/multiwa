@@ -1,67 +1,209 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>MultiWA Web</title>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><meta name="color-scheme" content="light dark"><title>MultiWA Web</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='24' fill='%23063e36'/%3E%3Cpath d='M54 26h16a14 14 0 0 1 14 14v6a14 14 0 0 1-14 14H54a14 14 0 0 1-14-14v-6a14 14 0 0 1 14-14z' fill='%23fff'/%3E%3Cpath d='M32 76 28 90l16-12z' fill='%2325d366'/%3E%3Cpath d='M38 44h16a14 14 0 0 1 14 14v6a14 14 0 0 1-14 14H38a14 14 0 0 1-14-14v-6a14 14 0 0 1 14-14z' fill='%2325d366'/%3E%3Ccircle cx='35' cy='61' r='4.2' fill='%23fff'/%3E%3Ccircle cx='46' cy='61' r='4.2' fill='%23fff'/%3E%3Ccircle cx='57' cy='61' r='4.2' fill='%23fff'/%3E%3C/svg%3E">
 <style>
-:root{--bg:#ECE5DD;--panel:#fff;--ink:#111B21;--muted:#556067;--line:#D9E4EC;--chip:#E9F3EF;--head:#075E54;--onhead:#fff;--accent:#25D366;--onaccent:#002109;--out:#D9FDD3;--in:#fff;--bad:#BA1A1A}
-@media(prefers-color-scheme:dark){:root{--bg:#0B141A;--panel:#111B21;--ink:#E8F2FB;--muted:#A2ADB5;--line:#283238;--chip:#202C33;--head:#202C33;--onhead:#E8F2FB;--out:#005047;--in:#202C33}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+/* Same look as the MultiWA app: white header + green title (light),
+   dark header + green title (dark), two-bubble icon. */
+:root{--bg:#ECE5DD;--panel:#fff;--ink:#111B21;--muted:#667781;--line:#E9EDEF;--chip:#F0F2F5;
+--head:#fff;--title:#008069;--accent:#25D366;--onaccent:#002109;--out:#D9FDD3;--in:#fff;--bad:#BA1A1A;--search:#F0F2F5}
+@media(prefers-color-scheme:dark){:root{--bg:#0B141A;--panel:#111B21;--ink:#E9EDEF;--muted:#8696A0;--line:#222D34;--chip:#202C33;
+--head:#111B21;--title:#25D366;--out:#005C4B;--in:#202C33;--search:#202C33}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%;overflow:hidden}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;overscroll-behavior:none;-webkit-tap-highlight-color:transparent}
 button,input,textarea{font:inherit;color:inherit}
-.login{min-height:100dvh;display:grid;place-items:center;padding:24px}.card{width:min(380px,100%);background:var(--panel);border-radius:22px;padding:26px;display:grid;gap:14px;box-shadow:0 8px 30px rgba(0,0,0,.18)}
-.mark{width:52px;height:52px}
-h1{margin:0}.muted{color:var(--muted);margin:0}.field{width:100%;min-height:46px;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg)}
-.btn{min-height:46px;border:0;border-radius:999px;background:var(--accent);color:var(--onaccent);font-weight:700;cursor:pointer;padding:0 20px}.err{color:var(--bad);min-height:1.3em;font-weight:600}
-.app{display:grid;grid-template-columns:330px minmax(0,1fr);height:100dvh;max-width:1180px;margin:auto;background:var(--panel)}
-.rail{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--panel)}
-.head{background:var(--head);color:var(--onhead);padding:14px 16px;display:flex;align-items:center;gap:10px;min-height:62px}.head b{font-size:18px;flex:1}
-.pill{background:rgba(37,211,102,.22);border-radius:999px;padding:3px 11px;font-size:12px;font-weight:700}
-.acc{display:flex;gap:8px;padding:10px;overflow:auto}.acc button{border:0;border-radius:999px;padding:7px 14px;background:var(--chip);cursor:pointer;font-weight:700;white-space:nowrap}.acc button.on{background:var(--accent);color:var(--onaccent)}
-.note{margin:0 14px 10px;padding:10px 12px;border-radius:14px;background:var(--chip);color:var(--muted);font-size:13px}
-.convs{overflow:auto;min-height:0}.conv{display:flex;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:transparent;padding:12px 16px;cursor:pointer}.conv:hover,.conv.on{background:var(--chip)}
-.av{width:44px;height:44px;border-radius:50%;background:var(--head);color:#fff;display:grid;place-items:center;font-weight:800;flex:none}
-.cm{min-width:0;flex:1}.cm b,.cm small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cm small{color:var(--muted)}
-.main{display:flex;flex-direction:column;min-width:0;background:var(--bg)}.thread{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:7px}
+svg.ic{width:22px;height:22px;fill:currentColor;flex:none}
+.login{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:var(--bg)}
+.card{width:min(400px,100%);display:grid;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:24px;padding:28px;box-shadow:0 18px 50px rgba(0,0,0,.18)}
+.mark{width:64px;height:64px}
+h1{margin:0;color:var(--title);font-size:28px}.muted{color:var(--muted);margin:0}
+.field{width:100%;min-height:48px;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--search)}
+.btn{min-height:48px;border:0;border-radius:999px;background:var(--accent);color:var(--onaccent);font-weight:700;cursor:pointer;padding:0 20px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn:disabled{opacity:.5;cursor:default}
+.err{color:var(--bad);min-height:1.3em;font-weight:600}
+.app{display:grid;grid-template-columns:340px minmax(0,1fr);height:100dvh;max-width:1180px;margin:auto;background:var(--panel)}
+.rail{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--panel)}
+.head{background:var(--head);color:var(--ink);padding:10px 12px;display:flex;align-items:center;gap:7px;min-height:60px;border-bottom:1px solid var(--line)}
+.head .mark{width:32px;height:32px;flex:none}.head b{font-size:18px;flex:1;min-width:0;color:var(--title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.head b.plain{color:var(--ink);font-size:17px}
+.iconbtn{width:40px;height:40px;border:0;border-radius:50%;background:transparent;cursor:pointer;display:grid;place-items:center;color:var(--muted)}
+.iconbtn:hover{background:var(--chip)}
+.pill{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:3px 11px;font-size:12px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;background:#8696A0}.dot.on{background:var(--accent)}
+.acc{display:flex;gap:8px;padding:10px 12px 2px;overflow:auto}
+.acc button{border:0;border-radius:999px;padding:7px 14px;background:var(--chip);cursor:pointer;font-weight:700;white-space:nowrap;display:inline-flex;gap:6px;align-items:center}
+.acc button svg.ic{width:16px;height:16px}
+.acc button.on{background:var(--accent);color:var(--onaccent)}
+.note{margin:8px 14px 10px;padding:10px 12px;border-radius:14px;background:var(--chip);color:var(--muted);font-size:13px;display:flex;gap:8px;align-items:flex-start}
+.note svg.ic{width:18px;height:18px;margin-top:1px}
+.searchbar{margin:10px 12px 4px;display:flex;align-items:center;gap:8px;background:var(--search);border-radius:999px;padding:0 14px;min-height:42px;color:var(--muted)}
+.searchbar input{flex:1;border:0;background:transparent;outline:0;min-width:0;color:var(--ink)}
+.convs{overflow:auto;min-height:0;flex:1}
+.conv{display:flex;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:transparent;padding:12px 16px;cursor:pointer;align-items:center}
+.conv:hover,.conv.on{background:var(--chip)}
+.av{width:46px;height:46px;border-radius:50%;background:#008069;color:#fff;display:grid;place-items:center;font-weight:800;flex:none;font-size:18px}
+.cm{min-width:0;flex:1}.cm b,.cm small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cm small{color:var(--muted)}
+.cm small svg.ic{width:15px;height:15px;vertical-align:-3px;margin-right:5px}
+.ct{color:var(--muted);font-size:12px;flex:none;align-self:flex-start;padding-top:3px}
+.main{display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+.thread{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:7px}
 .b{max-width:min(78%,520px);padding:8px 12px 6px;border-radius:14px;background:var(--in);box-shadow:0 1px 1px rgba(0,0,0,.12);white-space:pre-wrap;word-break:break-word}
-.b.out{align-self:flex-end;background:var(--out);border-bottom-right-radius:4px}.b small{display:block;text-align:right;color:var(--muted);font-size:11px}
-.empty{margin:auto;text-align:center;color:var(--muted);max-width:330px}
-.composer{display:flex;gap:9px;padding:12px;background:var(--panel);border-top:1px solid var(--line)}
-.composer textarea{flex:1;resize:none;min-height:46px;border-radius:23px;border:1px solid var(--line);background:var(--bg);padding:12px 17px}
-.send{width:48px;height:48px;border-radius:50%;border:0;background:var(--accent);color:var(--onaccent);cursor:pointer;flex:none}
-.toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;transition:.2s;z-index:9}.toast.show{opacity:1}
-@media(max-width:760px){.app{grid-template-columns:1fr}.app.chat .rail{display:none}.app:not(.chat) .main{display:none}}
+.b.out{align-self:flex-end;background:var(--out);border-bottom-right-radius:4px}
+.b small{display:block;text-align:right;color:var(--muted);font-size:11px;margin-top:2px}
+.b .sender{display:block;color:var(--title);font-weight:700;font-size:13px}
+.b img,.b video{max-width:100%;border-radius:10px;display:block}
+.b audio{max-width:100%}
+.b .medialabel{display:flex;gap:7px;align-items:center;color:var(--muted);font-weight:600}
+.empty{margin:auto;text-align:center;color:var(--muted);max-width:330px;display:grid;gap:8px;justify-items:center}
+.empty .mark{width:72px;height:72px}
+.composer{display:flex;gap:9px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line);align-items:flex-end}
+.composer textarea{flex:1;resize:none;min-height:48px;max-height:120px;border-radius:24px;border:1px solid var(--line);background:var(--search);padding:13px 17px;outline:0}
+.send{width:48px;height:48px;border-radius:50%;border:0;background:var(--accent);color:var(--onaccent);cursor:pointer;flex:none;display:grid;place-items:center}
+.send:disabled{opacity:.5;cursor:default}
+.toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;transition:.2s;z-index:9;max-width:92vw;text-align:center}
+.toast.show{opacity:1}
+#back{display:none}
+@media(max-width:760px){.app{grid-template-columns:minmax(0,1fr);width:100%}.app.chat .rail{display:none}.app:not(.chat) .main{display:none}
+#back{display:grid}.b{max-width:86%}
+.head{gap:6px;padding:8px 10px;min-height:56px}.head .mark{width:32px;height:32px}
+.head b{font-size:18px;min-width:0}.head b.plain{font-size:16px}
+.pill{font-size:11px;padding:2px 8px;max-width:34vw;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{width:40px;height:40px;flex:none}
+.login{padding:20px}.field,.searchbar input,.composer textarea{font-size:16px}
+.thread{padding:12px}.conv{min-height:64px}.acc button{min-height:40px}
+.composer{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}}
 </style></head><body>
-<div id="login" class="login"><form class="card" id="loginform"><div class="mark"><svg viewBox="0 0 108 108" width="52" height="52" aria-label="MultiWA"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#25d366"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#25d366"/><circle cx="35" cy="61" r="4.2" fill="#ffffff"/><circle cx="46" cy="61" r="4.2" fill="#ffffff"/><circle cx="57" cy="61" r="4.2" fill="#ffffff"/></svg></div><h1>MultiWA Web</h1>
+<div id="login" class="login"><form class="card" id="loginform">
+<div class="mark" id="loginmark"></div><h1>MultiWA Web</h1>
 <p class="muted">Enter the same backup key saved in MultiWA app Settings. Your phone app stays the WhatsApp connection; this page talks to it through the Worker.</p>
-<input class="field" id="key" type="password" placeholder="MultiWA backup key"><div class="err" id="err"></div>
-<button class="btn">Open MultiWA Web</button><p class="muted">by rajeshshop.in</p></form></div>
+<input class="field" id="key" type="password" placeholder="MultiWA backup key" autocomplete="current-password"><div class="err" id="err"></div>
+<button class="btn" id="loginbtn"></button><p class="muted">by rajeshshop.in</p></form></div>
 <div id="app" class="app" hidden>
-<aside class="rail"><div class="head"><b>MultiWA</b><span class="pill" id="syncpill">Backup</span></div>
-<div class="acc" id="accounts"></div><p class="note" id="note"></p><div class="convs" id="convs"></div></aside>
-<main class="main"><div class="head"><button class="btn" id="back" style="min-height:36px">‹</button><b id="title">Chats</b><span class="pill" id="accpill"></span></div>
-<div class="thread" id="thread"><div class="empty"><h3>Select a chat</h3><p>Messages sync from your phone backup. Sending works when your phone is online with MultiWA running.</p></div></div>
-<form class="composer" id="composer"><textarea id="text" placeholder="Message" rows="1"></textarea><button class="send">➤</button></form></main></div>
+<aside class="rail">
+<div class="head"><div class="mark" id="headmark"></div><b>MultiWA</b>
+<span class="pill" id="phonepill"></span>
+<button class="iconbtn" id="refresh" title="Refresh"></button>
+<button class="iconbtn" id="logout" title="Log out"></button></div>
+<div class="acc" id="accounts"></div>
+<div class="searchbar"><span id="searchic"></span><input id="search" placeholder="Search chats"></div>
+<p class="note" id="note"></p><div class="convs" id="convs"></div></aside>
+<main class="main">
+<div class="head"><button class="iconbtn" id="back" title="Back"></button><b class="plain" id="title">Chats</b><span class="pill" id="accpill"></span></div>
+<div class="thread" id="thread"></div>
+<form class="composer" id="composer"><textarea id="text" placeholder="Select a chat first" rows="1" disabled></textarea>
+<button class="send" id="sendbtn" title="Send" disabled></button></form></main></div>
 <div class="toast" id="toast"></div>
 <script>
-const $=id=>document.getElementById(id);let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='';
+const $=id=>document.getElementById(id);
+const ICONS={
+logo:'<svg viewBox="0 0 108 108" width="100%" height="100%" aria-label="MultiWA"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#25d366"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#25d366"/><circle cx="35" cy="61" r="4.2" fill="#ffffff"/><circle cx="46" cy="61" r="4.2" fill="#ffffff"/><circle cx="57" cy="61" r="4.2" fill="#ffffff"/></svg>',
+send:'<svg class="ic" viewBox="0 0 24 24"><path d="M3.4 20.4 21.8 12 3.4 3.6l-.01 6.53L14 12 3.39 13.87z"/></svg>',
+back:'<svg class="ic" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20z"/></svg>',
+refresh:'<svg class="ic" viewBox="0 0 24 24"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08a6 6 0 1 1-1.41-6.24L13 11h7V4z"/></svg>',
+logout:'<svg class="ic" viewBox="0 0 24 24"><path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8v-2H4z"/></svg>',
+search:'<svg class="ic" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>',
+person:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.31 0-10 1.67-10 5v3h20v-3c0-3.33-6.69-5-10-5z"/></svg>',
+info:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-6h2zm0-8h-2V7h2z"/></svg>',
+key:'<svg class="ic" viewBox="0 0 24 24"><path d="M12.65 10A6 6 0 1 0 7 16.65V22h4v-4h4v-4h4v-1.35A5.98 5.98 0 0 0 12.65 10zM7 14a2 2 0 1 1 2-2 2 2 0 0 1-2 2z"/></svg>',
+photo:'<svg class="ic" viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5z"/></svg>',
+video:'<svg class="ic" viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg>',
+voice:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg>',
+doc:'<svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm2 16H8v-2h8zm0-4H8v-2h8zm-3-5V3.5L18.5 9z"/></svg>',
+sticker:'<svg class="ic" viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg>',
+clock:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm4.2 14.2L11 13V7h1.5v5.2l4.5 2.7z"/></svg>',
+check:'<svg class="ic" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>'};
+$('loginmark').innerHTML=ICONS.logo;$('headmark').innerHTML=ICONS.logo;
+$('loginbtn').innerHTML=ICONS.key+'Open MultiWA Web';
+$('sendbtn').innerHTML=ICONS.send;$('back').innerHTML=ICONS.back;
+$('refresh').innerHTML=ICONS.refresh;$('logout').innerHTML=ICONS.logout;$('searchic').innerHTML=ICONS.search;
+let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='',threadHash='',convsHash='';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),2600)}
+function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3200)}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{'x-api-key':key,'content-type':'application/json'}});
-if(!r.ok)throw new Error(r.status===401?'Wrong key. Use the backup key from MultiWA Settings.':'Server error '+r.status);return r.json()}
-async function load(){state=await api('/api/web/state');if(!selAcc&&state.accounts.length)selAcc=state.accounts[0].name;
+if(!r.ok){let e='';try{e=(await r.json()).error||''}catch(_){}
+throw new Error(r.status===401?'Wrong key. Use the backup key from MultiWA app Settings.':(e||'Server error '+r.status))}return r.json()}
+const mediaLabel=m=>({image:['photo','Photo'],video:['video','Video'],audio:['voice','Voice message'],document:['doc','Document'],sticker:['sticker','Sticker']}[m]||['doc','Media']);
+function fmtTime(ts){if(!ts)return'';const d=new Date(ts),t=new Date();
+return d.toDateString()===t.toDateString()?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleDateString([],{day:'numeric',month:'short'})}
+async function load(){
+state=await api('/api/web/state');
+if(!selAcc&&state.accounts.length)selAcc=state.accounts[0].name;
+if(selAcc&&!state.accounts.some(a=>a.name===selAcc))selAcc=state.accounts[0]?.name||'';
 $('login').hidden=true;$('app').hidden=false;
-$('syncpill').textContent=state.last_sync_at?'Synced '+new Date(state.last_sync_at).toLocaleTimeString():'No sync yet';
-$('note').textContent=state.accounts.length?('Backup: '+state.messages+' messages'+(state.pending_sends?' · '+state.pending_sends+' send(s) waiting for phone':'')+'. Phone must be online to send.'):'No backup yet. Open MultiWA, Settings → Backup, save Worker link + key, then Backup now.';
-$('accounts').innerHTML=state.accounts.map(a=>`<button class="${a.name===selAcc?'on':''}" data-acc="${esc(a.name)}">${esc(a.name)}</button>`).join('');
-document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selNum='';load()});
-const acc=state.accounts.find(a=>a.name===selAcc);$('accpill').textContent=selAcc;
-$('convs').innerHTML=(acc?.conversations||[]).map(c=>`<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}"><span class="av">${esc((c.chat_name||c.number||'?').slice(0,1).toUpperCase())}</span><span class="cm"><b>${esc(c.chat_name||c.number)}</b><small>${esc(c.body||c.media_type||'')}</small></span></button>`).join('')||'<p class="note">No chats in backup yet.</p>';
-document.querySelectorAll('[data-num]').forEach(b=>b.onclick=()=>openChat(b.dataset.num));
-if(selNum)await loadThread()}
-async function loadThread(){const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
-$('thread').innerHTML=j.messages.map(m=>`<div class="b ${m.direction==='out'?'out':''}">${esc(m.body||('['+(m.media_type||'media')+']'))}<small>${new Date(m.created_at).toLocaleString()} ${esc(m.status||'')}</small></div>`).join('');
-$('thread').scrollTop=$('thread').scrollHeight}
-async function openChat(num){selNum=num;$('app').classList.add('chat');const acc=state.accounts.find(a=>a.name===selAcc),c=acc?.conversations.find(x=>x.number===num);$('title').textContent=c?.chat_name||num;await load()}
-$('back').onclick=()=>$('app').classList.remove('chat');
-$('composer').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();if(!t||!selNum)return;
-try{await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,number:selNum,message:t})});$('text').value='';toast('Queued — phone app will send it');load()}catch(err){toast(err.message)}};
-$('loginform').onsubmit=async e=>{e.preventDefault();key=$('key').value.trim();try{await load();sessionStorage.setItem('multiwa_key',key)}catch(err){$('err').textContent=err.message}};
-if(key)load().catch(()=>sessionStorage.removeItem('multiwa_key'));
-setInterval(()=>{if(!$('app').hidden)load().catch(()=>{})},8000);
+const phoneOn=state.phone_seen_at&&Date.now()-state.phone_seen_at<35000;
+$('phonepill').innerHTML='<span class="dot'+(phoneOn?' on':'')+'"></span>'+(phoneOn?'Online':state.phone_seen_at?'Seen '+fmtTime(state.phone_seen_at):'Not seen');
+$('note').innerHTML=ICONS.info+'<span>'+esc(state.accounts.length?
+('Backup: '+state.messages+' messages'+(state.last_sync_at?' · last message '+new Date(state.last_sync_at).toLocaleString():'')+
+(state.pending_sends?' · '+state.pending_sends+' send(s) waiting for phone':'')+'. '+(phoneOn?'Phone is online — sending works.':'Phone must be online with MultiWA running to send.')):
+'No backup yet. Open MultiWA, Settings → Backup, save Worker link + key, then Backup now.')+'</span>';
+$('accounts').innerHTML=state.accounts.map(a=>`<button class="${a.name===selAcc?'on':''}" data-acc="${esc(a.name)}">${ICONS.person}${esc(a.name)}</button>`).join('');
+document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selNum='';threadHash='';$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
+$('accpill').innerHTML=selAcc?ICONS.person+esc(selAcc):'';
+renderConvs();
+if(selNum)await loadThread();else if(!threadHash)renderEmpty();
+}
+function renderConvs(){
+const acc=state.accounts.find(a=>a.name===selAcc);
+const q=$('search').value.trim().toLowerCase();
+const list=(acc?.conversations||[]).filter(c=>!q||(c.chat_name||'').toLowerCase().includes(q)||String(c.number).includes(q));
+const html=list.map(c=>{const prev=c.body?esc(c.body):(()=>{const[ic,lb]=mediaLabel(c.media_type);return ICONS[ic]+lb})();
+return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}"><span class="av">${esc((c.chat_name||c.number||'?').slice(0,1).toUpperCase())}</span><span class="cm"><b>${esc(c.chat_name||c.number)}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}</span></button>`}).join('')
+||'<p class="note">'+ICONS.info+'<span>No chats in backup yet.</span></p>';
+if(html!==convsHash){convsHash=html;$('convs').innerHTML=html;
+document.querySelectorAll('[data-num]').forEach(b=>b.onclick=()=>openChat(b.dataset.num));}
+}
+function renderEmpty(){threadHash='empty';$('title').textContent='Chats';
+$('thread').innerHTML='<div class="empty"><div class="mark">'+ICONS.logo+'</div><h3>Select a chat</h3><p>Messages sync from your phone backup. Sending works when your phone is online with MultiWA running.</p></div>'}
+const mediaUrls={};
+async function loadMedia(el,mkey){
+if(mediaUrls[mkey]){el.src=mediaUrls[mkey];return}
+try{const r=await fetch('/api/web/media/'+mkey,{headers:{'x-api-key':key}});
+if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());mediaUrls[mkey]=u;el.src=u}
+catch(_){el.replaceWith(Object.assign(document.createElement('span'),{className:'medialabel',textContent:'Media not in backup'}))}}
+async function loadThread(){
+const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
+const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.deleted]));
+if(hash===threadHash)return;threadHash=hash;
+const th=$('thread'),nearBottom=th.scrollHeight-th.scrollTop-th.clientHeight<160,oldTop=th.scrollTop;
+th.innerHTML=j.messages.map(m=>{
+let inner='';
+if(m.deleted)inner='<i>This message was deleted</i>';
+else{
+if(m.media_key&&(m.media_type==='image'))inner+=`<img data-mk="${esc(m.media_key)}" alt="Photo">`;
+else if(m.media_key&&(m.media_type==='video'))inner+=`<video data-mk="${esc(m.media_key)}" controls preload="metadata"></video>`;
+else if(m.media_key&&(m.media_type==='audio'||m.ptt))inner+=`<audio data-mk="${esc(m.media_key)}" controls preload="metadata"></audio>`;
+else if(m.media_type){const[ic,lb]=mediaLabel(m.media_type);inner+=`<span class="medialabel">${ICONS[ic]}${lb}${m.media_name?' · '+esc(m.media_name):''}</span>`}
+if(m.body)inner+=esc(m.body);
+if(m.view_once)inner+='<small style="text-align:left">View once · kept in MultiWA</small>';
+}
+const sender=(String(selNum).startsWith('g:')&&m.sender_name&&m.direction!=='out')?`<span class="sender">${esc(m.sender_name)}</span>`:'';
+const st=m.direction==='out'&&m.status?' · '+esc(m.status):'';
+return `<div class="b ${m.direction==='out'?'out':''}">${sender}${inner}<small>${new Date(m.created_at).toLocaleString([],{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'})}${st}</small></div>`}).join('')
+||'<div class="empty"><p>No messages in backup for this chat yet.</p></div>';
+th.querySelectorAll('[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
+th.scrollTop=nearBottom?th.scrollHeight:oldTop;
+}
+function syncComposer(){const on=!!selNum;$('text').disabled=!on;$('sendbtn').disabled=!on;
+$('text').placeholder=on?'Message':'Select a chat first'}
+async function openChat(num){selNum=num;threadHash='';$('app').classList.add('chat');
+const acc=state.accounts.find(a=>a.name===selAcc),c=acc?.conversations.find(x=>x.number===num);
+$('title').textContent=c?.chat_name||num;syncComposer();convsHash='';await load()}
+$('back').onclick=()=>{$('app').classList.remove('chat');selNum='';threadHash='';syncComposer();renderEmpty();convsHash='';renderConvs()};
+$('search').oninput=()=>{convsHash='';renderConvs()};
+$('refresh').onclick=()=>load().then(()=>toast('Refreshed')).catch(e=>toast(e.message));
+$('logout').onclick=()=>{sessionStorage.removeItem('multiwa_key');location.reload()};
+$('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('composer').requestSubmit()}});
+$('text').addEventListener('input',e=>{e.target.style.height='auto';e.target.style.height=Math.min(120,e.target.scrollHeight)+'px'});
+$('composer').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();
+if(!selNum){toast('Select a chat first');return}if(!t)return;
+$('sendbtn').disabled=true;
+try{await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,number:selNum,message:t})});
+$('text').value='';$('text').style.height='auto';threadHash='';toast('Queued — phone app will send it');await load()}
+catch(err){toast(err.message)}finally{syncComposer()}};
+$('loginform').onsubmit=async e=>{e.preventDefault();key=$('key').value.trim();$('err').textContent='';
+if(!key){$('err').textContent='Enter your backup key.';return}
+$('loginbtn').disabled=true;
+try{await load();sessionStorage.setItem('multiwa_key',key)}
+catch(err){$('err').textContent=err.message}finally{$('loginbtn').disabled=false}};
+if(key)load().catch(err=>{sessionStorage.removeItem('multiwa_key');key='';$('err').textContent=err.message});
+setInterval(()=>{if(!$('app').hidden&&!document.hidden)load().catch(()=>{})},5000);
 </script></body></html>

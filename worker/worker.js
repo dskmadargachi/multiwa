@@ -96,7 +96,7 @@ export default {
     const now = Date.now()
 
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-      return new Response(panel, { headers: { 'content-type': 'text/html;charset=utf-8' } })
+      return new Response(panel, { headers: { 'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store' } })
     }
 
     const key = req.headers.get('x-api-key') || ''
@@ -543,6 +543,8 @@ export default {
           view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
       }
       if (req.method === 'POST' && p === '/api/backup/push') {
+        await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (k TEXT PRIMARY KEY, v INTEGER)`).run()
+        await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
         const list = Array.isArray(body.messages) ? body.messages.slice(0, 200) : []
         let saved = 0
         for (const m of list) {
@@ -633,6 +635,8 @@ export default {
         await db.prepare(`CREATE TABLE IF NOT EXISTS web_outbox (
           id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT, number TEXT,
           body TEXT, status TEXT DEFAULT 'pending', created_at INTEGER, done_at INTEGER)`).run()
+        await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (
+          k TEXT PRIMARY KEY, v INTEGER)`).run()
       }
       if (req.method === 'GET' && p === '/api/web/state') {
         const { results: sessions } = await db.prepare('SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
@@ -651,29 +655,54 @@ export default {
         }
         const msg = await db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS last_at FROM backup_messages').first()
         const out = await db.prepare("SELECT COUNT(*) AS n FROM web_outbox WHERE status='pending'").first()
-        return json({ ok:true, accounts, messages: msg?.n||0, last_sync_at: msg?.last_at||0, pending_sends: out?.n||0 })
+        const seen = await db.prepare("SELECT v FROM web_meta WHERE k='phone_seen_at'").first().catch(()=>null)
+        return json({ ok:true, accounts, messages: msg?.n||0, last_sync_at: msg?.last_at||0, pending_sends: out?.n||0, phone_seen_at: seen?.v||0 })
       }
       if (req.method === 'GET' && p === '/api/web/thread') {
         const acc = String(url.searchParams.get('account')||'').slice(0,40)
         const num = norm(url.searchParams.get('number'))
         if (!acc || !num) return json({ error:'account and number required' },400)
         const { results } = await db.prepare(
-          `SELECT seq AS id, direction, number, body, status, created_at, media_type, media_name,
+          `SELECT seq AS id, direction, number, body, status, created_at, media_key, media_type, media_name, media_mime, ptt,
                   reply_text, reaction, my_reaction, edited, deleted, view_once, sender_name
-           FROM backup_messages WHERE account_name=? AND number=? ORDER BY seq DESC LIMIT 150`).bind(acc,num).all()
+           FROM backup_messages WHERE account_name=? AND number=? ORDER BY created_at DESC, seq DESC LIMIT 150`).bind(acc,num).all()
         for (const r of results) { r.body = await dec(env,r.body); r.reply_text = await dec(env,r.reply_text) }
-        return json({ messages: results.reverse() })
+        results.reverse()
+        const { results: queued } = await db.prepare(
+          `SELECT id, body, status, created_at FROM web_outbox
+           WHERE account_name=? AND number=? AND (status='pending' OR done_at > ?)
+           ORDER BY id`).bind(acc, num, now - 15*60*1000).all()
+        for (const q of queued) {
+          const text = await dec(env, q.body)
+          const dup = results.some(m => m.direction==='out' && m.body===text && Math.abs((m.created_at||0)-q.created_at) < 15*60*1000)
+          if (!dup) results.push({ id:'web'+q.id, direction:'out', number:num, body:text,
+            status: q.status==='pending' ? 'queued — waiting for phone' : 'sent from web',
+            created_at:q.created_at, media_key:null, media_type:null })
+        }
+        results.sort((a,b)=>(a.created_at||0)-(b.created_at||0))
+        return json({ messages: results })
+      }
+      // backup media for the web panel (same backup-key auth as /api/web/*)
+      const wm = p.match(/^\/api\/web\/media\/([0-9a-f-]{36})$/)
+      if (req.method === 'GET' && wm) {
+        const { value, metadata } = await env.MEDIA.getWithMetadata('backup/' + wm[1], 'arrayBuffer')
+        if (!value) return json({ error: 'not found' }, 404)
+        let plain
+        try { plain = await decBytes(env, value) } catch { return json({ error: 'cannot decrypt this file' }, 500) }
+        return new Response(plain, { headers: { 'content-type': metadata?.mime || 'application/octet-stream', 'cache-control': 'private, max-age=86400' } })
       }
       if (req.method === 'POST' && p === '/api/web/send') {
         const acc = String(body.account||'').slice(0,40)
         const num = norm(body.number)
         const text = String(body.message||'').trim().slice(0,4000)
         if (!acc || !num || !text) return json({ error:'account, number and message required' },400)
+        if (num.startsWith('g:') ? num.length < 8 : num.length < 10 || num.length > 15) return json({ error:'invalid number' },400)
         const r = await db.prepare('INSERT INTO web_outbox (account_name,number,body,status,created_at) VALUES (?,?,?,?,?)')
           .bind(acc,num,await enc(env,text),'pending',now).run()
         return json({ ok:true, id:r.meta.last_row_id, note:'Queued. Your phone app sends it when online.' })
       }
       if (req.method === 'GET' && p === '/api/backup/outbox') {
+        await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
         const { results } = await db.prepare("SELECT id,account_name,number,body,created_at FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
         for (const r of results) r.body = await dec(env,r.body)
         return json({ outbox: results })
