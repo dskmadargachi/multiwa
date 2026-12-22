@@ -78,7 +78,13 @@ import kotlinx.coroutines.withContext
 suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String): File =
     withContext(Dispatchers.IO) {
         val f = File(ctx.cacheDir, "media_$mediaKey.$ext")
-        if (!f.exists() || f.length() == 0L) f.writeBytes(callBytes(url, key, "/api/media/$mediaKey"))
+        if (!f.exists() || f.length() < 1024L) {
+            val bytes = callBytes(url, key, "/api/media/$mediaKey")
+            if (bytes.size < 1024) throw Exception("media file too small (${bytes.size} bytes)")
+            val tmp = File(ctx.cacheDir, "media_$mediaKey.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(f)) { f.writeBytes(bytes); tmp.delete() }
+        }
         f
     }
 

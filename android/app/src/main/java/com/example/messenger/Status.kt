@@ -258,7 +258,8 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     }
     viewing?.let { list ->
         StatusViewerDialog(list, url, key, account,
-            onDelete = if (list.first().mine) deleteStatus else null, onClose = { viewing = null })
+            onDelete = if (list.first().mine) deleteStatus else null, onClose = { viewing = null },
+            onProfile = { num, name, av -> viewing = null; onProfile(num, name, av) })
     }
     if (posting) PostStatusDialog(url, key, account, onDone = { posting = false; tick++ }, onClose = { posting = false })
 }
@@ -296,7 +297,8 @@ private fun StatusScreenTailUnused() {}
 // ------------------------------------------------------------------ viewer (story style)
 
 @Composable
-fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account: Int = 0, onDelete: ((StatusItem) -> Unit)?, onClose: () -> Unit) {
+fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account: Int = 0, onDelete: ((StatusItem) -> Unit)?, onClose: () -> Unit,
+    onProfile: (String, String, String) -> Unit = { _, _, _ -> }) {
     var index by remember { mutableIntStateOf(0) }
     val item = list[index.coerceIn(0, list.size - 1)]
     fun next() { if (index < list.size - 1) index++ else onClose() }
@@ -334,7 +336,9 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                    Avatar(item.sender.ifBlank { item.title }, item.avatar, url, key, 40.dp, initials = initialsOf(item.title.removePrefix("+")))
+                    Avatar(item.sender.ifBlank { item.title }, item.avatar, url, key, 40.dp, initials = initialsOf(item.title.removePrefix("+")),
+                        onClick = if (!item.mine && item.sender.isNotBlank())
+                            ({ onProfile(item.sender, item.title, item.avatar) }) else null)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(if (item.mine) "My status" else item.title, color = Color.White, fontWeight = FontWeight.SemiBold)
@@ -446,18 +450,24 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
             item.mediaType == "video" -> {
                 var file by remember(item.mediaKey) { mutableStateOf<File?>(null) }
                 var failed by remember(item.mediaKey) { mutableStateOf(false) }
-                LaunchedEffect(item.mediaKey) {
+                var attempt by remember(item.mediaKey) { mutableIntStateOf(0) }
+                LaunchedEffect(item.mediaKey, attempt) {
                     try {
                         file = downloadToCache(ctx, url, key, item.mediaKey, "mp4")
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        failed = true
+                        if (attempt == 0) attempt = 1 else failed = true
                     }
                 }
                 val f = file
-                if (f != null && !failed) VideoSurface(f, Modifier.fillMaxSize(), controls = false, onDone = onDone, onError = { failed = true })
-                else Text(if (failed) "Video unavailable" else "Loading...", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                if (f != null && !failed) VideoSurface(f, Modifier.fillMaxSize(), controls = false, onDone = onDone, onError = {
+                    // a corrupt/partial cache file would fail forever: drop it and fetch once more
+                    try { f.delete() } catch (e: Exception) { }
+                    file = null
+                    if (attempt == 0) attempt = 1 else failed = true
+                })
+                else Text(if (failed) "This status video expired or could not be loaded" else "Loading...", color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
             else -> {
                 var bmp by remember(item.mediaKey) { mutableStateOf<Bitmap?>(null) }

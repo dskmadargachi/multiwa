@@ -1010,7 +1010,8 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
         Box(
             Modifier.size(size).clip(CircleShape).background(
                 Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))
-            ).then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+            ).then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
+                  else if (onClick != null) Modifier.clickable { onClick() } else Modifier),
             contentAlignment = Alignment.Center
         ) {
             if (isGroup(number)) {

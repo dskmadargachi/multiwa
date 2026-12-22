@@ -104,7 +104,7 @@ async function uploadMedia(buf, name, mime) {
     method: 'POST',
     headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/octet-stream' },
     body: buf,
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(120000),
   })
   if (!r.ok) throw new Error(`media upload ${r.status}`)
   return (await r.json()).key
@@ -517,16 +517,25 @@ async function startSession(id, name, opts = {}) {
             // viewOnceMessageV2Extension), so passing the raw wrapper made
             // view-once downloads fail / vanish. The unwrapped image/video
             // message carries the same mediaKey/url. Retry raw as fallback.
-            let buf
-            try {
-              buf = await downloadMediaMessage({ key: m.key, message: msg }, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
-            } catch (e1) {
-              buf = await downloadMediaMessage(m, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+            // View-once/status media often fails the first download (expired
+            // media URL, re-upload race, background reconnect). Retry with
+            // backoff, alternating unwrapped/raw, before giving up: a single
+            // failed try used to lose the file forever ("could not be loaded").
+            let buf, lastErr
+            for (let attempt = 0; attempt < 4 && !buf; attempt++) {
+              if (attempt) await sleep(attempt * 3000)
+              try {
+                buf = await downloadMediaMessage(
+                  attempt % 2 ? m : { key: m.key, message: msg }, 'buffer', {},
+                  { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+                if (!buf?.length) throw new Error('empty media download')
+              } catch (e) { lastErr = e; buf = null }
             }
+            if (!buf) throw lastErr || new Error('media download failed')
             payload.media_key = await uploadMedia(buf, payload.media_name, payload.media_mime)
           } catch (e) {
             console.log(`[${id}] media skipped:`, e.message)
-            payload.body = (text ? text + '\n' : '') + `[${payload.media_type} could not be loaded]`
+            payload.body = (text ? text + '\n' : '') + `[${payload.media_type} could not be loaded - expired or download failed]`
             delete payload.media_type
           }
         }
