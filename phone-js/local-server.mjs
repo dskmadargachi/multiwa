@@ -489,9 +489,12 @@ async function handle(req, res, url, raw) {
       if (!prev) byNum.set(c.number, { number: c.number, name: c.name, saved_name: null, notify_name: c.name })
       else if (!prev.name) { prev.name = c.name; prev.notify_name = prev.notify_name || c.name }
     }
-    const contacts = [...byNum.values()].filter((c) => c.name)
+    // Nameless contacts stay (UI shows +number): filtering them out hid
+    // every contact whose name WhatsApp had not synced yet.
+    const contacts = [...byNum.values()]
       .map((c) => ({ ...c, avatar: db.avatars.find((a) => a.account_id === acc && a.number === c.number)?.media_key || null }))
-      .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+      .sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) ||
+        String(a.name || a.number).localeCompare(String(b.name || b.number)))
     return json({ contacts })
   }
   if (req.method === 'GET' && p === '/api/statuses') {
@@ -750,7 +753,7 @@ async function handle(req, res, url, raw) {
     if (pw) {
       if (pw.length < 4) return json({ error: 'Backup password must be at least 4 characters' }, 400)
       return json({ app: 'MultiWA', kind: 'multiwa-local-backup-encrypted', v: 1, exported_at: now,
-        encrypted: encryptWithPassword(plain, pw, 'multiwa-local-backup-v1') })
+        encrypted: await encryptWithPassword(plain, pw, 'multiwa-local-backup-v1') })
     }
     return json(plain)
   }
@@ -758,7 +761,7 @@ async function handle(req, res, url, raw) {
     if (body.kind === 'multiwa-local-backup-encrypted' && body.encrypted) {
       const pw = typeof body?.password === 'string' ? body.password : ''
       if (!pw) return json({ error: 'password_required', need_password: true }, 400)
-      try { body = decryptWithPassword(body.encrypted, pw, 'multiwa-local-backup-v1') }
+      try { body = await decryptWithPassword(body.encrypted, pw, 'multiwa-local-backup-v1') }
       catch { return json({ error: 'Wrong backup password' }, 400) }
     }
     if (body.kind !== 'multiwa-local-backup' || body.v !== 1)
@@ -1213,7 +1216,7 @@ async function handle(req, res, url, raw) {
       if (num.length < 11 || num.length > 15) continue
       const saved = String(c.saved_name || '').trim().slice(0, 80)
       const notify = String(c.notify_name || '').trim().slice(0, 80)
-      if (!saved && !notify) continue
+      // Nameless rows are kept (number known, name may arrive later).
       let row = db.contacts.find((x) => x.account_id === accId && x.number === num)
       if (!row) { row = { account_id: accId, number: num, saved_name: '', notify_name: '' }; db.contacts.push(row) }
       // A saved name is never overwritten by an empty/push-only update.
@@ -1262,36 +1265,43 @@ function backupCfg() {
 const AUTH_ROOT = process.env.AUTH_DIR || path.join(DATA, 'auth')
 const SESSION_AAD = Buffer.from('multiwa-session-v1')
 const MAX_SESSION_PLAIN = 10 * 1024 * 1024
+// Async PBKDF2 (was pbkdf2Sync): the sync version blocked this single
+// Node event loop - the same loop that runs the WhatsApp socket
+// keepalive and the local API - for the whole 210k-round derivation.
+// That is a direct cause of missed keepalives (WhatsApp then closes
+// with 428/408) and "local server not answering / sync fetch failed".
 function sessionKey(passphrase, salt) {
-  return crypto.pbkdf2Sync(String(passphrase), salt, 210000, 32, 'sha256')
+  return new Promise((resolve, reject) =>
+    crypto.pbkdf2(String(passphrase), salt, 210000, 32, 'sha256',
+      (e, key) => e ? reject(e) : resolve(key)))
 }
-function encryptSession(plainObj, passphrase) {
+async function encryptSession(plainObj, passphrase) {
   const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey(passphrase, salt), iv)
+  const cipher = crypto.createCipheriv('aes-256-gcm', await sessionKey(passphrase, salt), iv)
   cipher.setAAD(SESSION_AAD)
   const data = Buffer.concat([cipher.update(JSON.stringify(plainObj), 'utf8'), cipher.final()])
   return JSON.stringify({ v: 1, kdf: 'pbkdf2-sha256-210k', salt: salt.toString('base64'),
     iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') })
 }
-function encryptWithPassword(plainObj, passphrase, aad) {
+async function encryptWithPassword(plainObj, passphrase, aad) {
   const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey(passphrase, salt), iv)
+  const cipher = crypto.createCipheriv('aes-256-gcm', await sessionKey(passphrase, salt), iv)
   cipher.setAAD(Buffer.from(aad))
   const data = Buffer.concat([cipher.update(JSON.stringify(plainObj), 'utf8'), cipher.final()])
   return { v: 1, kdf: 'pbkdf2-sha256-210k', salt: salt.toString('base64'),
     iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') }
 }
-function decryptWithPassword(j, passphrase, aad) {
+async function decryptWithPassword(j, passphrase, aad) {
   const decipher = crypto.createDecipheriv('aes-256-gcm',
-    sessionKey(passphrase, Buffer.from(j.salt, 'base64')), Buffer.from(j.iv, 'base64'))
+    await sessionKey(passphrase, Buffer.from(j.salt, 'base64')), Buffer.from(j.iv, 'base64'))
   decipher.setAAD(Buffer.from(aad)); decipher.setAuthTag(Buffer.from(j.tag, 'base64'))
   return JSON.parse(Buffer.concat([decipher.update(Buffer.from(j.data, 'base64')), decipher.final()]).toString('utf8'))
 }
-function decryptSession(blob, passphrase) {
+async function decryptSession(blob, passphrase) {
   const j = JSON.parse(blob)
   if (j.v !== 1 || !j.salt || !j.iv || !j.tag || !j.data) throw new Error('bad session backup format')
   const decipher = crypto.createDecipheriv('aes-256-gcm',
-    sessionKey(passphrase, Buffer.from(j.salt, 'base64')), Buffer.from(j.iv, 'base64'))
+    await sessionKey(passphrase, Buffer.from(j.salt, 'base64')), Buffer.from(j.iv, 'base64'))
   decipher.setAAD(SESSION_AAD)
   decipher.setAuthTag(Buffer.from(j.tag, 'base64'))
   const plain = Buffer.concat([decipher.update(Buffer.from(j.data, 'base64')), decipher.final()])
@@ -1369,7 +1379,7 @@ async function pushSessions(b, manual) {
     try {
       await backupFetch(b, '/api/backup/session', { method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ account_name: acc.name, account_uid: acc.uuid, blob: encryptSession(plain, b.key) }) })
+        body: JSON.stringify({ account_name: acc.name, account_uid: acc.uuid, blob: await encryptSession(plain, b.key) }) })
     } catch (e) {
       logOnce('session-push-' + acc.id, `session backup push failed for "${acc.name}": ${backupErrText(e)}`)
       continue
@@ -1399,7 +1409,7 @@ async function pullSessions(b, manual = false) {
     if (!manual && b.restore_skip[skipKey]?.sig === localSig) continue
     const rememberSkip = (reason) => { b.restore_skip[skipKey] = { sig: localSig, reason, at: Date.now() }; save() }
     let plain
-    try { plain = decryptSession(row.blob, b.key) }
+    try { plain = await decryptSession(row.blob, b.key) }
     catch {
       // One unreadable blob must not abort the whole backup sync.
       rememberSkip('decrypt-failed')
@@ -1887,8 +1897,15 @@ async function syncBackup(manual = false) {
 setInterval(() => { const b = db.backup; if (b?.enabled && b.key) syncBackup().catch(() => {}) }, 60000)
 // ---------- MultiWA Web outbox (web -> Worker -> this phone -> Baileys) ----------
 let webOutboxBusy=false
+let webOutboxFails=0, webOutboxNextAt=0
 async function pollWebOutbox(){
-  const b=backupCfg(); if(!b.enabled||!b.key||webOutboxBusy) return; webOutboxBusy=true
+  const b=backupCfg(); if(!b.enabled||!b.key||webOutboxBusy) return
+  // Failure backoff: polling the Worker every 10s through a network
+  // outage hammered it and filled the Log ("web outbox poll failed:
+  // timed out" again and again). Back off to 5 minutes; queued web
+  // messages wait safely on the Worker meanwhile.
+  if(Date.now()<webOutboxNextAt) return
+  webOutboxBusy=true
   try{
     const r=await backupFetch(b,'/api/backup/outbox',{retries:0,timeoutMs:20000}); const j=await r.json()
     const done=[], failed=[]
@@ -1962,7 +1979,13 @@ async function pollWebOutbox(){
     }
     if(done.length||failed.length){ save(); await backupFetch(b,'/api/backup/outbox/done',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({ids:done,failed})}) }
-  }catch(e){ logOnce('web-outbox','web outbox poll failed: '+backupErrText(e)) } finally{webOutboxBusy=false}
+    webOutboxFails=0; webOutboxNextAt=0
+  }catch(e){
+    webOutboxFails++
+    webOutboxNextAt=Date.now()+Math.min(5*60*1000,10000*2**Math.min(webOutboxFails,5))
+    logOnce('web-outbox','web outbox poll failed: '+backupErrText(e)+
+      ' (retry in '+Math.round((webOutboxNextAt-Date.now())/1000)+'s)')
+  } finally{webOutboxBusy=false}
 }
 setInterval(pollWebOutbox,10000)
 

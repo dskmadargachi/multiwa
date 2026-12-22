@@ -191,7 +191,14 @@ public class NodeService extends Service {
         ok = c.getResponseCode() == 200;
       } catch (Exception ignored) {
       } finally { if (c != null) c.disconnect(); }
-      if (ok) { healthFails = 0; healthBusy.set(false); return; }
+      if (ok) {
+        if (healthFails > 0) {
+          try { NodeBridge.appendBridgeLog(NodeService.this,
+              "watchdog: local server answering again after " + healthFails + " failed check(s)"); }
+          catch (Throwable ignored) {}
+        }
+        healthFails = 0; healthBusy.set(false); return;
+      }
       healthFails++;
       try { NodeBridge.appendBridgeLog(NodeService.this, "watchdog: local server not answering (" + healthFails + ")"); } catch (Throwable ignored) {}
       if (healthFails >= 3) {

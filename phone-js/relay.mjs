@@ -67,12 +67,24 @@ const toJid = (num) => {
 }
 
 async function relay(path, body = {}) {
-  const r = await fetch(WORKER_URL + path, {
-    method: 'POST',
-    headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
-  })
+  let r
+  try {
+    r = await fetch(WORKER_URL + path, {
+      method: 'POST',
+      headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    })
+  } catch (e) {
+    // Bare "fetch failed" hid the real cause in the owner's Log. The
+    // local server runs in this same Node process, so a failure here
+    // means the event loop was blocked (timeout) or the server died
+    // (ECONNREFUSED) - say which.
+    const cause = e?.cause?.code || e?.cause?.message || ''
+    const msg = e?.name === 'TimeoutError' ? 'local server timed out (event loop busy?)'
+      : (e?.message || String(e))
+    throw new Error(cause && !msg.includes(cause) ? `${msg} (${cause})` : msg)
+  }
   if (!r.ok) throw new Error(`Worker ${r.status}`)
   return r.json()
 }
@@ -422,7 +434,11 @@ function reconnectDelay(s, code) {
   // auth for this, and back off harder each time instead of fighting it.
   if (code === DisconnectReason.connectionReplaced)
     return jitter(Math.min(15 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(att, 3)))
-  if (code === 428) return jitter(Math.min(3 * 60 * 1000, 5000 * 2 ** att))
+  // 428 = WhatsApp terminated the connection. Retrying in 5s again and
+  // again is exactly the churn that earns restrictions; start at 15s
+  // and grow to 5 minutes. Messages are not lost meanwhile: WhatsApp
+  // re-delivers offline messages on the next connect.
+  if (code === 428) return jitter(Math.min(5 * 60 * 1000, 15000 * 2 ** att))
   return jitter(Math.min(2 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
 }
 function scheduleReconnect(id, s, code, opts = {}) {
@@ -437,8 +453,9 @@ function scheduleReconnect(id, s, code, opts = {}) {
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
     `auto-reconnect in ${Math.round(delay / 1000)}s`
   console.log(`[${id}] reconnect in ${Math.round(delay / 1000)}s (attempt ${s.attempts})`)
+  s.reconnectAt = Date.now() + delay
   s.reconnectTimer = setTimeout(() => {
-    s.reconnectTimer = null
+    s.reconnectTimer = null; s.reconnectAt = 0
     startSession(id, s.name, { fromTimer: true }).catch((e) => logOnce('start-' + id, `[${id}] start error: ${e.message}`))
   }, delay)
   return true
@@ -589,6 +606,25 @@ async function startSession(id, name, opts = {}) {
         }
       } catch {}
       applyPresence(id, s)
+      // Pull ALL saved contacts, not only incremental updates: WhatsApp
+      // sends the full contact list in app-state sync, but after the
+      // first pairing only 1-by-1 updates arrived ("contacts synced: 1"
+      // dozens of times in the log). A throttled resyncAppState asks
+      // WhatsApp for the regular collections again; Baileys emits the
+      // contacts through contacts.upsert, handled above. At most once
+      // per 6 hours per account (marker file survives restarts), never
+      // on every reconnect flap.
+      try {
+        const marker = `${authDir(id)}/.contacts-resync-at`
+        const last = Number(fs.readFileSync(marker, 'utf8')) || 0
+        if (Date.now() - last > 6 * 3600 * 1000 && typeof sock.resyncAppState === 'function') {
+          fs.writeFileSync(marker, String(Date.now()))
+          sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
+            .then(() => console.log(`[${id}] contacts resync requested from WhatsApp`))
+            .catch((e) => logOnce('contacts-resync-' + id,
+              `[${id}] contacts resync failed: ${e.message}`, 3600000))
+        }
+      } catch {}
       // groupFetchAllParticipating is heavy: at most once per 30 minutes,
       // not on every reconnect flap.
       if (Date.now() - (s.lastGroupSync || 0) > 30 * 60 * 1000) {
@@ -612,10 +648,15 @@ async function startSession(id, name, opts = {}) {
         if (s.consecutive428 >= 2) invalidateVersionCache('repeated 428')
       } else if (code !== undefined) s.consecutive428 = 0
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
-      // Flap guard: only a stable (>60s) connection resets backoff.
-      // Resetting on every brief 'open' made close/reopen loops retry
-      // at full speed forever (428 churn, battery, ban risk).
-      if (s.onlineSince && Date.now() - s.onlineSince > 60000) s.attempts = 0
+      // Flap guard: only a truly stable (>5 min) connection resets
+      // backoff fully. The old 60s rule meant a connection that lived
+      // 61s then dropped reset attempts to 0 every time, so the log
+      // showed "attempt 1" forever and reconnects never slowed down
+      // (428 churn, battery, restriction risk). A 1-5 min connection
+      // only earns one step back.
+      if (s.onlineSince && Date.now() - s.onlineSince > 5 * 60000) s.attempts = 0
+      else if (s.onlineSince && Date.now() - s.onlineSince > 60000)
+        s.attempts = Math.max(0, (s.attempts || 0) - 1)
       s.onlineSince = 0
       if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
@@ -688,7 +729,11 @@ async function startSession(id, name, opts = {}) {
     for (const c of list || []) {
       const saved = String(c?.name || '').trim()
       const notify = String(c?.notify || c?.verifiedName || '').trim()
-      if (!saved && !notify) continue
+      // Do NOT drop nameless contacts: WhatsApp syncs many contacts by
+      // number first and the name in a later update. Dropping them here
+      // (and again in the API) is why "all contacts" never arrived -
+      // only the already-named few showed. Number-only rows display as
+      // +number and gain their name when WhatsApp sends it.
       let num = ''
       const pnJid = c?.phoneNumber || (String(c?.id || '').endsWith('@s.whatsapp.net') ? c.id : '')
       const lidJid = c?.lid || (String(c?.id || '').endsWith('@lid') ? c.id : '')
@@ -719,10 +764,14 @@ async function startSession(id, name, opts = {}) {
       }
     }
     const out = [...byNum.values()]
+    let total = 0
     for (let i = 0; i < out.length; i += 500) {
-      await relayQueued('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) })
+      const r = await relay('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) })
+        .catch((e) => { relayQueued('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) }); return null })
+      if (r?.total) total = r.total
     }
-    if (out.length) logOnce('contacts-' + id, `[${id}] contacts synced: ${out.length}`, 300000)
+    if (out.length) logOnce('contacts-' + id,
+      `[${id}] contacts synced: +${out.length} (total ${total || '?'})`, 300000)
   }
   // Chat list sync carries the saved name for DM chats and group
   // subjects; it was ignored, so contacts only came from the (partial)
@@ -1392,6 +1441,7 @@ const sendingAccounts = new Set()
 const sendQueues = new Map() // account -> ordered job queue
 
 let lastNetworkAt = 0
+let syncFails = 0
 while (true) {
   try {
     // Network regain (Android NetworkCallback writes network.json):
@@ -1404,11 +1454,18 @@ while (true) {
         lastNetworkAt = nj.at
         if (!first && Date.now() - nj.at < 120000) {
           for (const [id, s] of sessions) {
-            if (!s.stopped && !s.paused && s.status !== 'online' && s.status !== 'qr') {
-              console.log(`[${id}] network back - reconnecting now`)
-              s.attempts = Math.min(s.attempts || 0, 1)
-              scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
-            }
+            if (s.stopped || s.paused || s.status === 'online' || s.status === 'qr') continue
+            // A flapping network fired this repeatedly and each time it
+            // reset attempts to 1 and force-rescheduled, defeating the
+            // backoff entirely (reconnect storm). Now: at most one
+            // network-forced reconnect per 90s per account, attempts are
+            // NOT reset, and if a reconnect is already due within 20s
+            // the pending timer is left alone (no double-schedule).
+            if (Date.now() - (s.lastNetworkForceAt || 0) < 90000) continue
+            if (s.reconnectTimer && (s.reconnectAt || 0) - Date.now() < 20000) continue
+            s.lastNetworkForceAt = Date.now()
+            console.log(`[${id}] network back - reconnecting now`)
+            scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
           }
         }
       }
@@ -1652,8 +1709,13 @@ while (true) {
         }
       })().catch(() => {}).finally(() => sendingAccounts.delete(accId))
     }
+    syncFails = 0
   } catch (e) {
+    syncFails++
     logOnce('relay-sync-error', 'sync error: ' + e.message)
   }
-  await sleep(3000)
+  // If the local server is unreachable, polling it every 3s forever
+  // only burns battery and fills the Log; back off to 15s. Jobs wait
+  // safely in the local DB meanwhile.
+  await sleep(syncFails ? Math.min(15000, 3000 * 2 ** Math.min(syncFails, 3)) : 3000)
 }

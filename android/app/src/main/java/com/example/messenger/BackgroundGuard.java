@@ -12,6 +12,7 @@ import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.os.Build;
+import androidx.work.Configuration;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
@@ -22,13 +23,37 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 public class BackgroundGuard {
+  // Root cause of the v1.42 log fault ("WorkManager is not initialized
+  // properly... explicitly disabled WorkManagerInitializer"): the App
+  // Startup InitializationProvider that normally initializes WorkManager
+  // runs only in the MAIN process, but enqueueRevival is also called
+  // from the :node foreground-service process, where WorkManager was
+  // never initialized and getInstance() threw every time - the 15-min
+  // revival safety net never actually armed from the service. Initialize
+  // manually on demand (idempotent, thread-safe) so every process works.
+  private static WorkManager workManager(Context c) {
+    Context app = c.getApplicationContext();
+    try {
+      return WorkManager.getInstance(app);
+    } catch (IllegalStateException notInitialized) {
+      synchronized (BackgroundGuard.class) {
+        try {
+          return WorkManager.getInstance(app);
+        } catch (IllegalStateException stillNot) {
+          WorkManager.initialize(app, new Configuration.Builder().build());
+          return WorkManager.getInstance(app);
+        }
+      }
+    }
+  }
+
   public static void enqueueRevival(Context c) {
     try {
       PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
           RevivalWorker.class, 15, TimeUnit.MINUTES)
           .setInitialDelay(15, TimeUnit.MINUTES)
           .build();
-      WorkManager.getInstance(c.getApplicationContext())
+      workManager(c)
           .enqueueUniquePeriodicWork("multiwa-revival",
               ExistingPeriodicWorkPolicy.KEEP, req);
     } catch (Throwable e) {
