@@ -12,8 +12,8 @@ android {
         applicationId = "com.multiwa.messenger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 41
-        versionName = "1.35"
+        versionCode = 42
+        versionName = "1.36"
         ndk { abiFilters += "arm64-v8a" }
     }
 

@@ -165,6 +165,18 @@ export default {
       await env.MEDIA.put('backup/' + mkey, await encBytes(env, buf), { metadata: { mime, name } })
       return json({ ok: true, key: mkey })
     }
+    // Web panel uploads a file to send: stored like backup media so the
+    // phone can fetch it via /api/backup/media/<key> when it polls outbox.
+    if (req.method === 'POST' && p === '/api/web/upload') {
+      const buf = await req.arrayBuffer()
+      if (!buf.byteLength) return json({ error: 'empty' }, 400)
+      if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
+      const mime = url.searchParams.get('mime') || 'application/octet-stream'
+      const name = (url.searchParams.get('name') || 'file').slice(0, 120)
+      const mkey = crypto.randomUUID()
+      await env.MEDIA.put('backup/' + mkey, await encBytes(env, buf), { metadata: { mime, name } })
+      return json({ ok: true, key: mkey })
+    }
     const bm = p.match(/^\/api\/backup\/media\/([0-9a-f-]{36})$/)
     if (req.method === 'GET' && bm) {
       const { value, metadata } = await env.MEDIA.getWithMetadata('backup/' + bm[1], 'arrayBuffer')
@@ -544,6 +556,11 @@ export default {
       }
       if (req.method === 'POST' && p === '/api/backup/push') {
         await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (k TEXT PRIMARY KEY, v INTEGER)`).run()
+        await db.prepare(`CREATE TABLE IF NOT EXISTS web_profiles (
+          account_name TEXT, number TEXT, about TEXT, avatar_key TEXT, updated_at INTEGER,
+          PRIMARY KEY(account_name, number))`).run()
+        for (const c of ['wa_id','reply_wa_id'])
+          await db.prepare(`ALTER TABLE backup_messages ADD COLUMN ${c} TEXT`).run().catch(()=>{})
         await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
         const list = Array.isArray(body.messages) ? body.messages.slice(0, 200) : []
         let saved = 0
@@ -553,12 +570,13 @@ export default {
           await db.prepare(`INSERT INTO backup_messages
             (uid, account_name, direction, number, body, status, created_at, updated_at,
              media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction,
-             edited, deleted, ptt, view_once, starred, sender, sender_name, chat_name)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             edited, deleted, ptt, view_once, starred, sender, sender_name, chat_name, wa_id, reply_wa_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(uid) DO UPDATE SET body=excluded.body, status=excluded.status,
              updated_at=excluded.updated_at, media_key=excluded.media_key, reply_text=excluded.reply_text,
              reaction=excluded.reaction, my_reaction=excluded.my_reaction, edited=excluded.edited,
-             deleted=excluded.deleted, starred=excluded.starred, chat_name=excluded.chat_name`)
+             deleted=excluded.deleted, starred=excluded.starred, chat_name=excluded.chat_name,
+             wa_id=excluded.wa_id, reply_wa_id=excluded.reply_wa_id`)
             .bind(uid, String(m.account_name || '').slice(0, 40), m.direction === 'out' ? 'out' : 'in',
               String(m.number).slice(0, 40), await enc(env, String(m.body || '').slice(0, 4000)),
               String(m.status || '').slice(0, 20), Number(m.created_at) || now, Number(m.updated_at) || now,
@@ -572,8 +590,19 @@ export default {
               m.edited ? 1 : 0, m.deleted ? 1 : 0, m.ptt ? 1 : 0, m.view_once ? 1 : 0, m.starred ? 1 : 0,
               m.sender ? String(m.sender).slice(0, 20) : null,
               m.sender_name ? String(m.sender_name).slice(0, 60) : null,
-              m.chat_name ? String(m.chat_name).slice(0, 80) : null).run()
+              m.chat_name ? String(m.chat_name).slice(0, 80) : null,
+              m.wa_id ? String(m.wa_id).slice(0, 80) : null,
+              m.reply_wa_id ? String(m.reply_wa_id).slice(0, 80) : null).run()
           saved++
+        }
+        for (const pr of (Array.isArray(body.profiles) ? body.profiles.slice(0, 200) : [])) {
+          const num = norm(pr.number); if (!pr.account_name || !num || num === 'status') continue
+          await db.prepare(`INSERT INTO web_profiles (account_name,number,about,avatar_key,updated_at)
+            VALUES (?,?,?,?,?) ON CONFLICT(account_name,number) DO UPDATE SET
+            about=excluded.about, avatar_key=excluded.avatar_key, updated_at=excluded.updated_at`)
+            .bind(String(pr.account_name).slice(0,40), num,
+              pr.about ? await enc(env, String(pr.about).slice(0,300)) : null,
+              pr.avatar_key && /^[0-9a-f-]{36}$/.test(pr.avatar_key) ? pr.avatar_key : null, now).run()
         }
         return json({ ok: true, saved })
       }
@@ -637,6 +666,13 @@ export default {
           body TEXT, status TEXT DEFAULT 'pending', created_at INTEGER, done_at INTEGER)`).run()
         await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (
           k TEXT PRIMARY KEY, v INTEGER)`).run()
+        await db.prepare(`CREATE TABLE IF NOT EXISTS web_profiles (
+          account_name TEXT, number TEXT, about TEXT, avatar_key TEXT, updated_at INTEGER,
+          PRIMARY KEY(account_name, number))`).run()
+        // additive columns for deep web features (kind/payload outbox, wa_id)
+        for (const [t,c,d] of [['backup_messages','wa_id','TEXT'],['backup_messages','reply_wa_id','TEXT'],
+          ['web_outbox','kind',"TEXT DEFAULT 'text'"],['web_outbox','payload','TEXT']])
+          await db.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`).run().catch(()=>{})
       }
       if (req.method === 'GET' && p === '/api/web/state') {
         const { results: sessions } = await db.prepare('SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
@@ -645,14 +681,16 @@ export default {
         const accounts = []
         for (const name of names) {
           const { results: convs } = await db.prepare(
-            `SELECT number, body, direction, media_type, chat_name, sender_name, status, created_at AS ts
+            `SELECT number, body, direction, media_type, chat_name, sender_name, status, created_at AS ts,
+             (SELECT avatar_key FROM web_profiles wp WHERE wp.account_name=backup_messages.account_name AND wp.number=backup_messages.number) AS avatar_key
              FROM backup_messages WHERE account_name=? AND number!='status'
              AND seq IN (SELECT MAX(seq) FROM backup_messages WHERE account_name=? AND number!='status' GROUP BY number)
              ORDER BY seq DESC LIMIT 100`).bind(name, name).all()
           for (const c of convs) c.body = await dec(env, c.body)
           // statuses ride in the same backup (number='status'), 24h only
           const { results: statuses } = await db.prepare(
-            `SELECT seq AS id, direction, sender, sender_name, body, media_key, media_type, media_name, ptt, created_at
+            `SELECT seq AS id, direction, sender, sender_name, body, media_key, media_type, media_name, ptt, created_at,
+             (SELECT avatar_key FROM web_profiles wp WHERE wp.account_name=backup_messages.account_name AND wp.number=backup_messages.sender) AS avatar_key
              FROM backup_messages WHERE account_name=? AND number='status' AND created_at > ?
              ORDER BY created_at DESC LIMIT 100`).bind(name, now - 24*3600*1000).all()
           for (const s of statuses) s.body = await dec(env, s.body)
@@ -670,20 +708,22 @@ export default {
         if (!acc || !num) return json({ error:'account and number required' },400)
         const { results } = await db.prepare(
           `SELECT seq AS id, direction, number, body, status, created_at, media_key, media_type, media_name, media_mime, ptt,
-                  reply_text, reaction, my_reaction, edited, deleted, view_once, starred, sender_name
+                  reply_text, reaction, my_reaction, edited, deleted, view_once, starred, sender_name, sender, wa_id
            FROM backup_messages WHERE account_name=? AND number=? ORDER BY created_at DESC, seq DESC LIMIT 150`).bind(acc,num).all()
         for (const r of results) { r.body = await dec(env,r.body); r.reply_text = await dec(env,r.reply_text) }
         results.reverse()
         const { results: queued } = await db.prepare(
-          `SELECT id, body, status, created_at FROM web_outbox
-           WHERE account_name=? AND number=? AND (status='pending' OR done_at > ?)
+          `SELECT id, body, status, created_at, kind, payload FROM web_outbox
+           WHERE account_name=? AND number=? AND kind IN ('text','media') AND (status='pending' OR done_at > ?)
            ORDER BY id`).bind(acc, num, now - 15*60*1000).all()
         for (const q of queued) {
           const text = await dec(env, q.body)
-          const dup = results.some(m => m.direction==='out' && m.body===text && Math.abs((m.created_at||0)-q.created_at) < 15*60*1000)
+          let pl = {}; try { pl = JSON.parse(await dec(env, q.payload) || '{}') } catch {}
+          const dup = q.kind === 'text' && results.some(m => m.direction==='out' && m.body===text && Math.abs((m.created_at||0)-q.created_at) < 15*60*1000)
           if (!dup) results.push({ id:'web'+q.id, direction:'out', number:num, body:text,
             status: q.status==='pending' ? 'queued — waiting for phone' : 'sent from web',
-            created_at:q.created_at, media_key:null, media_type:null })
+            created_at:q.created_at, media_key: pl.media_key || null, media_type: pl.media_type || null,
+            media_name: pl.media_name || null, reply_text: pl.reply_text || null })
         }
         results.sort((a,b)=>(a.created_at||0)-(b.created_at||0))
         return json({ messages: results })
@@ -705,7 +745,9 @@ export default {
               `SELECT DISTINCT sender_name FROM backup_messages
                WHERE account_name=? AND number=? AND sender_name IS NOT NULL AND sender_name!='' LIMIT 30`).bind(acc,num).all()
           : { results: [] }
+        const prof = await db.prepare('SELECT about, avatar_key FROM web_profiles WHERE account_name=? AND number=?').bind(acc,num).first().catch(()=>null)
         return json({ ok:true, account:acc, number:num, is_group:num.startsWith('g:'),
+          about: prof?.about ? await dec(env, prof.about) : null, avatar_key: prof?.avatar_key || null,
           chat_name: row?.chat_name || null, total: row?.total || 0, media: row?.media || 0,
           incoming: row?.incoming || 0, first_at: row?.first_at || 0, last_at: row?.last_at || 0,
           participants: senders.map(s=>s.sender_name) })
@@ -719,20 +761,31 @@ export default {
         try { plain = await decBytes(env, value) } catch { return json({ error: 'cannot decrypt this file' }, 500) }
         return new Response(plain, { headers: { 'content-type': metadata?.mime || 'application/octet-stream', 'cache-control': 'private, max-age=86400' } })
       }
-      if (req.method === 'POST' && p === '/api/web/send') {
+      if (req.method === 'POST' && (p === '/api/web/send' || p === '/api/web/action')) {
         const acc = String(body.account||'').slice(0,40)
-        const num = norm(body.number)
-        const text = String(body.message||'').trim().slice(0,4000)
-        if (!acc || !num || !text) return json({ error:'account, number and message required' },400)
-        if (num.startsWith('g:') ? num.length < 8 : num.length < 10 || num.length > 15) return json({ error:'invalid number' },400)
-        const r = await db.prepare('INSERT INTO web_outbox (account_name,number,body,status,created_at) VALUES (?,?,?,?,?)')
-          .bind(acc,num,await enc(env,text),'pending',now).run()
+        const kind = p === '/api/web/send' ? 'text' : String(body.kind||'')
+        const num = kind === 'status' ? 'status' : norm(body.number)
+        const text = String(body.message ?? body.text ?? '').trim().slice(0,4000)
+        const pl = (body.payload && typeof body.payload === 'object') ? body.payload : {}
+        if (!acc || !num) return json({ error:'account and number required' },400)
+        if (num !== 'status' && (num.startsWith('g:') ? num.length < 8 : num.length < 10 || num.length > 15)) return json({ error:'invalid number' },400)
+        if (!['text','media','react','edit','delete','status'].includes(kind)) return json({ error:'unknown action' },400)
+        if (kind === 'text' && !text) return json({ error:'message required' },400)
+        if (['react','edit','delete'].includes(kind) && !pl.wa_id) return json({ error:'message has no WhatsApp id yet' },400)
+        if (kind === 'edit' && !text) return json({ error:'new text required' },400)
+        if ((kind === 'media' || (kind === 'status' && pl.media_key)) && !/^[0-9a-f-]{36}$/.test(pl.media_key || '')) return json({ error:'media upload missing' },400)
+        if (kind === 'status' && !text && !pl.media_key) return json({ error:'status text or photo/video required' },400)
+        const payload = { ...pl, wa_id: pl.wa_id ? String(pl.wa_id).slice(0,80) : undefined,
+          emoji: pl.emoji ? String(pl.emoji).slice(0,8) : undefined }
+        const r = await db.prepare('INSERT INTO web_outbox (account_name,number,body,status,created_at,kind,payload) VALUES (?,?,?,?,?,?,?)')
+          .bind(acc,num,await enc(env,text),'pending',now,kind,await enc(env,JSON.stringify(payload))).run()
         return json({ ok:true, id:r.meta.last_row_id, note:'Queued. Your phone app sends it when online.' })
       }
       if (req.method === 'GET' && p === '/api/backup/outbox') {
         await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
-        const { results } = await db.prepare("SELECT id,account_name,number,body,created_at FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
-        for (const r of results) r.body = await dec(env,r.body)
+        const { results } = await db.prepare("SELECT id,account_name,number,body,created_at,kind,payload FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
+        for (const r of results) { r.body = await dec(env,r.body); r.kind = r.kind || 'text'
+          try { r.payload = JSON.parse(await dec(env,r.payload) || '{}') } catch { r.payload = {} } }
         return json({ outbox: results })
       }
       if (req.method === 'POST' && p === '/api/backup/outbox/done') {

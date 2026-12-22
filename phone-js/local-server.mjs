@@ -577,7 +577,7 @@ async function handle(req, res, url, raw) {
         created_at: Number(m.created_at) || now, updated_at: Number(m.created_at) || now,
         media_key: null, media_type: m.media_type || null, media_name: m.media_name || null,
         wa_id: m.wa_id || null, view_once: m.view_once ? 1 : 0, deleted: m.deleted ? 1 : 0,
-        starred: m.starred ? 1 : 0, sender: m.sender || null, sender_name: m.sender_name || null,
+        starred: m.starred ? 1 : 0, sender: m.sender || null, sender_name: m.sender_name || null, wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null,
         read_at: Number(m.created_at) || now })
       messagesIn++
     }
@@ -712,7 +712,7 @@ async function handle(req, res, url, raw) {
     }
     if (old?.media_key && old.media_key !== mk) delMedia(old.media_key)
     db.avatars = db.avatars.filter((a) => !(a.account_id === accId && a.number === num))
-    db.avatars.push({ account_id: accId, number: num, media_key: mk, checked_at: now }); save()
+    db.avatars.push({ account_id: accId, number: num, media_key: mk, about: typeof body.about === 'string' ? body.about.slice(0,300) : (old?.about || ''), checked_at: now }); save()
     return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/ack') {
@@ -1145,6 +1145,21 @@ async function syncBackup(manual = false) {
       pushed += (await r.json()).saved || 0
       b.last_push = maxTs; save()
     }
+    // profiles (avatar + about) so MultiWA Web shows real photo/about
+    try {
+      const profiles = []
+      for (const a of db.avatars) {
+        const acc = accById(a.account_id); if (!acc) continue
+        if (a.media_key && mediaExists(a.media_key) && a.backup_src !== a.media_key) {
+          const up = await backupFetch(b, '/api/backup/media?name=avatar.jpg&mime=image/jpeg',
+            { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(a.media_key)) })
+          a.backup_key = (await up.json()).key; a.backup_src = a.media_key; save()
+        }
+        profiles.push({ account_name: acc.name, number: a.number, about: a.about || '', avatar_key: a.backup_key || null })
+      }
+      if (profiles.length) await backupFetch(b, '/api/backup/push', { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: [], profiles }) })
+    } catch (e) { console.log('profile backup failed:', e.message) }
     // pull anything this phone does not have (restore after reinstall)
     for (let page = 0; page < 50; page++) {
       const r = await backupFetch(b, `/api/backup/pull?after=${b.last_pull || 0}&limit=200`)
@@ -1175,7 +1190,7 @@ async function syncBackup(manual = false) {
           media_type: m.media_type, media_name: m.media_name, media_mime: m.media_mime,
           reply_text: m.reply_text, reaction: m.reaction, my_reaction: m.my_reaction,
           edited: m.edited, deleted: m.deleted, ptt: m.ptt, view_once: m.view_once, starred: m.starred,
-          sender: m.sender, sender_name: m.sender_name, read_at: m.created_at })
+          sender: m.sender, sender_name: m.sender_name, wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null, read_at: m.created_at })
         if (m.chat_name && m.number !== 'status') {
           let c = db.chat_meta.find((x) => x.account_id === acc.id && x.number === m.number)
           if (!c) { c = { account_id: acc.id, number: m.number }; db.chat_meta.push(c) }
@@ -1209,11 +1224,38 @@ async function pollWebOutbox(){
     for(const o of (j.outbox||[])){
       const acc=db.accounts.find(a=>a.name===o.account_name)||db.accounts[0]
       if(!acc) continue
-      if(!db.messages.some(m=>m.web_outbox_id===o.id)){
-        db.messages.push({id:nextId('messages'),account_id:acc.id,direction:'out',number:o.number,
-          body:o.body||'',status:'pending',created_at:Date.now(),updated_at:Date.now(),web_outbox_id:o.id})
-      }
-      done.push(o.id)
+      const kind=o.kind||'text', pl=o.payload||{}
+      try{
+        if(kind==='react'||kind==='edit'||kind==='delete'){
+          if(db.actions.some(a=>a.web_outbox_id===o.id)){done.push(o.id);continue}
+          const m=db.messages.find(x=>x.account_id===acc.id&&x.wa_id===pl.wa_id)
+          if(!m) continue // not on this phone (yet): retry next poll
+          if(kind==='react'){ m.my_reaction=pl.emoji||null
+            db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'react',target_id:m.id,text:pl.emoji||'',status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
+          else if(kind==='edit'){ if(m.direction!=='out') continue
+            m.body=o.body||''; m.edited=1; m.updated_at=Date.now()
+            db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'edit',target_id:m.id,text:o.body||'',status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
+          else { if(m.direction!=='out') continue
+            delMedia(m.media_key); Object.assign(m,{deleted:1,body:'',media_key:null,media_type:null,reply_text:null,updated_at:Date.now()})
+            db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'revoke',target_id:m.id,text:null,status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
+          done.push(o.id); continue
+        }
+        if(db.messages.some(m=>m.web_outbox_id===o.id)){done.push(o.id);continue}
+        let mk=null
+        if(pl.media_key){
+          const mr=await backupFetch(b,'/api/backup/media/'+pl.media_key)
+          mk=putMedia(Buffer.from(await mr.arrayBuffer()),pl.media_name||'file',pl.media_mime||'application/octet-stream')
+        }
+        const q=pl.reply_wa_id?db.messages.find(x=>x.account_id===acc.id&&x.wa_id===pl.reply_wa_id):null
+        db.messages.push({id:nextId('messages'),account_id:acc.id,direction:'out',
+          number:kind==='status'?'status':o.number,body:o.body||'',status:'pending',
+          created_at:Date.now(),updated_at:Date.now(),web_outbox_id:o.id,
+          media_key:mk,media_type:pl.media_type||null,
+          media_name:kind==='status'&&!mk?(/^#[0-9a-fA-F]{6}$/.test(pl.bg||'')?pl.bg:'#075E54'):(pl.media_name||null),
+          media_mime:pl.media_mime||null,ptt:pl.ptt?1:0,view_once:pl.view_once?1:0,
+          reply_id:q?.id||null,reply_wa_id:pl.reply_wa_id||null,reply_text:pl.reply_text||null})
+        done.push(o.id)
+      }catch(e){ console.log('web outbox item failed, will retry:',kind,e.message) }
     }
     if(done.length){ save(); await backupFetch(b,'/api/backup/outbox/done',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({ids:done})}) }

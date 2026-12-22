@@ -696,7 +696,11 @@ async function refreshAvatarsInner() {
     const s = sessions.get(String(t.account_id))
     if (!s || s.status !== 'online') continue
     const mediaKey = await fetchAvatar(s.sock, t.number).catch(() => null)
-    await relay('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey }).catch(() => {})
+    let about = ''
+    try { const st = await s.sock.fetchStatus(toJid(t.number))
+      about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
+      if (typeof about !== 'string') about = '' } catch { /* about hidden */ }
+    await relay('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about }).catch(() => {})
     await sleep(1200)
   }
 }

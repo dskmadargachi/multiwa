@@ -109,6 +109,18 @@ background-image:radial-gradient(rgba(0,128,105,.10) 1.1px,transparent 1.1px);ba
 .emojipick{position:absolute;left:14px;bottom:calc(100% + 8px);background:var(--panel);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:12px;display:grid;grid-template-columns:repeat(8,38px);gap:3px;z-index:6}
 .emojipick button{border:0;background:transparent;font-size:22px;border-radius:11px;padding:5px;cursor:pointer}
 .emojipick button:hover{background:var(--chip);transform:scale(1.15)}
+.replybar{display:flex;gap:10px;align-items:center;margin:0 14px;padding:9px 13px;background:var(--chip);border-left:4px solid var(--accent);border-radius:14px 14px 0 0;font-size:14px}
+.replybar span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.replybar b{color:var(--title)}
+.attachchip{display:flex;gap:9px;align-items:center;margin:0 14px;padding:9px 13px;background:var(--chip);border-radius:14px 14px 0 0;font-weight:600;font-size:14px}
+.attachchip span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reactrow{display:flex;gap:2px;padding:4px 6px 8px}
+.reactrow button{border:0;background:transparent;font-size:23px;padding:5px 7px;border-radius:11px;cursor:pointer}
+.reactrow button:hover{background:var(--chip);transform:scale(1.2)}
+.av img,.bigav img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+.bigav{overflow:hidden}
+.postbtn{display:flex;gap:11px;align-items:center;width:100%;border:1.5px dashed var(--accent2);background:transparent;color:var(--title);font-weight:800;padding:14px 16px;border-radius:18px;cursor:pointer;margin-bottom:8px}
+.postbtn svg.ic{width:22px;height:22px}
 /* ---------- modals / sheets / menu ---------- */
 .overlay{position:fixed;inset:0;z-index:40;background:rgba(6,20,16,.55);backdrop-filter:blur(5px);display:grid;place-items:center;padding:18px}
 .sheet{width:min(440px,100%);max-height:88dvh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:28px;padding:26px;box-shadow:var(--shadow);animation:rise .35s cubic-bezier(.2,.9,.25,1.15);display:grid;gap:14px}
@@ -172,9 +184,13 @@ background-image:radial-gradient(rgba(0,128,105,.10) 1.1px,transparent 1.1px);ba
 <main class="main">
 <div class="head chathead" id="chathead"><button class="iconbtn" id="back" title="Back"></button><span id="titleav"></span><b class="plain" id="title">Chats</b><span class="pill" id="accpill"></span></div>
 <div class="thread" id="thread"></div>
+<div class="replybar" id="replybar" hidden></div>
+<div class="attachchip" id="attachchip" hidden></div>
 <form class="composer" id="composer">
 <div class="emojipick" id="emojipick" hidden></div>
 <button type="button" class="iconbtn" id="emojibtn" title="Emoji"></button>
+<button type="button" class="iconbtn" id="attachbtn" title="Attach photo, video or file"></button>
+<input type="file" id="filepick" hidden>
 <textarea id="text" placeholder="Select a chat first" rows="1" disabled></textarea>
 <button class="send" id="sendbtn" title="Send" disabled></button></form></main></div>
 <div id="modal"></div><div id="menu"></div>
@@ -207,7 +223,11 @@ phone:'M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24 11.4 1
 emoji:'M11.99 2a10 10 0 1 0 10 10 10 10 0 0 0-10-10zM12 20a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm3.5-9a1.5 1.5 0 1 0-1.5-1.5A1.5 1.5 0 0 0 15.5 11zm-7 0A1.5 1.5 0 1 0 7 9.5 1.5 1.5 0 0 0 8.5 11zM12 18a6 6 0 0 0 5-2.94H7A6 6 0 0 0 12 18z',
 chev:'M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z',
 star:'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
-lock:'M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 2-2 2 2 0 0 1-2 2zm3.1-9H8.9V6a3.1 3.1 0 0 1 6.2 0z'};
+lock:'M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 2-2 2 2 0 0 1-2 2zm3.1-9H8.9V6a3.1 3.1 0 0 1 6.2 0z',
+attach:'M16.5 6v11.5a4 4 0 1 1-8 0V5a2.5 2.5 0 1 1 5 0v10.5a1.5 1.5 0 1 1-3 0V6H9v9.5a3 3 0 1 0 6 0V5a4 4 0 1 0-8 0v12.5a5.5 5.5 0 1 0 11 0V6z',
+reply:'M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z',
+edit:'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+trash:'M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z'};
 const ic=n=>`<svg class="ic" viewBox="0 0 24 24"><path d="${P[n]}"/></svg>`;
 const LOGO='<svg viewBox="0 0 108 108" width="100%" height="100%" aria-label="MultiWA"><rect width="108" height="108" rx="24" fill="#063e36"/><path d="M54,26 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#ffffff"/><circle cx="58" cy="36" r="3.5" fill="#063e36"/><circle cx="70" cy="36" r="3.5" fill="#063e36"/><path d="M32,76 L28,90 L44,78 z" fill="#25d366"/><path d="M38,44 h16 a14,14 0 0 1 14,14 v6 a14,14 0 0 1 -14,14 h-16 a14,14 0 0 1 -14,-14 v-6 a14,14 0 0 1 14,-14 z" fill="#25d366"/><circle cx="35" cy="61" r="4.2" fill="#ffffff"/><circle cx="46" cy="61" r="4.2" fill="#ffffff"/><circle cx="57" cy="61" r="4.2" fill="#ffffff"/></svg>';
 $('loginmark').innerHTML=LOGO;$('headmark').innerHTML=LOGO;
@@ -215,9 +235,9 @@ $('loginbtn').innerHTML=ic('key')+'Open MultiWA Web';$('keyic').innerHTML=ic('lo
 $('feats').innerHTML=[['chat','All accounts'],['photo','Photo & video'],['status','Status'],['lock','Encrypted backup']].map(f=>`<span>${ic(f[0])}${f[1]}</span>`).join('');
 $('sendbtn').innerHTML=ic('send');$('back').innerHTML=ic('back');
 $('refresh').innerHTML=ic('refresh');$('logout').innerHTML=ic('logout');$('searchic').innerHTML=ic('search');
-$('newchat').innerHTML=ic('plus');$('emojibtn').innerHTML=ic('emoji');
+$('newchat').innerHTML=ic('plus');$('emojibtn').innerHTML=ic('emoji');$('attachbtn').innerHTML=ic('attach');
 $('tabchats').innerHTML=ic('chat')+'Chats';$('tabstatus').innerHTML=ic('status')+'Status';
-let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={};
+let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={},replyTo=null,attachFile=null;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3400)}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{'x-api-key':key,'content-type':'application/json'}});
@@ -231,6 +251,8 @@ function avHtml(name,num,ring){const s=String(name||num||'?');let h=0;for(const 
 const col=`linear-gradient(135deg,hsl(${HUES[h%HUES.length]} 62% 42%),hsl(${(HUES[h%HUES.length]+38)%360} 66% 32%))`;
 const ini=esc(s.trim().slice(0,1).toUpperCase()||'?');
 return ring?`<span class="av ring"><i style="background:${col}">${ini}</i></span>`:`<span class="av" style="background:${col}">${ini}</span>`}
+function avImg(name,num,akey,ring){return akey?`<span class="av${ring?' ring':''}"><img data-mk="${esc(akey)}" alt=""></span>`:avHtml(name,num,ring)}
+function hydrateAvatars(root){(root||document).querySelectorAll('img[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk))}
 const accNow=()=>state?.accounts.find(a=>a.name===selAcc);
 async function load(){
 state=await api('/api/web/state');
@@ -261,10 +283,10 @@ const q=$('search').value.trim().toLowerCase();
 const list=convList().filter(c=>!q||(c.chat_name||'').toLowerCase().includes(q)||String(c.number).includes(q));
 const html=list.map(c=>{const prev=c.body?esc(c.body):c.media_type?(()=>{const[ic2,lb]=mediaLabel(c.media_type);return ic(ic2)+lb})():'<i>New chat</i>';
 const grp=String(c.number).startsWith('g:');
-return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}">${avHtml(c.chat_name,c.number)}<span class="cm"><b>${esc(c.chat_name||c.number)}${grp?'':''}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}</span></button>`}).join('')
+return `<button class="conv ${c.number===selNum?'on':''}" data-num="${esc(c.number)}">${avImg(c.chat_name,c.number,c.avatar_key)}<span class="cm"><b>${esc(c.chat_name||c.number)}${grp?'':''}</b><small>${prev}</small></span><span class="ct">${fmtTime(c.ts)}</span></button>`}).join('')
 ||'<p class="note">'+ic('info')+'<span>No chats in backup yet. Tap + to start a new chat by number.</span></p>';
 if(html!==convsHash){convsHash=html;$('convs').innerHTML=html;
-document.querySelectorAll('[data-num]').forEach(b=>b.onclick=()=>openChat(b.dataset.num));}
+document.querySelectorAll('[data-num]').forEach(b=>b.onclick=()=>openChat(b.dataset.num));hydrateAvatars($('convs'))}
 }
 function statusGroups(){const acc=accNow();const map=new Map();
 for(const s of(acc?.statuses||[])){const k=s.sender||s.sender_name||'unknown';
@@ -274,12 +296,12 @@ return[...map.values()].sort((a,b)=>b.items[b.items.length-1].created_at-a.items
 function renderStatuses(){
 const q=$('search').value.trim().toLowerCase();
 const list=statusGroups().filter(g=>!q||g.name.toLowerCase().includes(q));
-const html=list.map((g,i)=>{const last=g.items[g.items.length-1];
+const html=`<button class="postbtn" id="poststatus">${ic('plus')}Post my status</button>`+list.map((g,i)=>{const last=g.items[g.items.length-1];
 const prev=last.body?esc(last.body):last.media_type?(()=>{const[ic2,lb]=mediaLabel(last.media_type);return ic(ic2)+lb})():'Status';
-return `<button class="conv" data-status="${i}">${avHtml(g.name,g.sender,true)}<span class="cm"><b>${esc(g.name)}</b><small>${prev}</small></span><span class="ct">${fmtTime(last.created_at)}</span></button>`}).join('')
+return `<button class="conv" data-status="${i}">${avImg(g.name,g.sender,last.avatar_key,true)}<span class="cm"><b>${esc(g.name)}</b><small>${prev}</small></span><span class="ct">${fmtTime(last.created_at)}</span></button>`}).join('')
 ||'<p class="note">'+ic('status')+'<span>No status in the last 24 hours in backup. Status appears after the phone backup sync.</span></p>';
 if(html!==convsHash){convsHash=html;$('convs').innerHTML=html;
-document.querySelectorAll('[data-status]').forEach(b=>b.onclick=()=>openStatus(list[Number(b.dataset.status)],0));}
+document.querySelectorAll('[data-status]').forEach(b=>b.onclick=()=>openStatus(list[Number(b.dataset.status)],0));const ps=$('poststatus');if(ps)ps.onclick=openPostStatus;hydrateAvatars($('convs'))}
 }
 function renderEmpty(){threadHash='empty';$('title').textContent='Chats';$('titleav').innerHTML='';
 $('thread').innerHTML='<div class="empty"><div class="mark">'+LOGO+'</div><h3>MultiWA Web</h3><p>Select a chat, check Status, or tap + for a new chat. Sending works when your phone is online with MultiWA running.</p></div>'}
@@ -323,11 +345,27 @@ th.querySelectorAll('[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
 th.querySelectorAll('[data-menu]').forEach(b=>b.onclick=e=>{e.stopPropagation();openMenu(b,msgById[b.dataset.menu])});
 th.scrollTop=nearBottom?th.scrollHeight:oldTop;
 }
-function syncComposer(){const on=!!selNum;$('text').disabled=!on;$('sendbtn').disabled=!on;
-$('text').placeholder=on?'Message':'Select a chat first'}
+function syncComposer(){const on=!!selNum;$('text').disabled=!on;$('sendbtn').disabled=!on;$('attachbtn').disabled=!on;
+$('text').placeholder=on?(attachFile?'Add a caption (optional)':'Message'):'Select a chat first'}
+function showReplyBar(){const b=$('replybar');if(!replyTo){b.hidden=true;b.innerHTML='';return}
+b.hidden=false;b.innerHTML=ic('reply')+'<span><b>Replying</b> · '+esc((replyTo.body||'Media').slice(0,90))+'</span><button type="button" class="iconbtn" id="replyx" title="Cancel reply">'+ic('close')+'</button>';
+$('replyx').onclick=()=>{replyTo=null;showReplyBar()}}
+function showAttach(){const b=$('attachchip');if(!attachFile){b.hidden=true;b.innerHTML='';syncComposer();return}
+const t=attachFile.type.startsWith('image/')?'photo':attachFile.type.startsWith('video/')?'video':attachFile.type.startsWith('audio/')?'voice':'doc';
+b.hidden=false;b.innerHTML=ic(t)+'<span>'+esc(attachFile.name)+' · '+(attachFile.size/1048576).toFixed(1)+' MB</span><button type="button" class="iconbtn" id="attachx" title="Remove file">'+ic('close')+'</button>';
+$('attachx').onclick=()=>{attachFile=null;$('filepick').value='';showAttach()};syncComposer()}
+$('attachbtn').onclick=()=>$('filepick').click();
+$('filepick').onchange=e=>{const f=e.target.files[0];if(!f)return;
+if(f.size>25*1048576){toast('File too large (max 25 MB)');return}attachFile=f;showAttach();$('text').focus()};
+async function uploadFile(f){const r=await fetch('/api/web/upload?name='+encodeURIComponent(f.name)+'&mime='+encodeURIComponent(f.type||'application/octet-stream'),
+{method:'POST',headers:{'x-api-key':key,'content-type':'application/octet-stream'},body:f});
+if(!r.ok)throw new Error('Upload failed ('+r.status+')');return (await r.json()).key}
+const mediaTypeOf=f=>f.type.startsWith('image/')?'image':f.type.startsWith('video/')?'video':f.type.startsWith('audio/')?'audio':'document';
+async function webAction(kind,number,message,payload){await api('/api/web/action',{method:'POST',
+body:JSON.stringify({account:selAcc,kind,number,message,payload})})}
 async function openChat(num,name){selNum=num;threadHash='';$('app').classList.add('chat');
 const c=convList().find(x=>x.number===num);selName=name||c?.chat_name||num;
-$('title').textContent=selName;$('titleav').innerHTML=avHtml(selName,num);
+$('title').textContent=selName;$('titleav').innerHTML=avImg(selName,num,c?.avatar_key);hydrateAvatars($('titleav'));
 syncComposer();convsHash='';await load()}
 $('back').onclick=()=>{$('app').classList.remove('chat');selNum='';selName='';threadHash='';syncComposer();renderEmpty();convsHash='';renderRail()};
 $('search').oninput=()=>{convsHash='';renderRail()};
@@ -346,9 +384,17 @@ document.addEventListener('click',e=>{if(!$('emojipick').hidden&&!e.target.close
 if(!e.target.closest('#menu'))$('menu').innerHTML=''});
 async function sendText(number,text){await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,number,message:text})})}
 $('composer').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();
-if(!selNum){toast('Select a chat first');return}if(!t)return;
+if(!selNum){toast('Select a chat first');return}if(!t&&!attachFile)return;
 $('sendbtn').disabled=true;$('emojipick').hidden=true;
-try{await sendText(selNum,t);$('text').value='';$('text').style.height='auto';threadHash='';toast('Queued — phone app will send it');await load()}
+try{
+if(attachFile){const mk=await uploadFile(attachFile);
+await webAction('media',selNum,t,{media_key:mk,media_type:mediaTypeOf(attachFile),media_name:attachFile.name,media_mime:attachFile.type,
+...(replyTo?.wa_id?{reply_wa_id:replyTo.wa_id,reply_text:(replyTo.body||'Media').slice(0,120)}:{})});
+attachFile=null;$('filepick').value='';showAttach()}
+else if(replyTo?.wa_id)await webAction('text',selNum,t,{reply_wa_id:replyTo.wa_id,reply_text:(replyTo.body||'Media').slice(0,120)});
+else await sendText(selNum,t);
+replyTo=null;showReplyBar();
+$('text').value='';$('text').style.height='auto';threadHash='';toast('Queued — phone app will send it');await load()}
 catch(err){toast(err.message)}finally{syncComposer()}};
 /* ---------- modals ---------- */
 function closeModal(){$('modal').innerHTML=''}
@@ -371,9 +417,10 @@ closeModal();view='chats';convsHash='';await openChat(n,name);$('text').focus()}
 $('chathead').onclick=async e=>{if(e.target.closest('#back')||!selNum)return;
 try{const p=await api('/api/web/profile?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
 const disp=p.chat_name||selName||p.number;
-showModal(`<div class="sheet"><div class="bigav" style="background:linear-gradient(135deg,#00A884,#063E36)">${esc(disp.trim().slice(0,1).toUpperCase())}</div>
+showModal(`<div class="sheet"><div class="bigav" style="background:linear-gradient(135deg,#00A884,#063E36)">${p.avatar_key?`<img data-mk="${esc(p.avatar_key)}" alt="">`:esc(disp.trim().slice(0,1).toUpperCase())}</div>
 <h2 style="text-align:center">${esc(disp)}</h2>
 <p class="sub" style="text-align:center">${p.is_group?'Group chat':'+'+esc(p.number)} · via ${esc(p.account)}</p>
+${p.about?`<div class="row">${ic('info')}<span>${esc(p.about)}</span></div>`:''}
 <div class="statgrid">
 <div class="stat"><b>${p.total}</b><small>Messages in backup</small></div>
 <div class="stat"><b>${p.media}</b><small>Photos / media</small></div>
@@ -383,13 +430,21 @@ ${p.participants?.length?`<div class="row">${ic('group')}<span>${esc(p.participa
 ${p.is_group?'':`<a class="btn" style="text-decoration:none" href="tel:+${esc(p.number)}">${ic('phone')}Call +${esc(p.number)}</a>
 <button class="btn" id="copynum" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('copy')}Copy number</button>`}
 <button class="btn" id="profclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Close</button></div>`);
-$('profclose').onclick=closeModal;
+hydrateAvatars($('modal'));$('profclose').onclick=closeModal;
 const cp=$('copynum');if(cp)cp.onclick=()=>navigator.clipboard.writeText('+'+p.number).then(()=>toast('Number copied'));
 }catch(err){toast(err.message)}};
 function openMenu(btn,m){if(!m)return;const r=btn.getBoundingClientRect();
 const items=[];
+const canWa=!!m.wa_id&&!m.deleted;
+if(canWa)items.push(['emoji','React',()=>openReact(btn,m)]);
+if(canWa)items.push(['reply','Reply',()=>{replyTo=m;showReplyBar();$('text').focus()}]);
+if(canWa&&m.direction==='out'&&m.body&&Date.now()-m.created_at<14*60*1000)
+items.push(['edit','Edit',()=>openEdit(m)]);
+if(canWa&&m.direction==='out'&&['sent','delivered','read'].includes(m.status))
+items.push(['trash','Delete for everyone',async()=>{if(!confirm('Delete this message for everyone?'))return;
+try{await webAction('delete',selNum,'',{wa_id:m.wa_id});toast('Delete queued — phone app will do it');threadHash='';await load()}catch(e){toast(e.message)}}]);
 if(m.body)items.push(['copy','Copy text',async()=>{await navigator.clipboard.writeText(m.body);toast('Copied')}]);
-if(m.body&&!m.deleted)items.push(['forward','Forward',()=>openForward(m.body)]);
+if((m.body||m.media_key)&&!m.deleted)items.push(['forward','Forward',()=>openForward(m)]);
 if(m.media_key)items.push(['download','Download media',async()=>{
 const res=await fetch('/api/web/media/'+m.media_key,{headers:{'x-api-key':key}});
 if(!res.ok){toast('Media not in backup');return}
@@ -399,15 +454,47 @@ if(!items.length)items.push(['info','No actions for this message',()=>{}]);
 $('menu').innerHTML=`<div class="menu" style="top:${Math.min(innerHeight-60-items.length*48,r.bottom+4)}px;left:${Math.max(8,Math.min(innerWidth-226,r.left-170))}px">`+
 items.map((it,i)=>`<button data-i="${i}">${ic(it[0])}${it[1]}</button>`).join('')+'</div>';
 $('menu').querySelectorAll('button').forEach(b=>b.onclick=()=>{$('menu').innerHTML='';items[Number(b.dataset.i)][2]()})}
-function openForward(text){
-const list=convList();
+function openReact(btn,m){const r=btn.getBoundingClientRect();
+const ems=['❤️','😂','😮','😢','🙏','👍'];
+$('menu').innerHTML=`<div class="menu" style="top:${Math.max(8,r.top-58)}px;left:${Math.max(8,Math.min(innerWidth-270,r.left-200))}px"><div class="reactrow">`+
+ems.map(e=>`<button data-re="${e}">${e}</button>`).join('')+'</div></div>';
+$('menu').querySelectorAll('[data-re]').forEach(b=>b.onclick=async()=>{$('menu').innerHTML='';
+try{await webAction('react',selNum,'',{wa_id:m.wa_id,emoji:b.dataset.re});toast('Reaction queued — phone app will send it');threadHash='';await load()}catch(e){toast(e.message)}})}
+function openEdit(m){
+showModal(`<form class="sheet" id="edform"><div class="row">${ic('edit')}<h2>Edit message</h2></div>
+<div class="fieldwrap">${ic('chat')}<input class="field" id="edtext" value="${esc(m.body)}"></div>
+<button class="btn">${ic('check')}Save edit</button>
+<button type="button" class="btn" id="edclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></form>`);
+$('edclose').onclick=closeModal;$('edtext').focus();
+$('edform').onsubmit=async e=>{e.preventDefault();const t=$('edtext').value.trim();if(!t)return;
+try{await webAction('edit',selNum,t,{wa_id:m.wa_id});closeModal();toast('Edit queued — phone app will send it');threadHash='';await load()}catch(err){toast(err.message)}}}
+function openPostStatus(){
+showModal(`<form class="sheet" id="stform"><div class="row">${ic('status')}<h2>Post my status</h2></div>
+<p class="sub">Text status, or attach a photo/video. Your phone app posts it; contacts see it for 24 hours.</p>
+<div class="fieldwrap">${ic('chat')}<input class="field" id="sttext" placeholder="Status text / caption"></div>
+<div class="fieldwrap">${ic('photo')}<input class="field" id="stfile" type="file" accept="image/*,video/*"></div>
+<div class="err" id="sterr"></div>
+<button class="btn">${ic('send')}Post status</button>
+<button type="button" class="btn" id="stclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></form>`);
+$('stclose').onclick=closeModal;
+$('stform').onsubmit=async e=>{e.preventDefault();const t=$('sttext').value.trim();const f=$('stfile').files[0];
+if(!t&&!f){$('sterr').textContent='Write something or choose a photo/video.';return}
+if(f&&f.size>25*1048576){$('sterr').textContent='File too large (max 25 MB).';return}
+try{const pl=f?{media_key:await uploadFile(f),media_type:mediaTypeOf(f),media_name:f.name,media_mime:f.type}:{bg:'#075E54'};
+await webAction('status','status',t,pl);closeModal();toast('Status queued — phone app will post it');await load()}
+catch(err){$('sterr').textContent=err.message}}}
+function openForward(m){
+const list=convList();const text=m.body||'';
 showModal(`<div class="sheet"><div class="row">${ic('forward')}<h2>Forward to</h2></div>
-<p class="sub">“${esc(text.slice(0,90))}${text.length>90?'…':''}”</p>
-<div class="picklist">${list.map(c=>`<button class="conv" data-fwd="${esc(c.number)}">${avHtml(c.chat_name,c.number)}<span class="cm"><b>${esc(c.chat_name||c.number)}</b><small>${String(c.number).startsWith('g:')?'Group':'+'+esc(c.number)}</small></span></button>`).join('')||'<p class="sub">No chats yet.</p>'}</div>
+<p class="sub">${m.media_key?'Media message':'“'+esc(text.slice(0,90))+(text.length>90?'…':'')+'”'}</p>
+<div class="picklist">${list.map(c=>`<button class="conv" data-fwd="${esc(c.number)}">${avImg(c.chat_name,c.number,c.avatar_key)}<span class="cm"><b>${esc(c.chat_name||c.number)}</b><small>${String(c.number).startsWith('g:')?'Group':'+'+esc(c.number)}</small></span></button>`).join('')||'<p class="sub">No chats yet.</p>'}</div>
 <button class="btn" id="fwdclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></div>`);
+hydrateAvatars($('modal'));
 $('fwdclose').onclick=closeModal;
 document.querySelectorAll('[data-fwd]').forEach(b=>b.onclick=async()=>{
-try{await sendText(b.dataset.fwd,text);closeModal();toast('Forward queued — phone app will send it');threadHash='';await load()}
+try{if(m.media_key)await webAction('media',b.dataset.fwd,text,{media_key:m.media_key,media_type:m.media_type,media_name:m.media_name,media_mime:m.media_mime});
+else await sendText(b.dataset.fwd,text);
+closeModal();toast('Forward queued — phone app will send it');threadHash='';await load()}
 catch(e){toast(e.message)}})}
 function openStatus(g,idx){if(!g||!g.items.length)return;idx=Math.max(0,Math.min(g.items.length-1,idx));
 const s=g.items[idx];
