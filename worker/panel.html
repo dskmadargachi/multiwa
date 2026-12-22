@@ -148,6 +148,10 @@ background-image:radial-gradient(rgba(0,128,105,.10) 1.1px,transparent 1.1px);ba
 .statusview .nav{position:absolute;top:0;bottom:0;width:34%;border:0;background:transparent;cursor:pointer;z-index:3}
 .statusview .nav.l{left:0}.statusview .nav.r{right:0}
 .statusview .x{position:absolute;top:26px;right:12px;z-index:4;color:#fff}
+.outboxfail{margin:10px 14px 0;padding:11px 13px;border-radius:16px;background:rgba(186,26,26,.10);border:1px solid rgba(186,26,26,.35);color:var(--ink);font-size:13px;display:grid;gap:8px}
+.outboxfail .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.outboxfail button,.b .obtn{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:5px 12px;font-weight:700;cursor:pointer;font-size:12px}
+.b .obtn{margin:6px 6px 0 0}
 .toast{position:fixed;left:50%;top:20px;transform:translate(-50%,-8px);background:var(--ink);color:var(--panel);padding:11px 20px;border-radius:999px;font-weight:700;opacity:0;transition:.22s;z-index:60;max-width:92vw;text-align:center;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 #back{display:none}
@@ -179,7 +183,7 @@ background-image:radial-gradient(rgba(0,128,105,.10) 1.1px,transparent 1.1px);ba
 <div class="acc" id="accounts"></div>
 <div class="tabs"><button id="tabchats"></button><button id="tabstatus"></button></div>
 <div class="searchbar"><span id="searchic"></span><input id="search" placeholder="Search chats"></div>
-<p class="note" id="note"></p><div class="convs" id="convs"></div>
+<p class="note" id="note"></p><div id="outboxfail"></div><div class="convs" id="convs"></div>
 <button class="fab" id="newchat" title="New chat"></button></aside>
 <main class="main">
 <div class="head chathead" id="chathead"><button class="iconbtn" id="back" title="Back"></button><span id="titleav"></span><b class="plain" id="title">Chats</b><span class="pill" id="accpill"></span></div>
@@ -237,12 +241,15 @@ $('sendbtn').innerHTML=ic('send');$('back').innerHTML=ic('back');
 $('refresh').innerHTML=ic('refresh');$('logout').innerHTML=ic('logout');$('searchic').innerHTML=ic('search');
 $('newchat').innerHTML=ic('plus');$('emojibtn').innerHTML=ic('emoji');$('attachbtn').innerHTML=ic('attach');
 $('tabchats').innerHTML=ic('chat')+'Chats';$('tabstatus').innerHTML=ic('status')+'Status';
-let key=sessionStorage.getItem('multiwa_key')||'',state=null,selAcc='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={},replyTo=null,attachFile=null;
+let key=sessionStorage.getItem('multiwa_token')||'',state=null,selAcc='',selAccUid='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={},replyTo=null,attachFile=null;
+sessionStorage.removeItem('multiwa_key');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3400)}
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{'x-api-key':key,'content-type':'application/json'}});
 if(!r.ok){let e='';try{e=(await r.json()).error||''}catch(_){}
-throw new Error(r.status===401?'Wrong key. Use the backup key from MultiWA app Settings.':(e||'Server error '+r.status))}return r.json()}
+if(r.status===401&&key){sessionStorage.removeItem('multiwa_token');key='';$('app').hidden=true;$('login').hidden=false}
+throw new Error(r.status===401?'Session expired. Enter the backup key again.':(e||'Server error '+r.status))}return r.json()}
+async function outboxAct(id,act){try{await api('/api/web/outbox/'+id+'/'+act,{method:'POST',body:'{}'});threadHash='';toast(act==='retry'?'Queued again — phone app will send it':'Cancelled');await load()}catch(e){toast(e.message)}}
 const mediaLabel=m=>({image:['photo','Photo'],video:['video','Video'],audio:['voice','Voice message'],document:['doc','Document'],sticker:['sticker','Sticker']}[m]||['doc','Media']);
 function fmtTime(ts){if(!ts)return'';const d=new Date(ts),t=new Date();
 return d.toDateString()===t.toDateString()?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleDateString([],{day:'numeric',month:'short'})}
@@ -253,11 +260,11 @@ const ini=esc(s.trim().slice(0,1).toUpperCase()||'?');
 return ring?`<span class="av ring"><i style="background:${col}">${ini}</i></span>`:`<span class="av" style="background:${col}">${ini}</span>`}
 function avImg(name,num,akey,ring){return akey?`<span class="av${ring?' ring':''}"><img data-mk="${esc(akey)}" alt=""></span>`:avHtml(name,num,ring)}
 function hydrateAvatars(root){(root||document).querySelectorAll('img[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk))}
-const accNow=()=>state?.accounts.find(a=>a.name===selAcc);
+const accNow=()=>state?.accounts.find(a=>selAccUid?a.uid===selAccUid:a.name===selAcc);
 async function load(){
 state=await api('/api/web/state');
-if(!selAcc&&state.accounts.length)selAcc=state.accounts[0].name;
-if(selAcc&&!state.accounts.some(a=>a.name===selAcc))selAcc=state.accounts[0]?.name||'';
+if(!selAcc&&state.accounts.length){selAcc=state.accounts[0].name;selAccUid=state.accounts[0].uid||''}
+if(selAcc&&!state.accounts.some(a=>selAccUid?a.uid===selAccUid:a.name===selAcc)){selAcc=state.accounts[0]?.name||'';selAccUid=state.accounts[0]?.uid||''}
 $('login').hidden=true;$('app').hidden=false;
 const phoneOn=state.phone_seen_at&&Date.now()-state.phone_seen_at<35000;
 $('phonepill').innerHTML='<span class="dot'+(phoneOn?' on':'')+'"></span>'+(phoneOn?'Online':state.phone_seen_at?'Seen '+fmtTime(state.phone_seen_at):'Not seen');
@@ -265,8 +272,12 @@ $('note').innerHTML=ic('info')+'<span>'+esc(state.accounts.length?
 ('Backup: '+state.messages+' messages'+(state.last_sync_at?' · last message '+new Date(state.last_sync_at).toLocaleString():'')+
 (state.pending_sends?' · '+state.pending_sends+' send(s) waiting for phone':'')+'. '+(phoneOn?'Phone is online — sending works.':'Phone must be online with MultiWA running to send.')):
 'No backup yet. Open MultiWA, Settings → Backup, save Worker link + key, then Backup now.')+'</span>';
-$('accounts').innerHTML=state.accounts.map(a=>`<button class="${a.name===selAcc?'on':''}" data-acc="${esc(a.name)}">${ic('person')}${esc(a.name)}</button>`).join('');
-document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selNum='';selName='';threadHash='';convsHash='';$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
+$('accounts').innerHTML=state.accounts.map(a=>`<button class="${(selAccUid?a.uid===selAccUid:a.name===selAcc)?'on':''}" data-acc="${esc(a.name)}" data-uid="${esc(a.uid||'')}">${ic('person')}${esc(a.name)}</button>`).join('');
+document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selAccUid=b.dataset.uid||'';selNum='';selName='';threadHash='';convsHash='';replyTo=null;showReplyBar();attachFile=null;showAttach();$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
+const failed=(state.outbox||[]).filter(o=>o.status==='failed');
+$('outboxfail').innerHTML=failed.length?`<div class="outboxfail"><b>${failed.length} queued item(s) failed</b>`+failed.map(o=>`<div class="row"><span>${esc(o.kind||'text')} to ${esc(o.number==='status'?'Status':'+'+o.number)} (${esc(o.account_name||'')}) — ${esc(o.error||'phone could not send this')}</span><button data-ob-retry="${o.id}">Retry</button><button data-ob-cancel="${o.id}">Cancel</button></div>`).join('')+'</div>':'';
+document.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry'));
+document.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel'));
 $('accpill').innerHTML=selAcc?ic('person')+esc(selAcc):'';
 $('tabchats').classList.toggle('on',view==='chats');$('tabstatus').classList.toggle('on',view==='status');
 $('search').placeholder=view==='chats'?'Search chats':'Search status';
@@ -274,7 +285,7 @@ renderRail();
 if(selNum)await loadThread();else if(!threadHash)renderEmpty();
 }
 function convList(){const acc=accNow();const base=acc?.conversations||[];
-const extra=localChats.filter(l=>l.account===selAcc&&!base.some(c=>c.number===l.number))
+const extra=localChats.filter(l=>l.account===selAcc&&(!selAccUid||l.uid===selAccUid)&&!base.some(c=>c.number===l.number))
 .map(l=>({number:l.number,chat_name:l.name,body:'',media_type:null,ts:l.ts}));
 return[...extra,...base]}
 function renderRail(){view==='chats'?renderConvs():renderStatuses()}
@@ -312,8 +323,8 @@ try{const r=await fetch('/api/web/media/'+mkey,{headers:{'x-api-key':key}});
 if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());mediaUrls[mkey]=u;el.src=u}
 catch(_){el.replaceWith(Object.assign(document.createElement('span'),{className:'medialabel',textContent:'Media not in backup'}))}}
 async function loadThread(){
-const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
-const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.my_reaction,m.deleted,m.edited,m.starred]));
+const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&account_uid='+encodeURIComponent(selAccUid)+'&number='+encodeURIComponent(selNum));
+const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.my_reaction,m.deleted,m.edited,m.starred,m.outbox_status]));
 if(hash===threadHash)return;threadHash=hash;msgById={};
 const th=$('thread'),nearBottom=th.scrollHeight-th.scrollTop-th.clientHeight<170,oldTop=th.scrollTop;
 let lastDay='';
@@ -339,10 +350,13 @@ if(tags.length)inner+='<span class="tags">'+tags.map(t=>`<span class="tag">${ic(
 const sender=(String(selNum).startsWith('g:')&&m.sender_name&&m.direction!=='out')?`<span class="sender">${esc(m.sender_name)}</span>`:'';
 const st=m.direction==='out'&&m.status?' · '+esc(m.status):'';
 const react=(m.my_reaction||m.reaction)?`<span class="react">${esc(m.my_reaction||m.reaction)}</span>`:'';
-return chip+`<div class="b ${m.direction==='out'?'out':''}"><button class="menubtn" data-menu="${esc(m.id)}" title="Message options">${ic('chev')}</button>${sender}${inner}<small>${new Date(m.created_at).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}${st}</small>${react}</div>`}).join('')
+const obtn=m.outbox_status==='failed'?`<div><button class="obtn" data-ob-retry="${m.outbox_id}">Retry</button><button class="obtn" data-ob-cancel="${m.outbox_id}">Cancel</button></div>`:m.outbox_status==='pending'?`<div><button class="obtn" data-ob-cancel="${m.outbox_id}">Cancel queued</button></div>`:'';
+return chip+`<div class="b ${m.direction==='out'?'out':''}"><button class="menubtn" data-menu="${esc(m.id)}" title="Message options">${ic('chev')}</button>${sender}${inner}${obtn}<small>${new Date(m.created_at).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}${st}</small>${react}</div>`}).join('')
 ||'<div class="empty"><div class="mark">'+LOGO+'</div><h3>No messages yet</h3><p>Send the first message below. Your phone app will deliver it.</p></div>';
 th.querySelectorAll('[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
 th.querySelectorAll('[data-menu]').forEach(b=>b.onclick=e=>{e.stopPropagation();openMenu(b,msgById[b.dataset.menu])});
+th.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry'));
+th.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel'));
 th.scrollTop=nearBottom?th.scrollHeight:oldTop;
 }
 function syncComposer(){const on=!!selNum;$('text').disabled=!on;$('sendbtn').disabled=!on;$('attachbtn').disabled=!on;
@@ -362,7 +376,7 @@ async function uploadFile(f){const r=await fetch('/api/web/upload?name='+encodeU
 if(!r.ok)throw new Error('Upload failed ('+r.status+')');return (await r.json()).key}
 const mediaTypeOf=f=>f.type.startsWith('image/')?'image':f.type.startsWith('video/')?'video':f.type.startsWith('audio/')?'audio':'document';
 async function webAction(kind,number,message,payload){await api('/api/web/action',{method:'POST',
-body:JSON.stringify({account:selAcc,kind,number,message,payload})})}
+body:JSON.stringify({account:selAcc,account_uid:selAccUid,kind,number,message,payload})})}
 async function openChat(num,name){selNum=num;threadHash='';$('app').classList.add('chat');
 const c=convList().find(x=>x.number===num);selName=name||c?.chat_name||num;
 $('title').textContent=selName;$('titleav').innerHTML=avImg(selName,num,c?.avatar_key);hydrateAvatars($('titleav'));
@@ -372,7 +386,7 @@ $('search').oninput=()=>{convsHash='';renderRail()};
 $('tabchats').onclick=()=>{view='chats';convsHash='';load().catch(e=>toast(e.message))};
 $('tabstatus').onclick=()=>{view='status';convsHash='';load().catch(e=>toast(e.message))};
 $('refresh').onclick=()=>load().then(()=>toast('Refreshed')).catch(e=>toast(e.message));
-$('logout').onclick=()=>{sessionStorage.removeItem('multiwa_key');location.reload()};
+$('logout').onclick=()=>{sessionStorage.removeItem('multiwa_token');location.reload()};
 $('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('composer').requestSubmit()}});
 $('text').addEventListener('input',e=>{e.target.style.height='auto';e.target.style.height=Math.min(124,e.target.scrollHeight)+'px'});
 const EMOJIS=['😀','😂','🥰','😍','😊','🙏','👍','❤️','🔥','🎉','😢','😮','🤔','👏','💯','✅','🌹','☀️','🌙','⭐','🍵','🚗','📱','💰'];
@@ -382,7 +396,7 @@ t.value+=b.textContent;t.focus();t.dispatchEvent(new Event('input'))});
 $('emojibtn').onclick=()=>{$('emojipick').hidden=!$('emojipick').hidden};
 document.addEventListener('click',e=>{if(!$('emojipick').hidden&&!e.target.closest('#emojipick,#emojibtn'))$('emojipick').hidden=true;
 if(!e.target.closest('#menu'))$('menu').innerHTML=''});
-async function sendText(number,text){await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,number,message:text})})}
+async function sendText(number,text){await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,account_uid:selAccUid,number,message:text})})}
 $('composer').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();
 if(!selNum){toast('Select a chat first');return}if(!t&&!attachFile)return;
 $('sendbtn').disabled=true;$('emojipick').hidden=true;
@@ -412,10 +426,10 @@ $('ncform').onsubmit=async e=>{e.preventDefault();
 let n=$('ncnum').value.replace(/\D/g,'');if(n.length===10)n='91'+n;
 if(n.length<11||n.length>15){$('ncerr').textContent='Enter a correct mobile number.';return}
 const name=$('ncname').value.trim()||('+'+n);
-if(!localChats.some(l=>l.account===selAcc&&l.number===n))localChats.push({account:selAcc,number:n,name,ts:Date.now()});
+if(!localChats.some(l=>l.account===selAcc&&l.number===n))localChats.push({account:selAcc,uid:selAccUid,number:n,name,ts:Date.now()});
 closeModal();view='chats';convsHash='';await openChat(n,name);$('text').focus()}};
 $('chathead').onclick=async e=>{if(e.target.closest('#back')||!selNum)return;
-try{const p=await api('/api/web/profile?account='+encodeURIComponent(selAcc)+'&number='+encodeURIComponent(selNum));
+try{const p=await api('/api/web/profile?account='+encodeURIComponent(selAcc)+'&account_uid='+encodeURIComponent(selAccUid)+'&number='+encodeURIComponent(selNum));
 const disp=p.chat_name||selName||p.number;
 showModal(`<div class="sheet"><div class="bigav" style="background:linear-gradient(135deg,#00A884,#063E36)">${p.avatar_key?`<img data-mk="${esc(p.avatar_key)}" alt="">`:esc(disp.trim().slice(0,1).toUpperCase())}</div>
 <h2 style="text-align:center">${esc(disp)}</h2>
@@ -515,11 +529,14 @@ $('stx').onclick=closeModal;
 $('stprev').onclick=()=>idx>0?openStatus(g,idx-1):closeModal();
 $('stnext').onclick=()=>idx<g.items.length-1?openStatus(g,idx+1):closeModal()}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();$('menu').innerHTML=''}});
-$('loginform').onsubmit=async e=>{e.preventDefault();key=$('key').value.trim();$('err').textContent='';
-if(!key){$('err').textContent='Enter your backup key.';return}
+$('loginform').onsubmit=async e=>{e.preventDefault();const given=$('key').value.trim();$('err').textContent='';
+if(!given){$('err').textContent='Enter your backup key.';return}
 $('loginbtn').disabled=true;
-try{await load();sessionStorage.setItem('multiwa_key',key)}
+try{const r=await fetch('/api/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:given})});
+const j=await r.json().catch(()=>({}));
+if(!r.ok)throw new Error(r.status===429?(j.error||'Too many wrong tries. Wait a few minutes.'):'Wrong key. Use the backup key from MultiWA app Settings.');
+key=j.token;$('key').value='';sessionStorage.setItem('multiwa_token',key);await load()}
 catch(err){$('err').textContent=err.message}finally{$('loginbtn').disabled=false}};
-if(key)load().catch(err=>{sessionStorage.removeItem('multiwa_key');key='';$('err').textContent=err.message});
+if(key)load().catch(err=>{sessionStorage.removeItem('multiwa_token');key='';$('err').textContent=err.message});
 setInterval(()=>{if(!$('app').hidden&&!document.hidden&&!$('modal').innerHTML)load().catch(()=>{})},5000);
 </script></body></html>

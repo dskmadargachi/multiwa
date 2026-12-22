@@ -23,7 +23,8 @@ async function getKey(env) {
 }
 async function encBytes(env, buf) {
   const k = await getKey(env)
-  if (!k) return buf
+  // Fail closed: never silently store plaintext when ENC_KEY is missing.
+  if (!k) throw new Error('ENC_KEY is not set on the server: refusing to save unencrypted data')
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, buf))
   const out = new Uint8Array(4 + 12 + ct.length)
@@ -40,7 +41,7 @@ async function decBytes(env, buf) {
 async function enc(env, text) {
   if (text == null || text === '') return text
   const k = await getKey(env)
-  if (!k) return text
+  if (!k) throw new Error('ENC_KEY is not set on the server: refusing to save unencrypted data')
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(String(text))))
   const out = new Uint8Array(12 + ct.length); out.set(iv, 0); out.set(ct, 12)
@@ -87,6 +88,61 @@ const norm = (s) => {
   return n.length === 10 ? DEFAULT_CC + n : n
 }
 const MAX_MEDIA = 25 * 1024 * 1024 // KV value limit
+// ---------- MultiWA Web scoped session (item: web/phone key separation) ----------
+// The backup key is used ONCE at /api/web/login and exchanged for a
+// short-lived random token; only its SHA-256 hash is stored. Web endpoints
+// accept ONLY that token, so a leaked web token can never reach backup
+// push/pull, session blobs or outbox acknowledgement (phone-only routes
+// still require APP_KEY/MULTIWA_KEY). Login failures are rate-limited
+// per IP with a growing lockout.
+const WEB_TOKEN_TTL = 8 * 3600 * 1000
+const sha256hex = async (text) => {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)))
+  return [...new Uint8Array(h)].map((x) => x.toString(16).padStart(2, '0')).join('')
+}
+const b64url = (u8) => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+async function ensureWebAuthTables(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash TEXT PRIMARY KEY, expires_at INTEGER, created_at INTEGER)`).run()
+  await db.prepare(`CREATE TABLE IF NOT EXISTS web_login_attempts (
+    ip TEXT PRIMARY KEY, fails INTEGER DEFAULT 0, locked_until INTEGER DEFAULT 0, updated_at INTEGER)`).run()
+}
+async function ensureBackupTables(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS backup_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL,
+    account_name TEXT, direction TEXT, number TEXT, body TEXT, status TEXT,
+    created_at INTEGER, updated_at INTEGER, media_key TEXT, media_type TEXT,
+    media_name TEXT, media_mime TEXT, reply_text TEXT, reaction TEXT,
+    my_reaction TEXT, edited INTEGER, deleted INTEGER, ptt INTEGER,
+    view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
+  await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
+    account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
+  // v2 session store keyed by the stable per-account UUID: two accounts
+  // may share a display name, and the legacy name-keyed table would let
+  // one overwrite the other's login blob.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions_v2 (
+    account_uid TEXT PRIMARY KEY, account_name TEXT, blob TEXT NOT NULL, updated_at INTEGER)`).run()
+  await db.prepare(`CREATE TABLE IF NOT EXISTS web_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT, number TEXT,
+    body TEXT, status TEXT DEFAULT 'pending', created_at INTEGER, done_at INTEGER)`).run()
+  await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (k TEXT PRIMARY KEY, v INTEGER)`).run()
+  await db.prepare(`CREATE TABLE IF NOT EXISTS web_profiles (
+    account_name TEXT, number TEXT, about TEXT, avatar_key TEXT, updated_at INTEGER,
+    PRIMARY KEY(account_name, number))`).run()
+  for (const [t, c, d] of [['backup_messages','wa_id','TEXT'],['backup_messages','reply_wa_id','TEXT'],
+    ['backup_messages','account_uid','TEXT'],
+    ['web_outbox','kind',"TEXT DEFAULT 'text'"],['web_outbox','payload','TEXT'],
+    ['web_outbox','error','TEXT'],['web_outbox','account_uid','TEXT'],
+    ['web_profiles','account_uid','TEXT']])
+    await db.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`).run().catch(() => {})
+}
+// Account identity: stable UUID when the phone provides one; legacy
+// name-only rows still match by name (old backups keep restoring), but a
+// row already stamped with a different UUID never matches by name alone.
+const accMatch = (alias, uid, name) => uid
+  ? { sql: `(${alias}.account_uid = ? OR ((${alias}.account_uid IS NULL OR ${alias}.account_uid = '') AND ${alias}.account_name = ?))`, params: [uid, name] }
+  : { sql: `${alias}.account_name = ?`, params: [name] }
+const cleanUid = (v) => /^[0-9a-f-]{36}$/i.test(String(v || '')) ? String(v) : ''
 const MEDIA_TTL = 60 * 60 * 24 * 30 // files expire after 30 days
 
 export default {
@@ -100,25 +156,68 @@ export default {
     }
 
     const key = req.headers.get('x-api-key') || ''
-    // Backup endpoints also accept MULTIWA_KEY (a separate secret the owner
-    // creates in the Cloudflare dashboard and pastes into MultiWA Settings),
-    // so the legacy APP_KEY never has to be viewed or changed. Panel, relay
-    // and legacy media still require their original keys only.
-    const isBackup = p.startsWith('/api/backup/') || p.startsWith('/api/web/')
-    const accepted = p.startsWith('/api/relay/')
-      ? [env.RELAY_KEY]
-      : isBackup
-        ? [env.APP_KEY, env.MULTIWA_KEY]
-        : [env.APP_KEY]
-    if (!accepted.some((expected) => expected && timingSafeEqual(key, expected))) {
-      return json({ error: 'unauthorized' }, 401)
-    }
-
     const db = env.DB
+    // Web login: backup key in, short-lived scoped token out (see above).
+    // Rate-limited per IP; the key itself is never stored by the panel.
+    if (req.method === 'POST' && p === '/api/web/login') {
+      try {
+        await ensureWebAuthTables(db)
+        const ip = req.headers.get('cf-connecting-ip') || (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown'
+        const att = await db.prepare('SELECT fails, locked_until FROM web_login_attempts WHERE ip = ?').bind(ip).first()
+        if (att && att.locked_until > now)
+          return json({ error: 'Too many wrong tries. Wait ' + Math.ceil((att.locked_until - now) / 60000) + ' minute(s), then try again.' }, 429)
+        const bodyIn = await req.json().catch(() => ({}))
+        const given = String(bodyIn.key || '')
+        const okKey = [env.APP_KEY, env.MULTIWA_KEY].some((expected) => expected && given && timingSafeEqual(given, expected))
+        if (!okKey) {
+          const fails = (att?.fails || 0) + 1
+          const lockMs = fails >= 5 ? Math.min(60, 5 * 2 ** Math.min(fails - 5, 4)) * 60000 : 0
+          await db.prepare(`INSERT INTO web_login_attempts (ip, fails, locked_until, updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(ip) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until, updated_at = excluded.updated_at`)
+            .bind(ip, fails, lockMs ? now + lockMs : 0, now).run()
+          return json({ error: 'unauthorized' }, 401)
+        }
+        await db.prepare('DELETE FROM web_login_attempts WHERE ip = ?').bind(ip).run()
+        await db.prepare('DELETE FROM web_sessions WHERE expires_at < ?').bind(now).run()
+        const token = b64url(crypto.getRandomValues(new Uint8Array(32)))
+        await db.prepare('INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?,?,?)')
+          .bind(await sha256hex(token), now + WEB_TOKEN_TTL, now).run()
+        return json({ ok: true, token, expires_at: now + WEB_TOKEN_TTL })
+      } catch (e) { return json({ error: e.message }, 500) }
+    }
+    // Auth scopes:
+    //  /api/relay/*   RELAY_KEY only
+    //  /api/web/*     scoped web token only (never the backup key)
+    //  /api/backup/*  APP_KEY or MULTIWA_KEY (the phone; a web token is
+    //                 rejected here, so it cannot push fake backup rows,
+    //                 delete session blobs or ack the outbox)
+    //  everything else APP_KEY (legacy panel/relay plane)
+    if (p.startsWith('/api/web/')) {
+      let ok = false
+      if (key) {
+        try {
+          await ensureWebAuthTables(db)
+          const row = await db.prepare('SELECT expires_at FROM web_sessions WHERE token_hash = ?')
+            .bind(await sha256hex(key)).first()
+          ok = !!row && row.expires_at > now
+        } catch { ok = false }
+      }
+      if (!ok) return json({ error: 'unauthorized' }, 401)
+    } else {
+      const accepted = p.startsWith('/api/relay/')
+        ? [env.RELAY_KEY]
+        : p.startsWith('/api/backup/')
+          ? [env.APP_KEY, env.MULTIWA_KEY]
+          : [env.APP_KEY]
+      if (!accepted.some((expected) => expected && timingSafeEqual(key, expected))) {
+        return json({ error: 'unauthorized' }, 401)
+      }
+    }
 
     // ---------- media (KV) ----------
     // relay uploads raw bytes:  POST /api/relay/media?name=..&mime=..   -> { key }
     if (req.method === 'POST' && p === '/api/relay/media') {
+      if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -130,6 +229,7 @@ export default {
     }
     // app/panel uploads raw bytes to send a file: POST /api/media?name=..&mime=..
     if (req.method === 'POST' && p === '/api/media') {
+      if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -156,6 +256,7 @@ export default {
     }
     // ---------- MultiWA server backup media (APP_KEY, encrypted, no expiry) ----------
     if (req.method === 'POST' && p === '/api/backup/media') {
+      if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -168,6 +269,7 @@ export default {
     // Web panel uploads a file to send: stored like backup media so the
     // phone can fetch it via /api/backup/media/<key> when it polls outbox.
     if (req.method === 'POST' && p === '/api/web/upload') {
+      if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -545,22 +647,8 @@ export default {
       // The phone pushes its messages here (text encrypted with ENC_KEY in
       // D1, media encrypted in KV) and pulls them back after a reinstall.
       // Additive only: its own table, existing routes/data untouched.
-      if (p === '/api/backup/push' || p === '/api/backup/pull') {
-        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_messages (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL,
-          account_name TEXT, direction TEXT, number TEXT, body TEXT, status TEXT,
-          created_at INTEGER, updated_at INTEGER, media_key TEXT, media_type TEXT,
-          media_name TEXT, media_mime TEXT, reply_text TEXT, reaction TEXT,
-          my_reaction TEXT, edited INTEGER, deleted INTEGER, ptt INTEGER,
-          view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
-      }
+      if (p.startsWith('/api/backup/') || p.startsWith('/api/web/')) await ensureBackupTables(db)
       if (req.method === 'POST' && p === '/api/backup/push') {
-        await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (k TEXT PRIMARY KEY, v INTEGER)`).run()
-        await db.prepare(`CREATE TABLE IF NOT EXISTS web_profiles (
-          account_name TEXT, number TEXT, about TEXT, avatar_key TEXT, updated_at INTEGER,
-          PRIMARY KEY(account_name, number))`).run()
-        for (const c of ['wa_id','reply_wa_id'])
-          await db.prepare(`ALTER TABLE backup_messages ADD COLUMN ${c} TEXT`).run().catch(()=>{})
         await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
         const list = Array.isArray(body.messages) ? body.messages.slice(0, 200) : []
         let saved = 0
@@ -568,16 +656,18 @@ export default {
           const uid = String(m.uid || '').slice(0, 120)
           if (!uid || !m.number) continue
           await db.prepare(`INSERT INTO backup_messages
-            (uid, account_name, direction, number, body, status, created_at, updated_at,
+            (uid, account_name, account_uid, direction, number, body, status, created_at, updated_at,
              media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction,
              edited, deleted, ptt, view_once, starred, sender, sender_name, chat_name, wa_id, reply_wa_id)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(uid) DO UPDATE SET body=excluded.body, status=excluded.status,
+             account_name=excluded.account_name,
+             account_uid=COALESCE(NULLIF(excluded.account_uid,''), backup_messages.account_uid),
              updated_at=excluded.updated_at, media_key=excluded.media_key, reply_text=excluded.reply_text,
              reaction=excluded.reaction, my_reaction=excluded.my_reaction, edited=excluded.edited,
              deleted=excluded.deleted, starred=excluded.starred, chat_name=excluded.chat_name,
              wa_id=excluded.wa_id, reply_wa_id=excluded.reply_wa_id`)
-            .bind(uid, String(m.account_name || '').slice(0, 40), m.direction === 'out' ? 'out' : 'in',
+            .bind(uid, String(m.account_name || '').slice(0, 40), cleanUid(m.account_uid) || null, m.direction === 'out' ? 'out' : 'in',
               String(m.number).slice(0, 40), await enc(env, String(m.body || '').slice(0, 4000)),
               String(m.status || '').slice(0, 20), Number(m.created_at) || now, Number(m.updated_at) || now,
               m.media_key ? String(m.media_key).slice(0, 60) : null,
@@ -597,10 +687,11 @@ export default {
         }
         for (const pr of (Array.isArray(body.profiles) ? body.profiles.slice(0, 200) : [])) {
           const num = norm(pr.number); if (!pr.account_name || !num || num === 'status') continue
-          await db.prepare(`INSERT INTO web_profiles (account_name,number,about,avatar_key,updated_at)
-            VALUES (?,?,?,?,?) ON CONFLICT(account_name,number) DO UPDATE SET
+          await db.prepare(`INSERT INTO web_profiles (account_name,account_uid,number,about,avatar_key,updated_at)
+            VALUES (?,?,?,?,?,?) ON CONFLICT(account_name,number) DO UPDATE SET
+            account_uid=COALESCE(NULLIF(excluded.account_uid,''), web_profiles.account_uid),
             about=excluded.about, avatar_key=excluded.avatar_key, updated_at=excluded.updated_at`)
-            .bind(String(pr.account_name).slice(0,40), num,
+            .bind(String(pr.account_name).slice(0,40), cleanUid(pr.account_uid) || null, num,
               pr.about ? await enc(env, String(pr.about).slice(0,300)) : null,
               pr.avatar_key && /^[0-9a-f-]{36}$/.test(pr.avatar_key) ? pr.avatar_key : null, now).run()
         }
@@ -620,29 +711,42 @@ export default {
       // with a key derived from the owner's backup key before upload, so
       // this Worker (and ENC_KEY) cannot decrypt it. APP_KEY auth above
       // applies to every route here. One blob per account name.
-      if (p === '/api/backup/session' || p === '/api/backup/sessions') {
-        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
-          account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
-      }
       if (req.method === 'POST' && p === '/api/backup/session') {
         const name = String(body.account_name || '').slice(0, 40)
+        const auid = cleanUid(body.account_uid)
         const blob = typeof body.blob === 'string' ? body.blob : ''
         if (!name || !blob) return json({ error: 'account_name and blob required' }, 400)
         if (blob.length > 14 * 1024 * 1024) return json({ error: 'session backup too large' }, 413)
-        await db.prepare(`INSERT INTO backup_sessions (account_name, blob, updated_at) VALUES (?,?,?)
-          ON CONFLICT(account_name) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at`)
-          .bind(name, blob, now).run()
+        if (auid) {
+          await db.prepare(`INSERT INTO backup_sessions_v2 (account_uid, account_name, blob, updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(account_uid) DO UPDATE SET account_name=excluded.account_name, blob=excluded.blob, updated_at=excluded.updated_at`)
+            .bind(auid, name, blob, now).run()
+          // The legacy name-keyed copy for this account is now stale and
+          // could resurrect an old session on restore: remove it. (If a
+          // second same-name account still uses the legacy row, its next
+          // push re-creates it; new phones always push with a UUID.)
+          await db.prepare('DELETE FROM backup_sessions WHERE account_name = ?').bind(name).run()
+        } else {
+          await db.prepare(`INSERT INTO backup_sessions (account_name, blob, updated_at) VALUES (?,?,?)
+            ON CONFLICT(account_name) DO UPDATE SET blob=excluded.blob, updated_at=excluded.updated_at`)
+            .bind(name, blob, now).run()
+        }
         return json({ ok: true })
       }
       if (req.method === 'GET' && p === '/api/backup/sessions') {
-        const { results } = await db.prepare(
+        const { results: v2 } = await db.prepare(
+          'SELECT account_uid, account_name, blob, updated_at FROM backup_sessions_v2 ORDER BY account_name').all()
+        const { results: legacy } = await db.prepare(
           'SELECT account_name, blob, updated_at FROM backup_sessions ORDER BY account_name').all()
-        return json({ sessions: results })
+        const v2names = new Set(v2.map((r) => r.account_name))
+        return json({ sessions: [...v2, ...legacy.filter((r) => !v2names.has(r.account_name))] })
       }
       if (req.method === 'DELETE' && p === '/api/backup/session') {
         const name = String(url.searchParams.get('account_name') || '').slice(0, 40)
-        if (!name) return json({ error: 'account_name required' }, 400)
-        await db.prepare('DELETE FROM backup_sessions WHERE account_name = ?').bind(name).run()
+        const auid = cleanUid(url.searchParams.get('account_uid'))
+        if (!name && !auid) return json({ error: 'account_name required' }, 400)
+        if (auid) await db.prepare('DELETE FROM backup_sessions_v2 WHERE account_uid = ?').bind(auid).run()
+        if (name) await db.prepare('DELETE FROM backup_sessions WHERE account_name = ?').bind(name).run()
         return json({ ok: true })
       }
 
@@ -650,109 +754,128 @@ export default {
       // Web reads the phone-synced backup_messages (phone Baileys is the
       // only WhatsApp connection) and queues sends in web_outbox; the phone
       // polls /api/backup/outbox and sends through its own Baileys session.
-      // Auth: APP_KEY or owner's MULTIWA_KEY (same key as app Settings).
-      if (p.startsWith('/api/web/') || p.startsWith('/api/backup/outbox')) {
-        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_messages (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL,
-          account_name TEXT, direction TEXT, number TEXT, body TEXT, status TEXT,
-          created_at INTEGER, updated_at INTEGER, media_key TEXT, media_type TEXT,
-          media_name TEXT, media_mime TEXT, reply_text TEXT, reaction TEXT,
-          my_reaction TEXT, edited INTEGER, deleted INTEGER, ptt INTEGER,
-          view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
-        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
-          account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
-        await db.prepare(`CREATE TABLE IF NOT EXISTS web_outbox (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT, number TEXT,
-          body TEXT, status TEXT DEFAULT 'pending', created_at INTEGER, done_at INTEGER)`).run()
-        await db.prepare(`CREATE TABLE IF NOT EXISTS web_meta (
-          k TEXT PRIMARY KEY, v INTEGER)`).run()
-        await db.prepare(`CREATE TABLE IF NOT EXISTS web_profiles (
-          account_name TEXT, number TEXT, about TEXT, avatar_key TEXT, updated_at INTEGER,
-          PRIMARY KEY(account_name, number))`).run()
-        // additive columns for deep web features (kind/payload outbox, wa_id)
-        for (const [t,c,d] of [['backup_messages','wa_id','TEXT'],['backup_messages','reply_wa_id','TEXT'],
-          ['web_outbox','kind',"TEXT DEFAULT 'text'"],['web_outbox','payload','TEXT']])
-          await db.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`).run().catch(()=>{})
-      }
+      // Auth: scoped web token only (login exchanges the backup key once).
       if (req.method === 'GET' && p === '/api/web/state') {
-        const { results: sessions } = await db.prepare('SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
-        const { results: accs } = await db.prepare('SELECT DISTINCT account_name FROM backup_messages WHERE account_name IS NOT NULL AND account_name != \'\'').all()
-        const names = [...new Set([...sessions.map(x=>x.account_name), ...accs.map(x=>x.account_name)])]
+        // A queued item the phone never picked up in 7 days is failed,
+        // not pending forever (wrong account / phone gone).
+        await db.prepare("UPDATE web_outbox SET status='failed', done_at=?, error='Phone did not pick this up in 7 days' WHERE status='pending' AND created_at < ?")
+          .bind(now, now - 7 * 24 * 3600 * 1000).run()
+        const { results: v2 } = await db.prepare('SELECT account_uid, account_name, updated_at FROM backup_sessions_v2 ORDER BY account_name').all()
+        const { results: legacy } = await db.prepare('SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
+        const { results: accs } = await db.prepare(
+          "SELECT DISTINCT account_name, account_uid FROM backup_messages WHERE account_name IS NOT NULL AND account_name != ''").all()
+        // Identity list: UUID accounts first, then legacy name-only ones.
+        const idents = []
+        const seenUid = new Set(), seenName = new Set()
+        for (const r of [...v2, ...accs]) {
+          const uid = cleanUid(r.account_uid)
+          if (uid && !seenUid.has(uid)) { seenUid.add(uid); idents.push({ name: r.account_name, uid }) }
+        }
+        for (const r of [...legacy, ...accs]) {
+          if (!r.account_name || seenName.has(r.account_name)) continue
+          if (idents.some((i) => i.name === r.account_name)) continue
+          seenName.add(r.account_name); idents.push({ name: r.account_name, uid: '' })
+        }
         const accounts = []
-        for (const name of names) {
+        for (const ident of idents) {
+          const m1 = accMatch('backup_messages', ident.uid, ident.name)
           const { results: convs } = await db.prepare(
             `SELECT number, body, direction, media_type, chat_name, sender_name, status, created_at AS ts,
-             (SELECT avatar_key FROM web_profiles wp WHERE wp.account_name=backup_messages.account_name AND wp.number=backup_messages.number) AS avatar_key
-             FROM backup_messages WHERE account_name=? AND number!='status'
-             AND seq IN (SELECT MAX(seq) FROM backup_messages WHERE account_name=? AND number!='status' GROUP BY number)
-             ORDER BY seq DESC LIMIT 100`).bind(name, name).all()
+             (SELECT avatar_key FROM web_profiles wp WHERE wp.number=backup_messages.number
+                AND (wp.account_uid = ? OR ((wp.account_uid IS NULL OR wp.account_uid='') AND wp.account_name = ?))) AS avatar_key
+             FROM backup_messages WHERE ${m1.sql} AND number!='status'
+             AND seq IN (SELECT MAX(seq) FROM backup_messages WHERE ${m1.sql} AND number!='status' GROUP BY number)
+             ORDER BY seq DESC LIMIT 100`).bind(ident.uid || null, ident.name, ...m1.params, ...m1.params).all()
           for (const c of convs) c.body = await dec(env, c.body)
-          // statuses ride in the same backup (number='status'), 24h only
           const { results: statuses } = await db.prepare(
             `SELECT seq AS id, direction, sender, sender_name, body, media_key, media_type, media_name, ptt, created_at,
-             (SELECT avatar_key FROM web_profiles wp WHERE wp.account_name=backup_messages.account_name AND wp.number=backup_messages.sender) AS avatar_key
-             FROM backup_messages WHERE account_name=? AND number='status' AND created_at > ?
-             ORDER BY created_at DESC LIMIT 100`).bind(name, now - 24*3600*1000).all()
-          for (const s of statuses) s.body = await dec(env, s.body)
-          const sess = sessions.find(x=>x.account_name===name)
-          accounts.push({ name, backup_at: sess?.updated_at || 0, conversations: convs, statuses })
+             (SELECT avatar_key FROM web_profiles wp WHERE wp.number=backup_messages.sender
+                AND (wp.account_uid = ? OR ((wp.account_uid IS NULL OR wp.account_uid='') AND wp.account_name = ?))) AS avatar_key
+             FROM backup_messages WHERE ${m1.sql} AND number='status' AND created_at > ?
+             ORDER BY created_at DESC LIMIT 100`).bind(ident.uid || null, ident.name, ...m1.params, now - 24*3600*1000).all()
+          for (const st of statuses) st.body = await dec(env, st.body)
+          const sess = v2.find(x=>x.account_uid===ident.uid) || legacy.find(x=>x.account_name===ident.name)
+          accounts.push({ name: ident.name, uid: ident.uid, backup_at: sess?.updated_at || 0, conversations: convs, statuses })
         }
         const msg = await db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS last_at FROM backup_messages').first()
         const out = await db.prepare("SELECT COUNT(*) AS n FROM web_outbox WHERE status='pending'").first()
+        const { results: outboxRows } = await db.prepare(
+          `SELECT id, account_name, account_uid, number, kind, status, error, created_at FROM web_outbox
+           WHERE status IN ('pending','failed') OR done_at > ? ORDER BY id DESC LIMIT 50`).bind(now - 24*3600*1000).all()
         const seen = await db.prepare("SELECT v FROM web_meta WHERE k='phone_seen_at'").first().catch(()=>null)
-        return json({ ok:true, accounts, messages: msg?.n||0, last_sync_at: msg?.last_at||0, pending_sends: out?.n||0, phone_seen_at: seen?.v||0 })
+        return json({ ok:true, accounts, messages: msg?.n||0, last_sync_at: msg?.last_at||0,
+          pending_sends: out?.n||0, phone_seen_at: seen?.v||0, outbox: outboxRows })
       }
       if (req.method === 'GET' && p === '/api/web/thread') {
         const acc = String(url.searchParams.get('account')||'').slice(0,40)
+        const auid = cleanUid(url.searchParams.get('account_uid'))
         const num = norm(url.searchParams.get('number'))
-        if (!acc || !num) return json({ error:'account and number required' },400)
+        if ((!acc && !auid) || !num) return json({ error:'account and number required' },400)
+        const m1 = accMatch('backup_messages', auid, acc)
         const { results } = await db.prepare(
           `SELECT seq AS id, direction, number, body, status, created_at, media_key, media_type, media_name, media_mime, ptt,
                   reply_text, reaction, my_reaction, edited, deleted, view_once, starred, sender_name, sender, wa_id
-           FROM backup_messages WHERE account_name=? AND number=? ORDER BY created_at DESC, seq DESC LIMIT 150`).bind(acc,num).all()
+           FROM backup_messages WHERE ${m1.sql} AND number=? ORDER BY created_at DESC, seq DESC LIMIT 150`).bind(...m1.params,num).all()
         for (const r of results) { r.body = await dec(env,r.body); r.reply_text = await dec(env,r.reply_text) }
         results.reverse()
+        // Every queued kind is visible in the thread: text/media as the
+        // message itself, react/edit/delete as a labelled queued action,
+        // with failed + reason + retry/cancel when the phone refused it.
+        const mq = accMatch('web_outbox', auid, acc)
         const { results: queued } = await db.prepare(
-          `SELECT id, body, status, created_at, kind, payload FROM web_outbox
-           WHERE account_name=? AND number=? AND kind IN ('text','media') AND (status='pending' OR done_at > ?)
-           ORDER BY id`).bind(acc, num, now - 15*60*1000).all()
+          `SELECT id, body, status, error, created_at, kind, payload FROM web_outbox
+           WHERE ${mq.sql} AND number=? AND (status IN ('pending','failed') OR done_at > ?)
+           ORDER BY id`).bind(...mq.params, num, now - 15*60*1000).all()
         for (const q of queued) {
           const text = await dec(env, q.body)
           let pl = {}; try { pl = JSON.parse(await dec(env, q.payload) || '{}') } catch {}
-          const dup = q.kind === 'text' && results.some(m => m.direction==='out' && m.body===text && Math.abs((m.created_at||0)-q.created_at) < 15*60*1000)
-          if (!dup) results.push({ id:'web'+q.id, direction:'out', number:num, body:text,
-            status: q.status==='pending' ? 'queued — waiting for phone' : 'sent from web',
+          const kind = q.kind || 'text'
+          const dup = kind === 'text' && q.status === 'done' && results.some(m => m.direction==='out' && m.body===text && Math.abs((m.created_at||0)-q.created_at) < 15*60*1000)
+          if (dup) continue
+          const label = kind === 'react' ? 'Reaction ' + (pl.emoji || '')
+            : kind === 'edit' ? 'Edit: ' + text
+            : kind === 'delete' ? 'Delete for everyone'
+            : text
+          results.push({ id:'web'+q.id, outbox_id:q.id, kind, direction:'out', number:num, body:label,
+            status: q.status==='pending' ? 'queued — waiting for phone'
+              : q.status==='failed' ? 'failed' + (q.error ? ': ' + q.error : '')
+              : q.status==='cancelled' ? 'cancelled' : 'sent from web',
+            outbox_status:q.status, error:q.error || null,
             created_at:q.created_at, media_key: pl.media_key || null, media_type: pl.media_type || null,
             media_name: pl.media_name || null, reply_text: pl.reply_text || null })
         }
         results.sort((a,b)=>(a.created_at||0)-(b.created_at||0))
         return json({ messages: results })
       }
-      // chat profile from backup data only (name/number/counts; avatar and
-      // about text are not in the backup, so the panel must not invent them)
+      // chat profile from backup data only (name/number/counts/avatar/about
+      // synced by the phone; the panel must not invent the rest)
       if (req.method === 'GET' && p === '/api/web/profile') {
         const acc = String(url.searchParams.get('account')||'').slice(0,40)
+        const auid = cleanUid(url.searchParams.get('account_uid'))
         const num = norm(url.searchParams.get('number'))
-        if (!acc || !num) return json({ error:'account and number required' },400)
+        if ((!acc && !auid) || !num) return json({ error:'account and number required' },400)
+        const m1 = accMatch('backup_messages', auid, acc)
         const row = await db.prepare(
           `SELECT MAX(chat_name) AS chat_name, COUNT(*) AS total,
                   SUM(CASE WHEN media_key IS NOT NULL THEN 1 ELSE 0 END) AS media,
                   SUM(CASE WHEN direction='in' THEN 1 ELSE 0 END) AS incoming,
                   MIN(created_at) AS first_at, MAX(created_at) AS last_at
-           FROM backup_messages WHERE account_name=? AND number=?`).bind(acc,num).first()
+           FROM backup_messages WHERE ${m1.sql} AND number=?`).bind(...m1.params,num).first()
         const { results: senders } = num.startsWith('g:')
           ? await db.prepare(
               `SELECT DISTINCT sender_name FROM backup_messages
-               WHERE account_name=? AND number=? AND sender_name IS NOT NULL AND sender_name!='' LIMIT 30`).bind(acc,num).all()
+               WHERE ${m1.sql} AND number=? AND sender_name IS NOT NULL AND sender_name!='' LIMIT 30`).bind(...m1.params,num).all()
           : { results: [] }
-        const prof = await db.prepare('SELECT about, avatar_key FROM web_profiles WHERE account_name=? AND number=?').bind(acc,num).first().catch(()=>null)
+        const mp = accMatch('web_profiles', auid, acc)
+        const prof = await db.prepare(`SELECT about, avatar_key FROM web_profiles WHERE ${mp.sql} AND number=?`)
+          .bind(...mp.params,num).first().catch(()=>null)
         return json({ ok:true, account:acc, number:num, is_group:num.startsWith('g:'),
           about: prof?.about ? await dec(env, prof.about) : null, avatar_key: prof?.avatar_key || null,
           chat_name: row?.chat_name || null, total: row?.total || 0, media: row?.media || 0,
           incoming: row?.incoming || 0, first_at: row?.first_at || 0, last_at: row?.last_at || 0,
           participants: senders.map(s=>s.sender_name) })
       }
-      // backup media for the web panel (same backup-key auth as /api/web/*)
+      // backup media for the web panel (scoped web token auth above)
       const wm = p.match(/^\/api\/web\/media\/([0-9a-f-]{36})$/)
       if (req.method === 'GET' && wm) {
         const { value, metadata } = await env.MEDIA.getWithMetadata('backup/' + wm[1], 'arrayBuffer')
@@ -763,11 +886,12 @@ export default {
       }
       if (req.method === 'POST' && (p === '/api/web/send' || p === '/api/web/action')) {
         const acc = String(body.account||'').slice(0,40)
+        const auid = cleanUid(body.account_uid)
         const kind = p === '/api/web/send' ? 'text' : String(body.kind||'')
         const num = kind === 'status' ? 'status' : norm(body.number)
         const text = String(body.message ?? body.text ?? '').trim().slice(0,4000)
         const pl = (body.payload && typeof body.payload === 'object') ? body.payload : {}
-        if (!acc || !num) return json({ error:'account and number required' },400)
+        if ((!acc && !auid) || !num) return json({ error:'account and number required' },400)
         if (num !== 'status' && (num.startsWith('g:') ? num.length < 8 : num.length < 10 || num.length > 15)) return json({ error:'invalid number' },400)
         if (!['text','media','react','edit','delete','status'].includes(kind)) return json({ error:'unknown action' },400)
         if (kind === 'text' && !text) return json({ error:'message required' },400)
@@ -775,39 +899,57 @@ export default {
         if (kind === 'edit' && !text) return json({ error:'new text required' },400)
         if ((kind === 'media' || (kind === 'status' && pl.media_key)) && !/^[0-9a-f-]{36}$/.test(pl.media_key || '')) return json({ error:'media upload missing' },400)
         if (kind === 'status' && !text && !pl.media_key) return json({ error:'status text or photo/video required' },400)
+        // Account must be one the phone actually backed up; an unknown
+        // account used to sit pending forever and never fail.
+        const known = auid
+          ? (await db.prepare('SELECT account_uid FROM backup_sessions_v2 WHERE account_uid=?').bind(auid).first()
+             || await db.prepare('SELECT account_uid FROM backup_messages WHERE account_uid=? LIMIT 1').bind(auid).first())
+          : (await db.prepare('SELECT account_name FROM backup_sessions WHERE account_name=?').bind(acc).first()
+             || await db.prepare('SELECT account_name FROM backup_messages WHERE account_name=? LIMIT 1').bind(acc).first())
+        if (!known) return json({ error:'unknown account — open MultiWA on the phone and run Backup now first' },400)
         const payload = { ...pl, wa_id: pl.wa_id ? String(pl.wa_id).slice(0,80) : undefined,
           emoji: pl.emoji ? String(pl.emoji).slice(0,8) : undefined }
-        const r = await db.prepare('INSERT INTO web_outbox (account_name,number,body,status,created_at,kind,payload) VALUES (?,?,?,?,?,?,?)')
-          .bind(acc,num,await enc(env,text),'pending',now,kind,await enc(env,JSON.stringify(payload))).run()
+        const r = await db.prepare('INSERT INTO web_outbox (account_name,account_uid,number,body,status,created_at,kind,payload) VALUES (?,?,?,?,?,?,?,?)')
+          .bind(acc,auid || null,num,await enc(env,text),'pending',now,kind,await enc(env,JSON.stringify(payload))).run()
         return json({ ok:true, id:r.meta.last_row_id, note:'Queued. Your phone app sends it when online.' })
+      }
+      const om = p.match(/^\/api\/web\/outbox\/(\d+)\/(retry|cancel)$/)
+      if (req.method === 'POST' && om) {
+        const id = Number(om[1])
+        if (om[2] === 'retry')
+          await db.prepare("UPDATE web_outbox SET status='pending', error=NULL, done_at=NULL, created_at=? WHERE id=? AND status IN ('failed','cancelled')").bind(now,id).run()
+        else
+          await db.prepare("UPDATE web_outbox SET status='cancelled', done_at=? WHERE id=? AND status IN ('pending','failed')").bind(now,id).run()
+        return json({ ok:true })
       }
       if (req.method === 'GET' && p === '/api/backup/outbox') {
         await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
-        const { results } = await db.prepare("SELECT id,account_name,number,body,created_at,kind,payload FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
+        const { results } = await db.prepare("SELECT id,account_name,account_uid,number,body,created_at,kind,payload FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
         for (const r of results) { r.body = await dec(env,r.body); r.kind = r.kind || 'text'
           try { r.payload = JSON.parse(await dec(env,r.payload) || '{}') } catch { r.payload = {} } }
         return json({ outbox: results })
       }
       if (req.method === 'POST' && p === '/api/backup/outbox/done') {
         const ids = (Array.isArray(body.ids)?body.ids:[]).map(Number).filter(Boolean).slice(0,50)
-        for (const id of ids) await db.prepare("UPDATE web_outbox SET status='done',done_at=? WHERE id=?").bind(now,id).run()
-        return json({ ok:true, done:ids.length })
+        for (const id of ids) await db.prepare("UPDATE web_outbox SET status='done',done_at=?,error=NULL WHERE id=? AND status='pending'").bind(now,id).run()
+        const failed = (Array.isArray(body.failed)?body.failed:[]).slice(0,50)
+        for (const f of failed) {
+          const id = Number(f?.id); if (!id) continue
+          await db.prepare("UPDATE web_outbox SET status='failed',done_at=?,error=? WHERE id=? AND status='pending'")
+            .bind(now, String(f.error || 'phone could not send this').slice(0,300), id).run()
+        }
+        return json({ ok:true, done:ids.length, failed:failed.length })
       }
 
       // Backup status for the app Settings card: counts and times only,
-      // never message/session content. Same backup-key auth as above.
+      // never message/session content. Phone backup-key auth above.
       if (req.method === 'GET' && p === '/api/backup/status') {
-        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_sessions (
-          account_name TEXT PRIMARY KEY, blob TEXT NOT NULL, updated_at INTEGER)`).run()
-        await db.prepare(`CREATE TABLE IF NOT EXISTS backup_messages (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL,
-          account_name TEXT, direction TEXT, number TEXT, body TEXT, status TEXT,
-          created_at INTEGER, updated_at INTEGER, media_key TEXT, media_type TEXT,
-          media_name TEXT, media_mime TEXT, reply_text TEXT, reaction TEXT,
-          my_reaction TEXT, edited INTEGER, deleted INTEGER, ptt INTEGER,
-          view_once INTEGER, starred INTEGER, sender TEXT, sender_name TEXT, chat_name TEXT)`).run()
-        const { results: sessions } = await db.prepare(
+        const { results: v2 } = await db.prepare(
+          'SELECT account_uid, account_name, updated_at FROM backup_sessions_v2 ORDER BY account_name').all()
+        const { results: legacy } = await db.prepare(
           'SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
+        const v2names = new Set(v2.map((r) => r.account_name))
+        const sessions = [...v2, ...legacy.filter((r) => !v2names.has(r.account_name))]
         const msg = await db.prepare(
           `SELECT COUNT(*) AS n, SUM(CASE WHEN media_key IS NOT NULL THEN 1 ELSE 0 END) AS media,
                   MAX(updated_at) AS last_at FROM backup_messages`).first()

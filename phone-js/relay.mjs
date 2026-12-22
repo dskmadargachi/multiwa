@@ -18,7 +18,7 @@ process.on('unhandledRejection', (e) => console.log('unhandled:', e?.message || 
 process.on('uncaughtException', (e) => console.log('uncaught:', e?.message || e))
 
 const WORKER_URL = (process.env.WORKER_URL || 'http://127.0.0.1:18765').replace(/\/$/, '')
-const RELAY_KEY = process.env.RELAY_KEY || 'local-relay'
+const RELAY_KEY = process.env.RELAY_KEY || '' // per-install secret from main.js, never a fixed key
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
 
 if (!WORKER_URL || !RELAY_KEY) {
@@ -58,6 +58,73 @@ async function relay(path, body = {}) {
   if (!r.ok) throw new Error(`Worker ${r.status}`)
   return r.json()
 }
+
+// Persistent retry queue for relay -> local-server reports. Before, a
+// failed incoming/event/ack/contacts POST was swallowed (.catch(()=>{}))
+// and the message was lost. Now it is written to disk (app-private) and
+// retried with backoff until the local server accepts it; the server
+// dedupes by wa_id, so a retry after a lost response is harmless.
+const DATA_DIR = process.env.DATA_DIR || '.'
+const RETRY_FILE = `${DATA_DIR}/relay-retry.json`
+let retryQueue = []
+try { retryQueue = JSON.parse(fs.readFileSync(RETRY_FILE, 'utf8')) || [] } catch {}
+if (!Array.isArray(retryQueue)) retryQueue = []
+let retrySaveTimer = null
+function saveRetryQueue() {
+  clearTimeout(retrySaveTimer)
+  retrySaveTimer = setTimeout(() => {
+    try { fs.writeFileSync(RETRY_FILE + '.tmp', JSON.stringify(retryQueue.slice(-1000)))
+      fs.renameSync(RETRY_FILE + '.tmp', RETRY_FILE) } catch {}
+  }, 200)
+}
+function relayQueued(path, body) {
+  return relay(path, body).catch((e) => {
+    retryQueue.push({ path, body, tries: 0, next_at: Date.now() + 5000, created_at: Date.now() })
+    if (retryQueue.length > 1000) retryQueue = retryQueue.slice(-1000)
+    saveRetryQueue()
+    console.log('relay report queued for retry:', path, e.message)
+  })
+}
+let retryBusy = false
+async function flushRetryQueue() {
+  if (retryBusy || !retryQueue.length) return
+  retryBusy = true
+  try {
+    const nowMs = Date.now()
+    const due = retryQueue.filter((q) => (q.next_at || 0) <= nowMs).slice(0, 20)
+    for (const q of due) {
+      try { await relay(q.path, q.body); retryQueue = retryQueue.filter((x) => x !== q) }
+      catch {
+        q.tries = (q.tries || 0) + 1
+        q.next_at = Date.now() + Math.min(5 * 60 * 1000, 5000 * 2 ** Math.min(q.tries, 6))
+        if (Date.now() - (q.created_at || 0) > 7 * 24 * 3600 * 1000) {
+          console.log('relay retry dropped after 7 days:', q.path)
+          retryQueue = retryQueue.filter((x) => x !== q)
+        }
+      }
+    }
+    if (due.length) saveRetryQueue()
+  } finally { retryBusy = false }
+}
+setInterval(() => { flushRetryQueue().catch(() => {}) }, 10000)
+
+// Dedupe store for claimed jobs/actions/commands: if the server ever
+// hands the same uid again (lease expired while a slow send finished,
+// status report lost), never send twice — re-report the stored result.
+const DONE_FILE = `${DATA_DIR}/relay-done.json`
+let doneJobs = {}
+try { doneJobs = JSON.parse(fs.readFileSync(DONE_FILE, 'utf8')) || {} } catch {}
+function rememberDone(uid, result) {
+  if (!uid) return
+  doneJobs[uid] = { ...result, at: Date.now() }
+  const keys = Object.keys(doneJobs)
+  if (keys.length > 1000) for (const k of keys.slice(0, keys.length - 1000)) delete doneJobs[k]
+  try { fs.writeFileSync(DONE_FILE + '.tmp', JSON.stringify(doneJobs)); fs.renameSync(DONE_FILE + '.tmp', DONE_FILE) } catch {}
+}
+// Uids currently being worked on, reported every sync as the heartbeat
+// that keeps their server-side lease alive.
+const activeJobs = new Set(), activeActions = new Set(), activeCommands = new Set()
+const sentWaIds = new Set() // own sends, to skip their fromMe echo
 
 
 const subscribed = new Map() // presence subscriptions we already made
@@ -188,7 +255,7 @@ const isOpus = (mime) => /ogg|opus/i.test(mime || '')
 async function syncGroups(id, sock) {
   const all = await sock.groupFetchAllParticipating()
   const groups = Object.values(all || {}).map((g) => ({ id: g.id, name: g.subject || '' }))
-  if (groups.length) await relay('/api/relay/groups', { account: Number(id), groups })
+  if (groups.length) await relayQueued('/api/relay/groups', { account: Number(id), groups })
 }
 
 async function applyPresence(id, s) {
@@ -282,6 +349,11 @@ async function startSession(id, name, opts = {}) {
   if (opts.hideDoubleTick !== undefined) s.hideDoubleTick = !!opts.hideDoubleTick
   if (s.paused) { s.status = 'paused'; return } // restore in progress: do not touch auth folder
   if (s.starting) return
+  // Generation token: every start/stop/pause bumps it; handlers and
+  // in-flight starts from an older generation must never touch state,
+  // so two sockets for one account can never be live together.
+  const gen = (s.generation = (s.generation || 0) + 1)
+  const stale = () => s.generation !== gen || s.paused || s.stopped
   s.starting = true; s.status = 'connecting'; s.error = ''; s.connectingSince = Date.now()
   if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
   if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
@@ -291,7 +363,9 @@ async function startSession(id, name, opts = {}) {
   try {
   fs.mkdirSync(authDir(id), { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(authDir(id))
+  if (stale()) { console.log(`[${id}] start aborted (paused/replaced during auth load)`); return }
   const version = await fetchVersion()
+  if (stale()) { console.log(`[${id}] start aborted (paused/replaced during version fetch)`); return }
   // ROOT CAUSE of incoming one-view never arriving (v1.25 log: no trace at
   // all): this session paired as a WEB-class companion (Browsers.ubuntu).
   // Since WhatsApp's Nov 2026 update, view-once media is withheld from
@@ -337,23 +411,23 @@ async function startSession(id, name, opts = {}) {
   // Guard: a paused/replaced socket must never write its in-memory creds
   // over a just-restored auth folder.
   sock.ev.on('creds.update', () => {
-    if (s.sock !== sock || s.paused) return
+    if (s.sock !== sock || s.paused || s.generation !== gen) return
     saveCreds()
     if (!state.creds?.me?.id) return
     const nowMs = Date.now()
     if (nowMs - (s.lastCredsNotify || 0) < 15000) {
       if (!s.credsNotifyTimer) s.credsNotifyTimer = setTimeout(() => {
         s.credsNotifyTimer = null; s.lastCredsNotify = Date.now()
-        relay('/api/relay/creds-changed', { account: Number(id) }).catch(() => {})
+        relayQueued('/api/relay/creds-changed', { account: Number(id) })
       }, 15000)
       return
     }
     s.lastCredsNotify = nowMs
-    relay('/api/relay/creds-changed', { account: Number(id) }).catch(() => {})
+    relayQueued('/api/relay/creds-changed', { account: Number(id) })
   })
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
-    if (s.sock !== sock) return // old socket
+    if (s.sock !== sock || s.generation !== gen) return // old socket
     if (qr) { s.status = 'qr'; s.qr = qr; if (!s.logoutNotice) s.error = ''; console.log(`[${id}] QR ready`) }
     if (connection === 'open') {
       s.status = 'online'; s.qr = null; s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
@@ -397,7 +471,7 @@ async function startSession(id, name, opts = {}) {
         console.log(`[${id}] logged out by WhatsApp (401) - session invalid, re-link required`)
         s.error = 'WhatsApp logged this device out. Scan the QR code or use phone-number login to link again.'
         s.logoutNotice = true
-        relay('/api/relay/logged-out', { account: Number(id) }).catch(() => {})
+        relayQueued('/api/relay/logged-out', { account: Number(id) })
         fs.rmSync(authDir(id), { recursive: true, force: true })
         s.appliedHide = false
         // Clean re-link state, not a tight loop: first 401 -> fresh QR
@@ -416,16 +490,18 @@ async function startSession(id, name, opts = {}) {
 
   // delivered / read ticks for messages we sent
   sock.ev.on('messages.update', (updates) => {
+    if (s.sock !== sock || s.generation !== gen) return
     for (const u of updates) {
       if (!u.key?.fromMe || !u.key.id || typeof u.update?.status !== 'number') continue
       const st = u.update.status // 3 = delivered, 4 = read, 5 = played
       if (st < 3) continue
-      relay('/api/relay/ack', { account: Number(id), wa_id: u.key.id, status: st >= 4 ? 'read' : 'delivered' }).catch(() => {})
+      relayQueued('/api/relay/ack', { account: Number(id), wa_id: u.key.id, status: st >= 4 ? 'read' : 'delivered' })
     }
   })
 
   // online / typing of people we are watching
   sock.ev.on('presence.update', async ({ id: jid, presences }) => {
+    if (s.sock !== sock || s.generation !== gen) return
     if (!jid || jid.endsWith('@g.us')) return
     const p = presences?.[jid] || Object.values(presences || {})[0]
     if (!p?.lastKnownPresence) return
@@ -452,11 +528,12 @@ async function startSession(id, name, opts = {}) {
       out.push({ number: num, saved_name: saved, notify_name: notify })
     }
     for (let i = 0; i < out.length; i += 500) {
-      await relay('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) }).catch(() => {})
+      await relayQueued('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) })
     }
     if (out.length) console.log(`[${id}] contacts synced: ${out.length}`)
   }
   sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
+    if (s.sock !== sock || s.generation !== gen) return
     pushContacts(contacts).catch(() => {})
     // Missed while background/dead: WhatsApp re-delivers recent messages in
     // history sync. They were ignored (only contacts used), so anything
@@ -472,14 +549,15 @@ async function startSession(id, name, opts = {}) {
 
   // incoming call notice only (no calling support): show in chat
   sock.ev.on('call', async (calls) => {
+    if (s.sock !== sock || s.generation !== gen) return
     for (const c of calls || []) {
       if (c.status !== 'offer') continue
       const from = c.from || ''
       const number = from.endsWith('@g.us') ? 'g:' + from.split('@')[0] : await pnOf(sock, from)
       if (!number) continue
       const kind = c.isVideo ? 'Video' : 'Voice'
-      relay('/api/relay/incoming', { account: Number(id), number,
-        body: `Incoming ${kind.toLowerCase()} call`, media_type: 'call', wa_id: c.id || '' }).catch(() => {})
+      relayQueued('/api/relay/incoming', { account: Number(id), number,
+        body: `Incoming ${kind.toLowerCase()} call`, media_type: 'call', wa_id: c.id || '' })
     }
   })
 
@@ -502,9 +580,9 @@ async function startSession(id, name, opts = {}) {
           const jid0 = m.key.remoteJid
           const num0 = jid0 === 'status@broadcast' ? 'status' : jid0.endsWith('@g.us') ? 'g:' + jid0.split('@')[0]
             : (m.key.remoteJidAlt || jid0).split('@')[0].split(':')[0]
-          relay('/api/relay/incoming', { account: Number(id), number: num0, wa_id: m.key.id,
+          relayQueued('/api/relay/incoming', { account: Number(id), number: num0, wa_id: m.key.id,
             ts: Number(m.messageTimestamp || 0) * 1000 || undefined, view_once: true,
-            body: 'View-once media (WhatsApp did not send it to this link - open WhatsApp, or Log out and re-link in MultiWA to receive one-view here)' }).catch(() => {})
+            body: 'View-once media (WhatsApp did not send it to this link - open WhatsApp, or Log out and re-link in MultiWA to receive one-view here)' })
         }
         continue
       }
@@ -521,19 +599,24 @@ async function startSession(id, name, opts = {}) {
           continue
         }
       }
-      // the other person reacted, edited or deleted a message
+      // Reaction/edit/delete sync — from the other person AND from the
+      // owner's other devices (fromMe), so MultiWA matches WhatsApp.
       const pm = m.message.protocolMessage || m.message.editedMessage?.message?.protocolMessage
-      if (!m.key.fromMe && pm && (pm.type === 0 || pm.type === 14) && pm.key?.id) {
+      if (pm && (pm.type === 0 || pm.type === 14) && pm.key?.id) {
         const kind = pm.type === 0 ? 'revoke' : 'edit'
         const t = pm.editedMessage?.conversation || pm.editedMessage?.extendedTextMessage?.text || ''
-        relay('/api/relay/event', { account: Number(id), kind, wa_id: pm.key.id, text: t }).catch(() => {})
+        relayQueued('/api/relay/event', { account: Number(id), kind, wa_id: pm.key.id, text: t, from_me: !!m.key.fromMe })
         continue
       }
-      if (!m.key.fromMe && m.message.reactionMessage?.key?.id) {
-        relay('/api/relay/event', { account: Number(id), kind: 'reaction', wa_id: m.message.reactionMessage.key.id, text: m.message.reactionMessage.text || '' }).catch(() => {})
+      if (m.message.reactionMessage?.key?.id) {
+        relayQueued('/api/relay/event', { account: Number(id), kind: 'reaction', wa_id: m.message.reactionMessage.key.id, text: m.message.reactionMessage.text || '', from_me: !!m.key.fromMe })
         continue
       }
-      if (m.key.fromMe) continue
+      // Own message sent from another device (main WhatsApp / web):
+      // show it in the chat as outgoing. Echoes of messages THIS app
+      // sent are skipped here and deduped again on the server by wa_id.
+      const fromMe = !!m.key.fromMe
+      if (fromMe && m.key.id && sentWaIds.has(m.key.id)) continue
       const jid = m.key.remoteJid
       const isStatus = jid === 'status@broadcast'
       const isGroup = jid.endsWith('@g.us')
@@ -561,11 +644,14 @@ async function startSession(id, name, opts = {}) {
           const pn = await pnOf(sock, jid).catch(() => '')
           if (pn) chatNumber = pn
         }
-        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || undefined }
-        if (isStatus || isGroup) payload.sender = await pnOf(sock, partJid)
-        if (m.pushName) payload.sender_name = m.pushName
+        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || undefined,
+          direction: fromMe ? 'out' : 'in' }
+        if (isStatus || isGroup) payload.sender = fromMe
+          ? (sock.user?.id || '').split(':')[0].split('@')[0]
+          : await pnOf(sock, partJid)
+        if (m.pushName && !fromMe) payload.sender_name = m.pushName
         if (isGroup) payload.chat_name = await groupName(id, sock, jid)
-        else if (!isStatus && m.pushName) payload.chat_name = m.pushName
+        else if (!isStatus && !fromMe && m.pushName) payload.chat_name = m.pushName
         if (isStatus && !kindKey && text) payload.media_name = msg.extendedTextMessage?.backgroundArgb != null
           ? '#' + (msg.extendedTextMessage.backgroundArgb >>> 0).toString(16).padStart(8, '0').slice(2) : '#075E54'
         const ctx = msg.extendedTextMessage?.contextInfo || msg[kindKey]?.contextInfo
@@ -645,12 +731,16 @@ async function startSession(id, name, opts = {}) {
           }
         }
         console.log(`[${id}] ${isStatus ? 'status' : isGroup ? 'group ' + (payload.chat_name || '') : from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
-        await relay('/api/relay/incoming', payload)
+        await relayQueued('/api/relay/incoming', payload)
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
   }
-  sock.ev.on('messages.upsert', ({ messages, type }) => processUpsert(messages, type))
+  sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (s.sock !== sock || s.generation !== gen) return
+    processUpsert(messages, type)
+  })
   } catch (e) {
+    if (s.generation !== gen || s.paused) { s.status = s.paused ? 'paused' : s.status; return }
     // Never leave a dead session blocking retry: log, mark error, retry.
     s.status = 'connecting'; s.error = e.message || String(e)
     console.log(`[${id}] start error: ${s.error}`)
@@ -700,7 +790,7 @@ async function refreshAvatarsInner() {
     try { const st = await s.sock.fetchStatus(toJid(t.number))
       about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
       if (typeof about !== 'string') about = '' } catch { /* about hidden */ }
-    await relay('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about }).catch(() => {})
+    await relayQueued('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about })
     await sleep(1200)
   }
 }
@@ -709,6 +799,7 @@ async function stopSession(id) {
   const s = sessions.get(id)
   if (!s) return
   s.stopped = true
+  s.generation = (s.generation || 0) + 1
   if (s.groupTimer) clearInterval(s.groupTimer)
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
   try { await s.sock?.logout() } catch {} // unlinks the device from the phone
@@ -800,7 +891,7 @@ async function doCommand(c) {
     case 'avatar_fetch': {
       // Tap-time fresh fetch so the full picture never opens a stale file.
       const mk = await fetchAvatar(sock, p.number)
-      if (mk) await relay('/api/relay/avatar', { account: c.account_id, number: p.number, media_key: mk }).catch(() => {})
+      if (mk) await relayQueued('/api/relay/avatar', { account: c.account_id, number: p.number, media_key: mk })
       return { media_key: mk || '' }
     }
     case 'media_refetch': {
@@ -972,6 +1063,7 @@ while (true) {
           s.connectingSince && Date.now() - s.connectingSince > 90000) {
         console.log(`[${id}] connecting for over 90s with no answer - restarting socket`)
         s.error = 'Connection timed out'
+        s.generation = (s.generation || 0) + 1
         const old = s.sock; s.sock = null
         try { old.end(undefined) } catch {}
         scheduleReconnect(id, s, undefined)
@@ -980,7 +1072,8 @@ while (true) {
     const states = {}
     for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', me: s.sock?.user?.id || null }
 
-    const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states })
+    const { accounts, jobs, watch, actions, commands } = await relay('/api/relay/sync', { states,
+      active: { jobs: [...activeJobs], actions: [...activeActions], commands: [...activeCommands] } })
     const wanted = new Set(accounts.map((a) => String(a.id)))
 
     for (const a of accounts) {
@@ -1007,6 +1100,7 @@ while (true) {
       if (s.hideOnline !== hide || s.hideLastSeen !== hideSeen || s.hideDoubleTick !== hideTick) { s.hideOnline = hide; s.hideLastSeen = hideSeen; s.hideDoubleTick = hideTick; applyPresence(id, s) }
       s.readReceipts = a.read_receipts !== false
       if (a.command === 'logout') {
+        s.generation = (s.generation || 0) + 1
         if (s.status === 'online' && s.sock) s.sock.logout().catch(() => {}) // close handler wipes auth, fresh QR
         else {
           // Offline/QR state: logout() would silently do nothing and the
@@ -1021,6 +1115,7 @@ while (true) {
         // Restore is about to swap the auth folder: end the socket and
         // stay down (no reconnect, no creds writes) until 'restart'.
         s.paused = true; s.status = 'paused'; s.qr = null
+        s.generation = (s.generation || 0) + 1 // invalidate in-flight start/handlers
         if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
         if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
         if (s.sock) { const old = s.sock; s.sock = null; try { old.end(undefined) } catch {} }
@@ -1053,8 +1148,13 @@ while (true) {
       actionsBusy = true
       ;(async () => {
         for (const a of actions) {
-          try { await doAction(a); await relay('/api/relay/action-done', { id: a.id, ok: true }) }
-          catch (e) { await relay('/api/relay/action-done', { id: a.id, ok: false, error: e.message }).catch(() => {}) }
+          const uid = a.uid || `${a.account_id}:${a.id}`
+          if (doneJobs['action:' + uid]) { await relayQueued('/api/relay/action-done', { id: a.id, ok: doneJobs['action:' + uid].ok, error: doneJobs['action:' + uid].error }); continue }
+          if (activeActions.has(uid)) continue
+          activeActions.add(uid)
+          try { await doAction(a); rememberDone('action:' + uid, { ok: true }); await relayQueued('/api/relay/action-done', { id: a.id, ok: true }) }
+          catch (e) { rememberDone('action:' + uid, { ok: false, error: e.message }); await relayQueued('/api/relay/action-done', { id: a.id, ok: false, error: e.message }) }
+          finally { activeActions.delete(uid) }
           await sleep(700)
         }
       })().catch(() => {}).finally(() => { actionsBusy = false })
@@ -1064,8 +1164,21 @@ while (true) {
       commandsBusy = true
       ;(async () => {
         for (const c of commands) {
-          try { const result = await doCommand(c); await relay('/api/relay/command-done', { id: c.id, ok: true, result }) }
-          catch (e) { console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message); await relay('/api/relay/command-done', { id: c.id, ok: false, error: e.message }).catch(() => {}) }
+          const uid = c.uid || `${c.account_id}:${c.id}`
+          // Pairing codes are never deduped from storage (code shown once).
+          if (c.kind !== 'pairing_code' && doneJobs['command:' + uid]) {
+            const d = doneJobs['command:' + uid]
+            await relayQueued('/api/relay/command-done', { id: c.id, ok: d.ok, result: d.result || null, error: d.error }); continue
+          }
+          if (activeCommands.has(uid)) continue
+          activeCommands.add(uid)
+          try { const result = await doCommand(c)
+            if (c.kind !== 'pairing_code') rememberDone('command:' + uid, { ok: true, result })
+            await relayQueued('/api/relay/command-done', { id: c.id, ok: true, result }) }
+          catch (e) { console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message)
+            if (c.kind !== 'pairing_code') rememberDone('command:' + uid, { ok: false, error: e.message })
+            await relayQueued('/api/relay/command-done', { id: c.id, ok: false, error: e.message }) }
+          finally { activeCommands.delete(uid) }
           await sleep(500)
         }
       })().catch(() => {}).finally(() => { commandsBusy = false })
@@ -1075,7 +1188,17 @@ while (true) {
     // gap. Bigger queues (broadcast) go slower: bulk bursts are exactly
     // the pattern WhatsApp bans numbers for.
     const byAcc = {}
-    for (const j of jobs) (byAcc[j.account_id] ||= []).push(j)
+    for (const j of jobs) {
+      const uid = j.uid || `${j.account_id}:${j.id}`
+      if (activeJobs.has(uid)) continue // already queued/sending here
+      if (doneJobs['job:' + uid]) {
+        const d = doneJobs['job:' + uid]
+        relayQueued('/api/relay/status', { id: j.id, status: d.ok ? 'sent' : 'failed', wa_id: d.wa_id, error: d.error, retry: false })
+        continue
+      }
+      activeJobs.add(uid)
+      ;(byAcc[j.account_id] ||= []).push(j)
+    }
     for (const [accId, list] of Object.entries(byAcc)) {
       const queue = sendQueues.get(accId) || []
       queue.push(...list)
@@ -1085,12 +1208,18 @@ while (true) {
       ;(async () => {
         while (queue.length) {
           const j = queue[0]
+          const uid = j.uid || `${j.account_id}:${j.id}`
           try {
             const res = await send(j.account_id, j)
-            await relay('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id })
+            if (res?.key?.id) { sentWaIds.add(res.key.id); if (sentWaIds.size > 1000) sentWaIds.delete(sentWaIds.keys().next().value) }
+            rememberDone('job:' + uid, { ok: true, wa_id: res?.key?.id || null })
+            await relayQueued('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id })
           } catch (e) {
-            await relay('/api/relay/status', { id: j.id, status: 'failed', error: e.message, retry: !!e.retryable }).catch(() => {})
-          }
+            // Retryable failures go back to pending on the server, so do
+            // NOT remember them as done; final failures are deduped.
+            if (!e.retryable) rememberDone('job:' + uid, { ok: false, error: e.message })
+            await relayQueued('/api/relay/status', { id: j.id, status: 'failed', error: e.message, retry: !!e.retryable })
+          } finally { activeJobs.delete(uid) }
           queue.shift()
           await sleep(queue.length > 10 ? 5000 + Math.random() * 5000 : 2000 + Math.random() * 3000)
         }

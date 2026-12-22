@@ -9,7 +9,22 @@ const DATA = process.env.DATA_DIR || path.join(DIR, 'wa-data');
 try { fs.mkdirSync(path.join(DATA, 'auth'), { recursive: true }); } catch {}
 process.env.DATA_DIR = DATA;
 process.env.WORKER_URL = 'http://127.0.0.1:18765';
-process.env.RELAY_KEY = 'local-relay';
+// Per-install random local secret (app-private wa-data/local-secret.json),
+// shared with the Android UI and local-server. Whoever starts first
+// creates it atomically; the fixed 'local-relay' key is gone. Never logged.
+process.env.RELAY_KEY = (() => {
+  const crypto = require('crypto');
+  const file = path.join(DATA, 'local-secret.json');
+  for (let i = 0; i < 50; i++) {
+    try { const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (/^[0-9a-f]{64}$/.test(j.app || '') && /^[0-9a-f]{64}$/.test(j.relay || '')) return j.relay; } catch {}
+    try { const fresh = { app: crypto.randomBytes(32).toString('hex'), relay: crypto.randomBytes(32).toString('hex') };
+      const fd = fs.openSync(file, 'wx', 0o600); fs.writeSync(fd, JSON.stringify(fresh)); fs.closeSync(fd);
+      return fresh.relay; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  throw new Error('local secret file unreadable');
+})();
 process.env.AUTH_DIR = path.join(DATA, 'auth');
 process.env.DEFAULT_CC = process.env.DEFAULT_CC || '91';
 // Agent lesson: /tmp not writable on Android, setEnv alone may not reach libuv

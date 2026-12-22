@@ -2148,6 +2148,36 @@ fun AccountManager(
     }
 }
 
+// Per-install random local secret, shared with the on-phone Node server
+// through app-private storage (node-bridge/wa-data/local-secret.json).
+// Whoever starts first creates it atomically; the old fixed key that was
+// identical on every phone is gone. Never logged or shown.
+fun localAppKey(ctx: Context): String {
+    val dir = File(ctx.filesDir, "node-bridge/wa-data")
+    try { dir.mkdirs() } catch (e: Exception) { }
+    val file = File(dir, "local-secret.json")
+    fun read(): String? = try {
+        val j = JSONObject(file.readText())
+        val app = j.optString("app"); val relay = j.optString("relay")
+        if (app.matches(Regex("[0-9a-f]{64}")) && relay.matches(Regex("[0-9a-f]{64}"))) app else null
+    } catch (e: Exception) { null }
+    for (i in 0 until 50) {
+        read()?.let { return it }
+        try {
+            if (file.createNewFile()) {
+                val rnd = java.security.SecureRandom()
+                fun hex(): String { val b = ByteArray(32); rnd.nextBytes(b)
+                    return b.joinToString("") { "%02x".format(it) } }
+                val app = hex()
+                file.writeText(JSONObject().put("app", app).put("relay", hex()).toString())
+                return app
+            }
+        } catch (e: Exception) { }
+        try { Thread.sleep(100) } catch (e: Exception) { }
+    }
+    return read() ?: ""
+}
+
 // ---------- screen ----------
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2155,7 +2185,7 @@ fun MessengerScreen() {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE) }
     val url = "http://127.0.0.1:18765" // on-phone local server only
-    val key = "local-app"
+    val key = remember { localAppKey(ctx) }
     var openNumber by remember { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
     var newChat by remember { mutableStateOf(false) }
     var threadAvatar by remember { mutableStateOf("") }
@@ -2245,8 +2275,36 @@ fun MessengerScreen() {
     }
 
     LaunchedEffect(error) { if (error.isNotEmpty() && !error.contains("127.0.0.1")) snack.showSnackbar(error) }
+    // Locking dismisses every open dialog/sheet (account manager, update,
+    // delete confirms...) so nothing sits above the PIN screen.
+    LaunchedEffect(locked) {
+        if (locked) {
+            showAccounts = false; showUpdate = false; showLog = false
+            showPin = false; showMsgSearch = false; showContacts = false
+            showPrivacy = false; showGroups = false; showGroupInfo = false
+            showFirstRestore = false; contactInfoTarget = null; profileFor = null
+            chatToDelete = null; msgToDelete = null; msgToRevoke = null
+            actionMsg = null; forwardMsg = null; promptKind = ""; tool = ""
+            attachMenu = false; menuOpen = false; listMenu = false
+        }
+    }
 
     fun clearComposeState() { replyTo = null; editing = null }
+    // Account switch must never carry the previous account's open chat,
+    // draft, attachment or reply into the new account (Send would go
+    // from the wrong account). Reset everything chat-scoped.
+    fun resetForAccountSwitch() {
+        clearComposeState()
+        openNumber = null; newChat = false; msgs = emptyList(); convs = emptyList()
+        text = ""; number = ""; attUri = null; attName = ""; viewOnceSend = false
+        threadAvatar = ""; threadName = ""; presence = "unknown"; lastSeen = 0L
+        actionMsg = null; forwardMsg = null; forwardNumber = ""
+        chatToDelete = null; msgToDelete = null; msgToRevoke = null
+        contactInfoTarget = null; showGroupInfo = false; showMsgSearch = false
+        showContacts = false; showGroups = false; archivedOpen = false
+        tool = ""; attachMenu = false; menuOpen = false; groups = emptyList()
+        query = ""; searchOpen = false; tick++
+    }
     BackHandler(enabled = searchOpen && !inThread) { searchOpen = false; query = "" }
     BackHandler(enabled = inThread) {
         clearComposeState()
@@ -2295,6 +2353,9 @@ fun MessengerScreen() {
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
                     convs = emptyList(); msgs = emptyList()
+                    openNumber = null; newChat = false; text = ""; attUri = null; attName = ""
+                    replyTo = null; editing = null; viewOnceSend = false
+                    threadAvatar = ""; threadName = ""; presence = "unknown"; lastSeen = 0L
                 } else if (openNumber == null) {
                     val r = withContext(Dispatchers.IO) {
                         JSONObject(call(url, key, "GET", "/api/conversations?account=$sel")).getJSONArray("conversations")
@@ -2354,14 +2415,15 @@ fun MessengerScreen() {
         if (!good || f == null || !f.exists() || f.length() < 1500) { error = "Recording too short"; return }
         val target = openNumber ?: return
         val rt = replyTo
+        val accId = sel; val vo = viewOnceSend; val rn = recName; val rm = recMime
         scope.launch {
             sending = true
             try {
                 withContext(Dispatchers.IO) {
-                    val mkey = uploadBytes(url, key, recName, recMime, f.readBytes())
-                    val body = JSONObject().put("account", sel).put("number", target).put("message", "")
-                        .put("media_key", mkey).put("media_type", "audio").put("media_name", recName)
-                        .put("media_mime", recMime).put("ptt", true).put("view_once", viewOnceSend)
+                    val mkey = uploadBytes(url, key, rn, rm, f.readBytes())
+                    val body = JSONObject().put("account", accId).put("number", target).put("message", "")
+                        .put("media_key", mkey).put("media_type", "audio").put("media_name", rn)
+                        .put("media_mime", rm).put("ptt", true).put("view_once", vo)
                     if (rt != null) body.put("reply_id", rt.id)
                     call(url, key, "POST", "/api/messages", body)
                 }
@@ -2404,10 +2466,11 @@ fun MessengerScreen() {
 
     fun sendSpecial(kind: String, extra: JSONObject) {
         val target = openNumber ?: return
+        val accId = sel
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    call(url, key, "POST", "/api/messages/special", extra.put("account", sel).put("number", target).put("kind", kind))
+                    call(url, key, "POST", "/api/messages/special", extra.put("account", accId).put("number", target).put("kind", kind))
                 }
                 tick++
             } catch (e: CancellationException) {
@@ -2435,6 +2498,7 @@ fun MessengerScreen() {
             return
         }
         val rt = replyTo
+        val accId = sel; val draft = text; val att = attUri; val attN = attName; val vo = viewOnceSend
         if (viewOnceSend && attUri == null) {
             error = "One view works for photo, video and voice only. WhatsApp has no one-view text."
             return
@@ -2443,15 +2507,15 @@ fun MessengerScreen() {
             sending = true
             try {
                 withContext(Dispatchers.IO) {
-                    val body = JSONObject().put("account", sel).put("number", target).put("message", text)
-                        .put("view_once", viewOnceSend)
+                    val body = JSONObject().put("account", accId).put("number", target).put("message", draft)
+                        .put("view_once", vo)
                     if (rt != null) body.put("reply_id", rt.id)
-                    val u = attUri
+                    val u = att
                     if (u != null) {
                         val bytes = ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } ?: throw Exception("File could not be read")
                         if (bytes.size > 20 * 1024 * 1024) throw Exception("File too large (max 20 MB)")
                         val mime = ctx.contentResolver.getType(u) ?: "application/octet-stream"
-                        val mkey = uploadBytes(url, key, attName, mime, bytes)
+                        val mkey = uploadBytes(url, key, attN, mime, bytes)
                         val type = when {
                             mime == "image/webp" -> "sticker"
                             mime.startsWith("image/") -> "image"
@@ -2459,12 +2523,14 @@ fun MessengerScreen() {
                             mime.startsWith("audio/") -> "audio"
                             else -> "document"
                         }
-                        body.put("media_key", mkey).put("media_type", type).put("media_name", attName).put("media_mime", mime)
+                        body.put("media_key", mkey).put("media_type", type).put("media_name", attN).put("media_mime", mime)
                     }
                     call(url, key, "POST", "/api/messages", body)
                 }
-                text = ""; attUri = null; attName = ""; replyTo = null; viewOnceSend = false
-                if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
+                if (sel == accId) {
+                    text = ""; attUri = null; attName = ""; replyTo = null; viewOnceSend = false
+                    if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
+                }
                 tick++
                 launch { snack.showSnackbar("Message queued") }
             } catch (e: Exception) {
@@ -3164,22 +3230,21 @@ fun MessengerScreen() {
             checking = sending)
     }
 
-    if (locked) PinLockScreen() { locked = false }
-
     if (showUpdate) UpdateDialog { showUpdate = false }
 
     if (showAccounts) {
         AccountManager(
             accounts = accounts, selected = sel,
             onSelect = { id ->
-                if (id != sel) { convs = emptyList() }
+                if (id != sel) resetForAccountSwitch()
                 sel = id; prefs.edit().putInt("sel", id).apply(); showAccounts = false
             },
             onAdd = { name ->
                 scope.launch {
                     try {
                         val r = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/accounts", JSONObject().put("name", name))) }
-                        sel = r.getInt("id"); prefs.edit().putInt("sel", sel).apply(); convs = emptyList(); tick++
+                        resetForAccountSwitch()
+                        sel = r.getInt("id"); prefs.edit().putInt("sel", sel).apply(); tick++
                     } catch (e: Exception) { error = e.message ?: "Could not add account" }
                 }
             },
@@ -3205,7 +3270,7 @@ fun MessengerScreen() {
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) { call(url, key, "DELETE", "/api/accounts/$id") }
-                        if (sel == id) { convs = emptyList(); msgs = emptyList() }
+                        if (sel == id) resetForAccountSwitch()
                         tick++
                     } catch (e: Exception) { error = e.message ?: "Could not delete" }
                 }
@@ -3426,5 +3491,8 @@ fun MessengerScreen() {
             dismissButton = { TextButton(onClick = { msgToDelete = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
+
+    // PIN lock renders LAST so it is always on top of every dialog.
+    if (locked) PinLockScreen() { locked = false }
 
 }

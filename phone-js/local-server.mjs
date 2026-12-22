@@ -19,6 +19,9 @@ catch {
   // to the last backup snapshot.
   try { db = { ...db, ...loadDb(DB_FILE + '.bak') }; console.log('db.json unreadable, restored from backup') } catch {}
 }
+// Stable per-account UUID: display names are NOT unique, so backup,
+// session blobs and the web outbox key on this instead of the name.
+const newAccountUuid = () => crypto.randomUUID()
 // Orphan-session recovery (v1.15): if the account list was lost (corrupt
 // db + backup, crash mid-save) but Baileys auth folders still exist on the
 // phone, re-create the account rows with their ORIGINAL ids so the relay
@@ -34,7 +37,7 @@ try {
     let creds = null
     try { creds = JSON.parse(fs.readFileSync(path.join(authRoot, entry, 'creds.json'), 'utf8')) } catch {}
     if (!creds?.me?.id) continue
-    db.accounts.push({ id, name: String(creds.me.name || ('MultiWA ' + id)).slice(0, 40),
+    db.accounts.push({ id, uuid: newAccountUuid(), name: String(creds.me.name || ('MultiWA ' + id)).slice(0, 40),
       status: 'offline', qr: null, relay_seen: 0, command: null, created_at: Date.now(),
       hide_online: false, hide_last_seen: false, read_receipts: true, hide_double_tick: false,
       keep_deleted: true, keep_view_once: true, last_me_id: creds.me.id })
@@ -53,10 +56,36 @@ function save() {
   }, 150)
 }
 const nextId = (t) => (db.seq[t] = (db.seq[t] || 0) + 1)
+for (const a of db.accounts) if (!/^[0-9a-f-]{36}$/i.test(a.uuid || '')) a.uuid = newAccountUuid()
 if (db.accounts.length) save() // persist any orphan recovery above
 
-export const APP_KEY = 'local-app'
-export const RELAY_KEY = 'local-relay'
+// Per-install random local secret: the old fixed 'local-app'/'local-relay'
+// keys were the same on every phone, so any other app on the phone could
+// call this 127.0.0.1 server. The secret lives only in app-private
+// storage (wa-data/local-secret.json); the Android UI and the relay read
+// the same file. Whoever starts first creates it atomically ('wx'), the
+// other side reads it. It is never logged or sent anywhere.
+const SECRET_FILE = path.join(DATA, 'local-secret.json')
+function loadLocalSecret() {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const j = JSON.parse(fs.readFileSync(SECRET_FILE, 'utf8'))
+      if (/^[0-9a-f]{64}$/.test(j.app || '') && /^[0-9a-f]{64}$/.test(j.relay || '')) return j
+    } catch {}
+    try {
+      const fresh = { app: crypto.randomBytes(32).toString('hex'), relay: crypto.randomBytes(32).toString('hex') }
+      const fd = fs.openSync(SECRET_FILE, 'wx', 0o600)
+      fs.writeSync(fd, JSON.stringify(fresh)); fs.closeSync(fd)
+      return fresh
+    } catch (e) { if (e.code !== 'EEXIST') throw e }
+    // Another process created it first and may still be writing: wait.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+  }
+  throw new Error('local secret file unreadable')
+}
+const LOCAL_SECRET = loadLocalSecret()
+export const APP_KEY = LOCAL_SECRET.app
+export const RELAY_KEY = LOCAL_SECRET.relay
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
 const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about', 'avatar_fetch', 'media_refetch']
@@ -69,16 +98,24 @@ const norm = (s) => {
   return n.length === 10 ? DEFAULT_CC + n : n
 }
 const MAX_MEDIA = 25 * 1024 * 1024
-const mediaPath = (k) => path.join(MEDIA_DIR, k)
-const mediaMeta = (k) => { try { return JSON.parse(fs.readFileSync(mediaPath(k) + '.json', 'utf8')) } catch { return null } }
+// media_key must be a real UUID and the resolved path must stay inside
+// the media folder: a crafted key like ../../db.json must never reach
+// read/delete (path traversal).
+const validMediaKey = (k) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(k || ''))
+const mediaPath = (k) => {
+  if (!validMediaKey(k)) return null
+  const resolved = path.resolve(MEDIA_DIR, String(k))
+  return resolved.startsWith(path.resolve(MEDIA_DIR) + path.sep) ? resolved : null
+}
+const mediaMeta = (k) => { const f = mediaPath(k); if (!f) return null; try { return JSON.parse(fs.readFileSync(f + '.json', 'utf8')) } catch { return null } }
 function putMedia(buf, name, mime) {
   const key = crypto.randomUUID()
   fs.writeFileSync(mediaPath(key), buf)
   fs.writeFileSync(mediaPath(key) + '.json', JSON.stringify({ mime, name }))
   return key
 }
-function delMedia(k) { if (!k) return; try { fs.unlinkSync(mediaPath(k)) } catch {} try { fs.unlinkSync(mediaPath(k) + '.json') } catch {} }
-const mediaExists = (k) => !!k && fs.existsSync(mediaPath(k))
+function delMedia(k) { const f = mediaPath(k); if (!f) return; try { fs.unlinkSync(f) } catch {} try { fs.unlinkSync(f + '.json') } catch {} }
+const mediaExists = (k) => { const f = mediaPath(k); return !!f && fs.existsSync(f) }
 
 const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'starred', 'sender', 'sender_name']
 const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
@@ -118,7 +155,8 @@ async function handle(req, res, url, raw) {
     return json({ ok: true, service: 'MultiWA on-phone local server' })
   const key = req.headers['x-api-key'] || ''
   const expected = p.startsWith('/api/relay/') ? RELAY_KEY : APP_KEY
-  if (key !== expected) return json({ error: 'unauthorized' }, 401)
+  const kb = Buffer.from(String(key)), eb = Buffer.from(expected)
+  if (kb.length !== eb.length || !crypto.timingSafeEqual(kb, eb)) return json({ error: 'unauthorized' }, 401)
 
   // media upload/download
   if (req.method === 'POST' && (p === '/api/relay/media' || p === '/api/media')) {
@@ -127,7 +165,7 @@ async function handle(req, res, url, raw) {
     const k = putMedia(raw, (url.searchParams.get('name') || 'file').slice(0, 120), url.searchParams.get('mime') || 'application/octet-stream')
     return json({ ok: true, key: k })
   }
-  const mm = p.match(/^\/api\/(?:relay\/)?media\/([0-9a-f-]{36})$/)
+  const mm = p.match(/^\/api\/(?:relay\/)?media\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i)
   if (req.method === 'GET' && mm) {
     if (!mediaExists(mm[1])) return json({ error: 'expired or not found' }, 404)
     const meta = mediaMeta(mm[1]) || {}
@@ -154,7 +192,7 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/accounts') {
     const name = String(body.name || '').trim().slice(0, 40)
     if (!name) return json({ error: 'name required' }, 400)
-    const a = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, hide_last_seen: false, read_receipts: true, hide_double_tick: false, keep_deleted: true, keep_view_once: true }
+    const a = { id: nextId('accounts'), uuid: newAccountUuid(), name, status: 'offline', qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false, hide_last_seen: false, read_receipts: true, hide_double_tick: false, keep_deleted: true, keep_view_once: true }
     db.accounts.push(a); save()
     return json({ ok: true, id: a.id })
   }
@@ -163,7 +201,7 @@ async function handle(req, res, url, raw) {
     const id = Number(am[1])
     if (req.method === 'DELETE' && !am[2]) {
       const gone = accById(id)
-      if (gone) deleteSessionBackup(gone.name).catch(() => {})
+      if (gone) deleteSessionBackup(gone).catch(() => {})
       for (const m of db.messages.filter((x) => x.account_id === id)) delMedia(m.media_key)
       db.messages = db.messages.filter((x) => x.account_id !== id)
       db.avatars = db.avatars.filter((x) => x.account_id !== id)
@@ -190,7 +228,7 @@ async function handle(req, res, url, raw) {
     if (req.method === 'POST' && am[2]) {
       if (!['logout', 'restart'].includes(body.command)) return json({ error: 'bad command' }, 400)
       const a = accById(id); if (a) a.command = body.command
-      if (a && body.command === 'logout') deleteSessionBackup(a.name).catch(() => {})
+      if (a && body.command === 'logout') deleteSessionBackup(a).catch(() => {})
       save()
       return json({ ok: true })
     }
@@ -364,7 +402,7 @@ async function handle(req, res, url, raw) {
     if (!mkey && !text.trim()) return json({ error: 'empty status' }, 400)
     let mtype = null, mname = null
     if (mkey) {
-      if (!/^[0-9a-f-]{36}$/.test(mkey) || !mediaExists(mkey)) return json({ error: 'media expired or not found' }, 400)
+      if (!validMediaKey(mkey) || !mediaExists(mkey)) return json({ error: 'media expired or not found' }, 400)
       mtype = body.media_type === 'video' ? 'video' : 'image'
       mname = body.media_name ? String(body.media_name).slice(0, 120) : null
     } else mname = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#075E54'
@@ -456,7 +494,7 @@ async function handle(req, res, url, raw) {
     if (!mkey && !msg.trim()) return json({ error: 'invalid message' }, 400)
     const acc = accById(body.account)
     if (!acc) return json({ error: 'unknown account' }, 400)
-    if (mkey && (!/^[0-9a-f-]{36}$/.test(mkey) || !mediaExists(mkey))) return json({ error: 'media expired or not found' }, 400)
+    if (mkey && (!validMediaKey(mkey) || !mediaExists(mkey))) return json({ error: 'media expired or not found' }, 400)
     let replyId = null, replyWa = null, replyText = null
     if (body.reply_id) {
       const rm = db.messages.find((m) => m.id === Number(body.reply_id) && m.account_id === acc.id && m.number === n)
@@ -520,20 +558,27 @@ async function handle(req, res, url, raw) {
       media_total: db.messages.filter((m) => m.media_key).length,
       server: b.server_status || null,
       accounts: db.accounts.map((a) => ({ name: a.name,
-        server_setup: !!(b.session_state && b.session_state[a.name]),
-        last_session_backup: (b.session_state && b.session_state[a.name] && b.session_state[a.name].at) || 0 })) })
+        server_setup: !!(b.session_state && (b.session_state[a.uuid] || b.session_state[a.name])),
+        last_session_backup: (b.session_state && ((b.session_state[a.uuid] || b.session_state[a.name])?.at)) || 0 })) })
   }
   if (req.method === 'POST' && p === '/api/backup/settings') {
     const b = backupCfg()
     if (body.enabled !== undefined) b.enabled = !!body.enabled
     for (const k of ['backup_messages','backup_photos','backup_videos','backup_contacts']) if (body[k] !== undefined) b[k] = !!body[k]
-    if (typeof body.key === 'string' && body.key.trim()) b.key = body.key.trim()
-    if (body.clear_key) b.key = ''
+    const newKey = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : ''
     if (typeof body.url === 'string' && body.url.trim()) {
       const u = body.url.trim().replace(/\/$/, '')
       if (!/^https:\/\/[^\s]+$/.test(u) && !/^http:\/\/127\.0\.0\.1(:\d+)?$/.test(u)) return json({ ok: false, error: 'Worker address must start with https://' }, 400)
+      if (u !== b.url) {
+        // Server changed: the saved key belongs to the OLD server and
+        // must never be sent to the new one. Keep a key only if the
+        // owner typed one in this same save (for the new server).
+        b.key = newKey
+        b.session_state = {}; b.last_push = 0; b.last_pull = 0; b.server_status = null
+      } else if (newKey) b.key = newKey
       b.url = u
-    }
+    } else if (newKey) b.key = newKey
+    if (body.clear_key) b.key = ''
     b.next_try = 0; b.fails = 0; save()
     if (b.enabled) syncBackup().catch(() => {})
     return json({ ok: true, enabled: b.enabled !== false, has_key: !!b.key, url: b.url, backup_messages: b.backup_messages !== false, backup_photos: b.backup_photos !== false, backup_videos: b.backup_videos === true, backup_contacts: b.backup_contacts !== false })
@@ -545,12 +590,12 @@ async function handle(req, res, url, raw) {
     const b = backupCfg()
     const wantContacts = b.backup_contacts !== false
     return json({ app: 'MultiWA', kind: 'multiwa-local-backup', v: 1, exported_at: now,
-      accounts: db.accounts.map((a) => ({ name: a.name })),
+      accounts: db.accounts.map((a) => ({ name: a.name, uuid: a.uuid })),
       contacts: wantContacts ? db.contacts.map((c) => ({
-        account_name: accById(c.account_id)?.name || '', number: c.number,
+        account_name: accById(c.account_id)?.name || '', account_uuid: accById(c.account_id)?.uuid || '', number: c.number,
         saved_name: c.saved_name || '', notify_name: c.notify_name || '' })) : [],
       messages: b.backup_messages === false ? [] : db.messages.map((m) => ({
-        account_name: accById(m.account_id)?.name || '', direction: m.direction, number: m.number,
+        account_name: accById(m.account_id)?.name || '', account_uuid: accById(m.account_id)?.uuid || '', direction: m.direction, number: m.number,
         body: m.body || '', status: m.status, created_at: m.created_at, wa_id: m.wa_id || null,
         media_type: m.media_type || null, media_name: m.media_name || null,
         view_once: m.view_once ? 1 : 0, deleted: m.deleted ? 1 : 0, starred: m.starred ? 1 : 0,
@@ -560,10 +605,13 @@ async function handle(req, res, url, raw) {
     if (body.kind !== 'multiwa-local-backup' || body.v !== 1)
       return json({ error: 'This is not a MultiWA backup file' }, 400)
     let contactsIn = 0, messagesIn = 0
-    const accFor = (name) => {
-      let a = db.accounts.find((x) => x.name === name) || db.accounts[0]
+    const accFor = (name, uuid) => {
+      // Match by stable UUID first, then by name (old files); never dump
+      // another account's data into the first account.
+      let a = (uuid && db.accounts.find((x) => x.uuid === uuid)) || db.accounts.find((x) => x.name === name)
       if (!a) {
-        a = { id: nextId('accounts'), name: String(name || 'MultiWA 1').slice(0, 40), status: 'offline',
+        a = { id: nextId('accounts'), uuid: /^[0-9a-f-]{36}$/i.test(uuid || '') ? uuid : newAccountUuid(),
+          name: String(name || 'MultiWA 1').slice(0, 40), status: 'offline',
           qr: null, relay_seen: 0, command: null, created_at: now, hide_online: false,
           read_receipts: true, hide_double_tick: false, keep_deleted: true, keep_view_once: true }
         db.accounts.push(a)
@@ -573,11 +621,11 @@ async function handle(req, res, url, raw) {
     for (const c of (Array.isArray(body.contacts) ? body.contacts : []).slice(0, 10000)) {
       const num = String(c.number || '').replace(/\D/g, '')
       if (num.length < 11 || num.length > 15) continue
-      const acc = accFor(String(c.account_name || '').slice(0, 40))
+      const acc = accFor(String(c.account_name || '').slice(0, 40), c.account_uuid)
       if (mergeContact(acc.id, num, c.saved_name, c.notify_name)) contactsIn++
     }
     for (const m of (Array.isArray(body.messages) ? body.messages : []).slice(0, 20000)) {
-      const acc = accFor(String(m.account_name || '').slice(0, 40))
+      const acc = accFor(String(m.account_name || '').slice(0, 40), m.account_uuid)
       const num = norm(m.number)
       if (!num) continue
       const dup = db.messages.some((x) => x.account_id === acc.id &&
@@ -642,7 +690,7 @@ async function handle(req, res, url, raw) {
       if (meId) { b.tombstones = b.tombstones || {}; b.tombstones[meId] = Date.now() }
       acc.error = 'WhatsApp logged this device out. Scan the QR code or use phone-number login to link again.'
       save()
-      deleteSessionBackup(acc.name).catch(() => {})
+      deleteSessionBackup(acc).catch(() => {})
       console.log('logged-out tombstone recorded for account', acc.name)
     }
     return json({ ok: true })
@@ -657,17 +705,42 @@ async function handle(req, res, url, raw) {
     const accounts = db.accounts.slice().sort((a, b) => a.id - b.id)
       .map((a) => ({ id: a.id, name: a.name, command: a.command || null, hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_view_once: a.keep_view_once !== false }))
     for (const a of db.accounts) a.command = null
-    for (const m of db.messages)
-      if (m.direction === 'out' && m.status === 'sending' && m.updated_at < now - 120000) { m.status = 'pending'; m.updated_at = now }
+    // Job lease + heartbeat: a claimed job/action/command is leased to
+    // the relay; each sync the relay lists what it is still working on
+    // (body.active) and the lease extends. Only an EXPIRED lease (relay
+    // died / stopped reporting) requeues — a slow media send can no
+    // longer be handed out a second time after a fixed 120s. Legacy rows
+    // without a lease fall back to updated_at/created_at age.
+    const LEASE_MS = 45000
+    const active = body.active || {}
+    const activeJobs = new Set((active.jobs || []).map(String))
+    const activeActions = new Set((active.actions || []).map(String))
+    const activeCommands = new Set((active.commands || []).map(String))
+    const jobUid = (m) => `${m.account_id}:${m.id}:${m.created_at}`
+    for (const m of db.messages) {
+      if (m.direction !== 'out' || m.status !== 'sending') continue
+      if (activeJobs.has(jobUid(m))) m.lease_until = now + LEASE_MS
+      else if ((m.lease_until || (m.updated_at || 0) + 120000) < now) { m.status = 'pending'; m.updated_at = now; m.lease_until = 0 }
+    }
+    for (const a of db.actions) {
+      if (a.status !== 'sending') continue
+      if (activeActions.has(`${a.account_id}:${a.id}:${a.created_at}`)) a.lease_until = now + LEASE_MS
+      else if ((a.lease_until || (a.created_at || 0) + 120000) < now) { a.status = 'pending'; a.lease_until = 0 }
+    }
+    for (const c of db.commands) {
+      if (c.status !== 'sending') continue
+      if (activeCommands.has(`${c.account_id}:${c.id}:${c.created_at}`)) c.lease_until = now + LEASE_MS
+      else if ((c.lease_until || (c.created_at || 0) + 120000) < now) { c.status = 'failed'; c.error = 'The relay did not answer'; c.lease_until = 0 }
+    }
     const online = Object.keys(states).map(Number).filter((id) => states[id].status === 'online')
     let jobs = [], actions = [], commands = []
     if (online.length) {
       const pending = db.messages.filter((m) => m.direction === 'out' && m.status === 'pending' && online.includes(m.account_id))
         .sort((a, b) => a.id - b.id).slice(0, 20)
-      for (const m of pending) { m.status = 'sending'; m.updated_at = now }
+      for (const m of pending) { m.status = 'sending'; m.updated_at = now; m.lease_until = now + LEASE_MS }
       jobs = pending.map((m) => {
         const q = m.reply_wa_id ? db.messages.find((x) => x.wa_id === m.reply_wa_id && x.account_id === m.account_id) : null
-        const j = { id: m.id, account_id: m.account_id, number: m.number, body: m.body, media_key: m.media_key || null,
+        const j = { id: m.id, uid: jobUid(m), account_id: m.account_id, number: m.number, body: m.body, media_key: m.media_key || null,
           media_type: m.media_type || null, media_name: m.media_name || null, media_mime: m.media_mime || null,
           ptt: m.ptt || 0, view_once: m.view_once || 0, reply_wa_id: m.reply_wa_id || null, reply_text: m.reply_text || null,
           reply_dir: q?.direction || null, reply_sender: q?.sender || null }
@@ -675,22 +748,20 @@ async function handle(req, res, url, raw) {
           j.recipients = [...new Set(db.messages.filter((x) => x.account_id === m.account_id && x.number !== 'status' && !x.number.startsWith('g:')).map((x) => x.number))].slice(0, 500)
         return j
       })
-      for (const a of db.actions) if (a.status === 'sending' && a.created_at < now - 120000) a.status = 'pending'
       const pa = db.actions.filter((a) => a.status === 'pending' && online.includes(a.account_id)).sort((a, b) => a.id - b.id).slice(0, 20)
-      for (const a of pa) a.status = 'sending'
+      for (const a of pa) { a.status = 'sending'; a.lease_until = now + LEASE_MS }
       actions = pa.map((a) => { const m = db.messages.find((x) => x.id === a.target_id) || {}
-        return { id: a.id, account_id: a.account_id, number: a.number, kind: a.kind, text: a.text, wa_id: m.wa_id || null, direction: m.direction || null, sender: m.sender || null } })
-      for (const c of db.commands) if (c.status === 'sending' && c.created_at < now - 120000) { c.status = 'failed'; c.error = 'The relay did not answer' }
+        return { id: a.id, uid: `${a.account_id}:${a.id}:${a.created_at}`, account_id: a.account_id, number: a.number, kind: a.kind, text: a.text, wa_id: m.wa_id || null, direction: m.direction || null, sender: m.sender || null } })
       const pc = db.commands.filter((c) => c.status === 'pending' && c.kind !== 'pairing_code' && online.includes(c.account_id)).sort((a, b) => a.id - b.id).slice(0, 10)
-      for (const c of pc) c.status = 'sending'
-      commands = pc.map((c) => ({ id: c.id, account_id: c.account_id, kind: c.kind, payload: c.payload || {} }))
+      for (const c of pc) { c.status = 'sending'; c.lease_until = now + LEASE_MS }
+      commands = pc.map((c) => ({ id: c.id, uid: `${c.account_id}:${c.id}:${c.created_at}`, account_id: c.account_id, kind: c.kind, payload: c.payload || {} }))
     }
     // Pairing-code login must run while unlinked (qr/connecting), not online.
     const linkable = Object.keys(states).map(Number).filter((id) => ['qr', 'connecting'].includes(states[id].status))
     for (const c of db.commands) {
       if (c.kind !== 'pairing_code' || c.status !== 'pending' || !linkable.includes(c.account_id)) continue
-      c.status = 'sending'
-      commands.push({ id: c.id, account_id: c.account_id, kind: c.kind, payload: c.payload || {} })
+      c.status = 'sending'; c.lease_until = now + LEASE_MS
+      commands.push({ id: c.id, uid: `${c.account_id}:${c.id}:${c.created_at}`, account_id: c.account_id, kind: c.kind, payload: c.payload || {} })
     }
     db.presence_watch = db.presence_watch.filter((w) => w.until >= now)
     if (now - (db.last_cleanup || 0) > 3600000) {
@@ -718,7 +789,7 @@ async function handle(req, res, url, raw) {
     const num = String(body.number || '').replace(/\D/g, ''), accId = Number(body.account)
     if (!num || !accId) return json({ error: 'account and number required' }, 400)
     const mk = body.media_key ? String(body.media_key) : null
-    if (mk && !/^[0-9a-f-]{36}$/.test(mk)) return json({ error: 'invalid media key' }, 400)
+    if (mk && !validMediaKey(mk)) return json({ error: 'invalid media key' }, 400)
     const old = db.avatars.find((a) => a.account_id === accId && a.number === num)
     // A failed refresh must never delete a picture that still works.
     if (!mk && old?.media_key && mediaExists(old.media_key)) {
@@ -757,16 +828,16 @@ async function handle(req, res, url, raw) {
         m.attempts = (m.attempts || 0) + 1; m.status = 'pending'
       } else m.status = body.status
       m.error = body.error ? String(body.error).slice(0, 300) : null
-      m.updated_at = now; if (body.wa_id) m.wa_id = String(body.wa_id).slice(0, 80); save()
+      m.lease_until = 0; m.updated_at = now; if (body.wa_id) m.wa_id = String(body.wa_id).slice(0, 80); save()
     }
     return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/command-done') {
     const c = db.commands.find((x) => x.id === Number(body.id))
-    if (c) { c.status = body.ok ? 'done' : 'failed'; c.result = body.result || null
+    if (c) { c.status = body.ok ? 'done' : 'failed'; c.lease_until = 0; c.result = body.result || null
       c.error = body.error ? String(body.error).slice(0, 300) : null
       if (c.kind === 'pairing_code') c.payload = {} // never keep the number stored
-      if (c.kind === 'media_refetch' && body.ok && body.result?.media_key) {
+      if (c.kind === 'media_refetch' && body.ok && validMediaKey(body.result?.media_key)) {
         const m = db.messages.find((x) => x.id === Number(c.payload?.message_id))
         if (m) { if (m.media_key && m.media_key !== body.result.media_key) delMedia(m.media_key)
           m.media_key = body.result.media_key; m.updated_at = now }
@@ -777,7 +848,7 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/relay/action-done') {
     const a = db.actions.find((x) => x.id === Number(body.id))
     if (a) {
-      a.status = body.ok ? 'done' : 'failed'; a.error = body.error ? String(body.error).slice(0, 300) : null
+      a.status = body.ok ? 'done' : 'failed'; a.lease_until = 0; a.error = body.error ? String(body.error).slice(0, 300) : null
       if (a.kind === 'revoke' && a.undo) {
         const m = db.messages.find((x) => x.id === a.target_id)
         if (body.ok) { delMedia(a.undo.media_key) }
@@ -799,12 +870,24 @@ async function handle(req, res, url, raw) {
     if (!acc || !wa) return json({ error: 'bad event' }, 400)
     const m = db.messages.find((x) => x.account_id === acc && x.wa_id === wa)
     if (m) {
-      if (body.kind === 'reaction') m.reaction = body.text ? String(body.text).slice(0, 8) : null
-      else if (body.kind === 'edit') { m.body = String(body.text || '').slice(0, 4000); m.edited = 1 }
+      if (body.kind === 'reaction') {
+        // Own reaction from another device syncs to my_reaction, the
+        // other person's to reaction.
+        if (body.from_me) m.my_reaction = body.text ? String(body.text).slice(0, 8) : null
+        else m.reaction = body.text ? String(body.text).slice(0, 8) : null
+      }
+      else if (body.kind === 'edit') { m.body = String(body.text || '').slice(0, 4000); m.edited = 1; m.updated_at = now }
       else if (body.kind === 'revoke') {
-        const accObj = accById(acc)
-        if (accObj && accObj.keep_deleted === false) { if (m.media_key) delMedia(m.media_key); db.messages = db.messages.filter((x) => x.id !== m.id) }
-        else m.deleted = 1 // anti-delete (default): keep body/media locally
+        if (body.from_me) {
+          // Deleted by the owner on another device: same as deleting
+          // here — clear it, do not keep an anti-delete copy of own msg.
+          if (m.media_key) delMedia(m.media_key)
+          Object.assign(m, { deleted: 1, body: '', media_key: null, media_type: null, reply_text: null, updated_at: now })
+        } else {
+          const accObj = accById(acc)
+          if (accObj && accObj.keep_deleted === false) { if (m.media_key) delMedia(m.media_key); db.messages = db.messages.filter((x) => x.id !== m.id) }
+          else m.deleted = 1 // anti-delete (default): keep body/media locally
+        }
       }
       save()
     }
@@ -818,23 +901,36 @@ async function handle(req, res, url, raw) {
     if (!acc) return json({ error: 'unknown account' }, 400)
     if (body.wa_id && db.messages.some((m) => m.account_id === acc.id && m.wa_id === String(body.wa_id)))
       return json({ ok: true, duplicate: true })
-    db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'in', number: inNum,
-      body: String(body.body || '').slice(0, 4000), status: 'received', created_at: (body.ts && body.ts < now && body.ts > now - 7 * 86400000) ? body.ts : now, updated_at: now,
-      media_key: body.media_key || null, media_type: body.media_type || null, media_name: body.media_name || null,
+    const dir = body.direction === 'out' ? 'out' : 'in'
+    if (dir === 'out' && body.wa_id) {
+      // Echo of a message this app just sent, arriving before the send
+      // status report stored its wa_id: attach to that row instead of
+      // creating a duplicate bubble.
+      const mine = db.messages.filter((m) => m.account_id === acc.id && m.direction === 'out' &&
+        m.number === inNum && !m.wa_id && ['pending', 'sending', 'sent'].includes(m.status) &&
+        now - m.created_at < 10 * 60 * 1000 &&
+        (m.body || '') === String(body.body || '').slice(0, 4000) &&
+        (m.media_type || null) === (body.media_type || null))
+        .sort((a, b) => b.id - a.id)[0]
+      if (mine) { mine.wa_id = String(body.wa_id).slice(0, 80); if (mine.status !== 'sending') mine.status = 'sent'; mine.updated_at = now; save(); return json({ ok: true, attached: true }) }
+    }
+    db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: dir, number: inNum,
+      body: String(body.body || '').slice(0, 4000), status: dir === 'out' ? 'sent' : 'received', created_at: (body.ts && body.ts < now && body.ts > now - 7 * 86400000) ? body.ts : now, updated_at: now,
+      media_key: validMediaKey(body.media_key) ? body.media_key : null, media_type: body.media_type || null, media_name: body.media_name || null,
       media_mime: body.media_mime || null,
       media_proto: (body.media_proto && typeof body.media_proto === 'object') ? body.media_proto : null,
       wa_id: body.wa_id ? String(body.wa_id).slice(0, 80) : null,
       reply_wa_id: body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,
       reply_text: body.reply_text ? String(body.reply_text).slice(0, 120) : null, ptt: body.ptt ? 1 : 0,
       sender: body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null,
-      sender_name: body.sender_name ? String(body.sender_name).slice(0, 60) : null, view_once: body.view_once ? 1 : 0, read_at: null })
+      sender_name: body.sender_name ? String(body.sender_name).slice(0, 60) : null, view_once: body.view_once ? 1 : 0, read_at: dir === 'out' ? now : null })
     if (inNum !== 'status' && body.chat_name) {
       let c = db.chat_meta.find((x) => x.account_id === acc.id && x.number === inNum)
       if (!c) { c = { account_id: acc.id, number: inNum }; db.chat_meta.push(c) }
       c.name = String(body.chat_name).slice(0, 80); c.updated_at = now
     }
     save()
-    if (inNum !== 'status') {
+    if (inNum !== 'status' && dir === 'in') {
       try {
         const title = String(body.chat_name || body.sender_name || ('+' + inNum)).slice(0, 60)
         const text = String(body.body || '').slice(0, 200) || ('[' + (body.media_type || 'media') + ']')
@@ -941,7 +1037,11 @@ function collectAuthOnce(acc) {
     files[name] = content
   }
   if (!creds?.me?.id || !files['creds.json']) return null
-  return { v: 2, account_name: acc.name, hide_online: !!acc.hide_online,
+  return { v: 2, account_name: acc.name, account_uuid: acc.uuid,
+    // Android companion identity marker: without it a restored session
+    // pairs as Web and WhatsApp withholds one-view media again.
+    identity_android: fs.existsSync(path.join(dir, '.identity-android')),
+    hide_online: !!acc.hide_online,
     read_receipts: acc.read_receipts !== false, hide_double_tick: !!acc.hide_double_tick,
     // Identity + freshness inside the encrypted blob: restore uses these
     // to refuse duplicate-identity and known-dead (tombstoned) sessions.
@@ -981,16 +1081,18 @@ async function pushSessions(b, manual) {
     const plain = collectAuth(acc)
     if (!plain) continue
     const hash = crypto.createHash('sha256')
-      .update(JSON.stringify(plain.files) + JSON.stringify(plain.contacts || [])).digest('hex')
-    const prev = b.session_state[acc.name]
+      .update(JSON.stringify(plain.files) + JSON.stringify(plain.contacts || []) +
+        String(!!plain.identity_android) + String(plain.account_uuid || '')).digest('hex')
+    const prev = b.session_state[acc.uuid] || b.session_state[acc.name]
     if (prev?.hash === hash) continue
     // No time throttle: a snapshot up to 5 minutes stale, restored after
     // keys advanced, gets the device logged out by WhatsApp. The hash
     // check above already prevents needless uploads.
     await backupFetch(b, '/api/backup/session', { method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ account_name: acc.name, blob: encryptSession(plain, b.key) }) })
-    b.session_state[acc.name] = { hash, at: Date.now() }
+      body: JSON.stringify({ account_name: acc.name, account_uid: acc.uuid, blob: encryptSession(plain, b.key) }) })
+    b.session_state[acc.uuid] = { hash, at: Date.now() }
+    delete b.session_state[acc.name]
     pushed++
   }
   if (pushed) save()
@@ -1011,7 +1113,12 @@ async function pullSessions(b) {
     try { blobCreds = JSON.parse(plain.files['creds.json']) } catch { continue }
     const meId = plain.me_id || blobCreds?.me?.id || ''
     if (!meId) continue
-    let acc = db.accounts.find((a) => a.name === name)
+    const blobUuid = /^[0-9a-f-]{36}$/i.test(plain.account_uuid || '') ? plain.account_uuid
+      : /^[0-9a-f-]{36}$/i.test(row.account_uid || '') ? row.account_uid : ''
+    let acc = (blobUuid && db.accounts.find((a) => a.uuid === blobUuid)) ||
+      db.accounts.find((a) => a.name === name && localCreds(a)?.me?.id === meId) ||
+      db.accounts.find((a) => a.name === name && !localLinked(a)) ||
+      db.accounts.find((a) => a.name === name)
     // Contacts restore is safe even when the session restore is skipped
     // (already linked here): merge names/numbers into that account.
     if (acc && Array.isArray(plain.contacts) && backupCfg().backup_contacts !== false) {
@@ -1043,7 +1150,7 @@ async function pullSessions(b) {
       continue
     }
     if (!acc) {
-      acc = { id: nextId('accounts'), name, status: 'offline', qr: null, relay_seen: 0,
+      acc = { id: nextId('accounts'), uuid: blobUuid || newAccountUuid(), name, status: 'offline', qr: null, relay_seen: 0,
         command: null, created_at: Date.now(),
         hide_online: !!plain.hide_online, read_receipts: plain.read_receipts !== false, hide_double_tick: !!plain.hide_double_tick }
       db.accounts.push(acc)
@@ -1077,13 +1184,16 @@ async function pullSessions(b) {
       fs.writeFileSync(path.join(tmpDir, fname), content)
     }
     fs.writeFileSync(path.join(tmpDir, '.restored'), String(Date.now()))
+    if (plain.identity_android) fs.writeFileSync(path.join(tmpDir, '.identity-android'), 'android\n')
+    if (blobUuid && acc.uuid !== blobUuid && !db.accounts.some((a) => a !== acc && a.uuid === blobUuid)) acc.uuid = blobUuid
     fs.rmSync(dir, { recursive: true, force: true })
     fs.renameSync(tmpDir, dir)
     acc.command = 'restart' // relay reconnects with the restored session, no QR
     acc.error = ''
     b.session_state = b.session_state || {}
-    b.session_state[name] = { hash: crypto.createHash('sha256')
-      .update(JSON.stringify(plain.files)).digest('hex'), at: Date.now() }
+    b.session_state[acc.uuid] = { hash: crypto.createHash('sha256')
+      .update(JSON.stringify(plain.files) + JSON.stringify(plain.contacts || []) +
+        String(!!plain.identity_android) + String(acc.uuid)).digest('hex'), at: Date.now() }
     if (plain.backed_up_at && Date.now() - plain.backed_up_at > 24 * 3600 * 1000)
       b.restore_note = 'Account restored from an old backup. If WhatsApp logs it out, link again with QR or phone number.'
     else b.restore_note = ''
@@ -1093,12 +1203,15 @@ async function pullSessions(b) {
   if (restored) { b.sessions_restored = (b.sessions_restored || 0) + restored; save() }
   return restored
 }
-async function deleteSessionBackup(name) {
+async function deleteSessionBackup(acc) {
   const b = backupCfg()
-  if (b.session_state) delete b.session_state[name]
+  const name = typeof acc === 'string' ? acc : acc?.name || ''
+  const uuid = typeof acc === 'string' ? '' : acc?.uuid || ''
+  if (b.session_state) { delete b.session_state[name]; if (uuid) delete b.session_state[uuid] }
   save()
   if (!b.enabled || !b.key) return
-  await backupFetch(b, '/api/backup/session?account_name=' + encodeURIComponent(name), { method: 'DELETE' })
+  await backupFetch(b, '/api/backup/session?account_name=' + encodeURIComponent(name) +
+    (uuid ? '&account_uid=' + encodeURIComponent(uuid) : ''), { method: 'DELETE' })
 }
 
 let backupBusy = false
@@ -1158,7 +1271,8 @@ async function syncBackup(manual = false) {
         }
         const acc = accById(m.account_id)
         batch.push({ uid: m.backup_uid || `${b.device_id}:${m.account_id}:${m.id}`,
-          account_name: acc?.name || '', direction: m.direction, number: m.number, body: m.body || '',
+          account_name: acc?.name || '', account_uid: acc?.uuid || '', direction: m.direction, number: m.number, body: m.body || '',
+          wa_id: m.wa_id || null, reply_wa_id: m.reply_wa_id || null,
           status: m.status, created_at: m.created_at, updated_at: m.updated_at || m.created_at,
           media_key: wantMedia(m) ? (m.backup_media_key || null) : null, media_type: m.media_type || null,
           media_name: m.media_name || null, media_mime: m.media_mime || null,
@@ -1184,7 +1298,7 @@ async function syncBackup(manual = false) {
             { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: fs.readFileSync(mediaPath(a.media_key)) })
           a.backup_key = (await up.json()).key; a.backup_src = a.media_key; save()
         }
-        profiles.push({ account_name: acc.name, number: a.number, about: a.about || '', avatar_key: a.backup_key || null })
+        profiles.push({ account_name: acc.name, account_uid: acc.uuid, number: a.number, about: a.about || '', avatar_key: a.backup_key || null })
       }
       if (profiles.length) await backupFetch(b, '/api/backup/push', { method: 'POST',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: [], profiles }) })
@@ -1199,14 +1313,16 @@ async function syncBackup(manual = false) {
         const exists = db.messages.some((x) => x.backup_uid === m.uid ||
           (ownUid && x.account_id === Number(m.uid.split(':')[1]) && x.id === Number(m.uid.split(':')[2])))
         if (exists) continue
-        let acc = db.accounts.find((a) => a.name === m.account_name) || db.accounts[0]
+        let acc = (m.account_uid && db.accounts.find((a) => a.uuid === m.account_uid)) ||
+          db.accounts.find((a) => a.name === m.account_name)
         if (!acc) {
-          acc = { id: nextId('accounts'), name: m.account_name || 'MultiWA 1', status: 'offline', qr: null,
+          acc = { id: nextId('accounts'), uuid: /^[0-9a-f-]{36}$/i.test(m.account_uid || '') ? m.account_uid : newAccountUuid(),
+            name: m.account_name || 'MultiWA 1', status: 'offline', qr: null,
             relay_seen: 0, command: null, created_at: Date.now(), hide_online: false, read_receipts: true, hide_double_tick: false }
           db.accounts.push(acc)
         }
         let mk = null
-        if (m.media_key && wantMedia(m)) {
+        if (m.media_key && validMediaKey(m.media_key) && wantMedia(m)) {
           try {
             const mr = await backupFetch(b, '/api/backup/media/' + m.media_key)
             mk = putMedia(Buffer.from(await mr.arrayBuffer()), m.media_name || 'file', m.media_mime || 'application/octet-stream')
@@ -1215,7 +1331,7 @@ async function syncBackup(manual = false) {
         db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: m.direction, number: m.number,
           body: m.body || '', status: m.direction === 'out' ? (['delivered', 'read'].includes(m.status) ? m.status : 'sent') : 'received',
           created_at: m.created_at, updated_at: m.updated_at || m.created_at, media_key: mk,
-          backup_media_key: m.media_key || null, backup_uid: m.uid,
+          backup_media_key: validMediaKey(m.media_key) ? m.media_key : null, backup_uid: m.uid,
           media_type: m.media_type, media_name: m.media_name, media_mime: m.media_mime,
           reply_text: m.reply_text, reaction: m.reaction, my_reaction: m.my_reaction,
           edited: m.edited, deleted: m.deleted, ptt: m.ptt, view_once: m.view_once, starred: m.starred,
@@ -1249,22 +1365,36 @@ async function pollWebOutbox(){
   const b=backupCfg(); if(!b.key||webOutboxBusy) return; webOutboxBusy=true
   try{
     const r=await backupFetch(b,'/api/backup/outbox'); const j=await r.json()
-    const done=[]
+    const done=[], failed=[]
     for(const o of (j.outbox||[])){
-      const acc=db.accounts.find(a=>a.name===o.account_name)||db.accounts[0]
-      if(!acc) continue
       const kind=o.kind||'text', pl=o.payload||{}
+      // Account identity: UUID first; name only when it matches exactly
+      // one account. Never fall back to the first account — a wrong or
+      // ambiguous account is reported failed so Web shows it.
+      let acc = o.account_uid ? db.accounts.find(a=>a.uuid===o.account_uid) : null
+      if(!acc && !o.account_uid){
+        const byName=db.accounts.filter(a=>a.name===o.account_name)
+        if(byName.length===1) acc=byName[0]
+        else if(byName.length>1){ failed.push({id:o.id,error:'Two accounts share this name on the phone; rename one account, then Retry'}); continue }
+      }
+      if(!acc){ failed.push({id:o.id,error:'Account not found on this phone'}); continue }
+      const ageMs=Date.now()-(o.created_at||0)
       try{
         if(kind==='react'||kind==='edit'||kind==='delete'){
           if(db.actions.some(a=>a.web_outbox_id===o.id)){done.push(o.id);continue}
           const m=db.messages.find(x=>x.account_id===acc.id&&x.wa_id===pl.wa_id)
-          if(!m) continue // not on this phone (yet): retry next poll
+          if(!m){
+            if(ageMs>30*60*1000) failed.push({id:o.id,error:'Message not found on this phone'})
+            continue // may arrive with the next backup sync: retry
+          }
           if(kind==='react'){ m.my_reaction=pl.emoji||null
             db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'react',target_id:m.id,text:pl.emoji||'',status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
-          else if(kind==='edit'){ if(m.direction!=='out') continue
+          else if(kind==='edit'){
+            if(m.direction!=='out'){ failed.push({id:o.id,error:'Only your own messages can be edited'}); continue }
             m.body=o.body||''; m.edited=1; m.updated_at=Date.now()
             db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'edit',target_id:m.id,text:o.body||'',status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
-          else { if(m.direction!=='out') continue
+          else {
+            if(m.direction!=='out'){ failed.push({id:o.id,error:'Only your own messages can be deleted for everyone'}); continue }
             const undo={body:m.body,media_key:m.media_key,media_type:m.media_type,reply_text:m.reply_text}
             Object.assign(m,{deleted:1,body:'',media_key:null,media_type:null,reply_text:null,updated_at:Date.now()})
             db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'revoke',target_id:m.id,text:null,status:'pending',created_at:Date.now(),web_outbox_id:o.id,undo}) }
@@ -1273,6 +1403,7 @@ async function pollWebOutbox(){
         if(db.messages.some(m=>m.web_outbox_id===o.id)){done.push(o.id);continue}
         let mk=null
         if(pl.media_key){
+          if(!validMediaKey(pl.media_key)){ failed.push({id:o.id,error:'Media file is missing on the server'}); continue }
           const mr=await backupFetch(b,'/api/backup/media/'+pl.media_key)
           mk=putMedia(Buffer.from(await mr.arrayBuffer()),pl.media_name||'file',pl.media_mime||'application/octet-stream')
         }
@@ -1285,10 +1416,13 @@ async function pollWebOutbox(){
           media_mime:pl.media_mime||null,ptt:pl.ptt?1:0,view_once:pl.view_once?1:0,
           reply_id:q?.id||null,reply_wa_id:pl.reply_wa_id||null,reply_text:pl.reply_text||null})
         done.push(o.id)
-      }catch(e){ console.log('web outbox item failed, will retry:',kind,e.message) }
+      }catch(e){
+        console.log('web outbox item failed, will retry:',kind,e.message)
+        if(ageMs>24*3600*1000) failed.push({id:o.id,error:e.message||'phone could not send this'})
+      }
     }
-    if(done.length){ save(); await backupFetch(b,'/api/backup/outbox/done',{method:'POST',
-      headers:{'content-type':'application/json'},body:JSON.stringify({ids:done})}) }
+    if(done.length||failed.length){ save(); await backupFetch(b,'/api/backup/outbox/done',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({ids:done,failed})}) }
   }catch{} finally{webOutboxBusy=false}
 }
 setInterval(pollWebOutbox,10000)

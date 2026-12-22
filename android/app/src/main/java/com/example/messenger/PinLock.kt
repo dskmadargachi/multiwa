@@ -36,6 +36,9 @@ object PinLock {
     private const val PREFS = "cfg"
     private const val HASH = "pin_hash"
     private const val SALT = "pin_salt"
+    private const val LEN = "pin_len"
+    private const val FAILS = "pin_fails"
+    private const val LOCKED_UNTIL = "pin_locked_until"
     const val RESUME_LOCK_MS = 60_000L // lock again after 1 minute in background
 
     fun isSet(ctx: Context): Boolean =
@@ -51,12 +54,39 @@ object PinLock {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             .joinToString("") { "%02x".format(it) }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(SALT, salt).putString(HASH, hash(salt, pin)).apply()
+            .putString(SALT, salt).putString(HASH, hash(salt, pin))
+            .putInt(LEN, pin.length).remove(FAILS).remove(LOCKED_UNTIL).apply()
     }
 
     fun clear(ctx: Context) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(HASH).remove(SALT).apply()
+            .remove(HASH).remove(SALT).remove(LEN).remove(FAILS).remove(LOCKED_UNTIL).apply()
+    }
+
+    // Stored PIN length (4-6) so a wrong PIN errors as soon as it is
+    // complete, instead of silently waiting for 6 digits. 0 = legacy PIN
+    // set before this was stored; learned on next successful unlock.
+    fun pinLength(ctx: Context): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(LEN, 0)
+
+    fun lockedUntil(ctx: Context): Long =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(LOCKED_UNTIL, 0L)
+
+    // Wrong-PIN lockout, persisted so restarting the app does not reset
+    // it: 5 wrong tries -> 30s, doubling each further wrong try, max 5m.
+    fun recordWrong(ctx: Context): Long {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val fails = p.getInt(FAILS, 0) + 1
+        val lockMs = if (fails >= 5)
+            minOf(5 * 60_000L, 30_000L shl minOf(fails - 5, 4)) else 0L
+        val until = if (lockMs > 0) System.currentTimeMillis() + lockMs else 0L
+        p.edit().putInt(FAILS, fails).putLong(LOCKED_UNTIL, until).apply()
+        return until
+    }
+
+    fun recordRight(ctx: Context, pin: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(FAILS).remove(LOCKED_UNTIL).putInt(LEN, pin.length).apply()
     }
 
     fun verify(ctx: Context, pin: String): Boolean {
@@ -93,7 +123,8 @@ fun PinPad(
     onDigit: (Char) -> Unit,
     onBackspace: () -> Unit,
     modifier: Modifier = Modifier,
-    keySize: Dp = 72.dp
+    keySize: Dp = 72.dp,
+    enabled: Boolean = true
 ) {
     val gap = when { keySize < 66.dp -> 8.dp; keySize >= 88.dp -> 16.dp; else -> 12.dp }
     val rows = listOf(
@@ -105,16 +136,16 @@ fun PinPad(
         horizontalAlignment = Alignment.CenterHorizontally) {
         for (row in rows) {
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                for (d in row) PinKey(d.toString(), keySize) { onDigit(d) }
+                for (d in row) PinKey(d.toString(), keySize, enabled) { onDigit(d) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap),
             verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.size(keySize))
-            PinKey("0", keySize) { onDigit('0') }
+            PinKey("0", keySize, enabled) { onDigit('0') }
             Box(
                 Modifier.size(keySize).clip(CircleShape)
-                    .clickable { onBackspace() },
+                    .clickable(enabled = enabled) { onBackspace() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete digit",
@@ -126,11 +157,11 @@ fun PinPad(
 }
 
 @Composable
-private fun PinKey(label: String, keySize: Dp = 72.dp, onClick: () -> Unit) {
+private fun PinKey(label: String, keySize: Dp = 72.dp, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         Modifier.size(keySize).clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { onClick() },
+            .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(label, fontSize = when { keySize < 66.dp -> 24.sp; keySize >= 88.dp -> 34.sp; keySize >= 76.dp -> 30.sp; else -> 28.sp }, fontWeight = FontWeight.SemiBold,
@@ -143,15 +174,30 @@ fun PinLockScreen(onUnlock: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    var tries by remember { mutableIntStateOf(0) }
+    var lockedUntil by remember { mutableLongStateOf(PinLock.lockedUntil(ctx)) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val waitSec = ((lockedUntil - nowMs + 999) / 1000).coerceAtLeast(0)
+    LaunchedEffect(lockedUntil) {
+        while (System.currentTimeMillis() < lockedUntil) {
+            nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(500)
+        }
+        nowMs = System.currentTimeMillis()
+    }
     fun tryUnlock(candidate: String) {
-        if (PinLock.verify(ctx, candidate)) onUnlock()
-        else if (candidate.length >= 6) {
-            tries++
-            pin = ""
-            error = if (tries >= 5)
-                "Wrong PIN. Forgot it? Clear MultiWA app data from phone Settings, then restore from server backup."
-            else "Wrong PIN. Try again."
+        if (System.currentTimeMillis() < lockedUntil) return
+        if (PinLock.verify(ctx, candidate)) { PinLock.recordRight(ctx, candidate); onUnlock() }
+        else {
+            // Error as soon as the PIN is complete (stored length), or
+            // at 6 digits for a legacy PIN whose length is unknown.
+            val want = PinLock.pinLength(ctx)
+            if (candidate.length >= maxOf(want, 4) && (want == 0 && candidate.length < 6).not()) {
+                lockedUntil = PinLock.recordWrong(ctx)
+                pin = ""
+                error = if (lockedUntil > System.currentTimeMillis())
+                    "Too many wrong PINs. Wait a little, then try again."
+                else "Wrong PIN. Try again."
+            }
         }
     }
     // Lock screen only: lock icon, title, dots and a big pad.
@@ -186,7 +232,8 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                 Text("Enter PIN to unlock", style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(6.dp))
-                Text("Unlocks automatically when 4 digits are entered",
+                Text(if (waitSec > 0) "Locked. Try again in $waitSec seconds."
+                    else "Unlocks automatically when your PIN is entered",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(if (compact) 16.dp else 28.dp))
                 PinDots(pin.length)
@@ -198,14 +245,15 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                 }
                 PinPad(
                     onDigit = { d ->
-                        if (pin.length < 6) {
+                        if (pin.length < 6 && waitSec == 0L) {
                             error = ""
                             pin += d
                             if (pin.length >= 4) tryUnlock(pin)
                         }
                     },
                     onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
-                    keySize = keySize
+                    keySize = keySize,
+                    enabled = waitSec == 0L
                 )
             }
         }
@@ -294,9 +342,9 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    enabled = entry.length >= 4,
                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
                     onClick = {
+                        if (entry.length < 4) { msg = "PIN must be 4-6 digits."; return@Button }
                         when (step) {
                             0 -> if (PinLock.verify(ctx, entry)) { step = 1; entry = ""; msg = "" }
                                  else { entry = ""; msg = "Current PIN is wrong." }
@@ -318,9 +366,9 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     )
                 }
                 if (isSet && step == 0) FilledTonalButton(
-                    enabled = entry.length >= 4,
                     modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(999.dp),
                     onClick = {
+                        if (entry.length < 4) { msg = "Enter your current PIN (4-6 digits)."; return@FilledTonalButton }
                         if (PinLock.verify(ctx, entry)) {
                             PinLock.clear(ctx); isSet = false; entry = ""; msg = ""; onClose()
                         } else { entry = ""; msg = "Current PIN is wrong." }
