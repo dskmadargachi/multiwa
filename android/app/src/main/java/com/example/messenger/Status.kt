@@ -502,7 +502,7 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                 val b = bmp
                 if (b != null) Image(b.asImageBitmap(),
                     contentDescription = "Status photo from " + item.title +
-                        if (item.body.isNotBlank()) ". Caption: " + item.body else "",
+                        (if (item.body.isNotBlank()) ". Caption: " + item.body else ""),
                     contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 else Text(if (failed) "Photo unavailable" else "Loading...", color = Color.White, modifier = Modifier.align(Alignment.Center))
             }

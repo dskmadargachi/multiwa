@@ -220,7 +220,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                     contentDescription = "Photo" +
                         (if (title.isNotBlank()) " from $title" else "") +
                         (if (subtitle.isNotBlank()) ", $subtitle" else "") +
-                        if (caption.isNotBlank()) ". Caption: $caption" else "",
+                        (if (caption.isNotBlank()) ". Caption: $caption" else ""),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                         .pointerInput(Unit) {
@@ -472,7 +472,7 @@ private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolea
                 contentDescription = "Photo" +
                     (if (m.dir == "out") " sent by you" else if (m.senderName.isNotBlank()) " from " + m.senderName else "") +
                     ", " + dayLabel(m.ts) +
-                    if (m.body.isNotBlank()) ". Caption: " + m.body else "",
+                    (if (m.body.isNotBlank()) ". Caption: " + m.body else ""),
                 contentScale = ContentScale.Fit,
                 modifier = mod.graphicsLayer(scaleX = scale, scaleY = scale,
                     translationX = offset.x, translationY = offset.y))

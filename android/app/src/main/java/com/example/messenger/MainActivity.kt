@@ -893,7 +893,7 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
                 contentDescription = "Photo" +
                     (if (m.dir == "out") " sent by you" else if (m.senderName.isNotBlank()) " from " + m.senderName else "") +
                     ", " + dayLabel(m.ts) + " " + timeFmt.format(Date(m.ts)) +
-                    if (m.body.isNotBlank()) ". Caption: " + m.body else "",
+                    (if (m.body.isNotBlank()) ". Caption: " + m.body else ""),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.padding(top = 4.dp, bottom = 4.dp).widthIn(max = 260.dp).heightIn(max = 320.dp)
                     .clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = { viewer = true }, onLongClick = onLong)
@@ -1458,7 +1458,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
     // Backup now / Restore call this first too: before v1.41 they only
     // saved when a new key was typed, so changing just the Worker address
     // and tapping Backup now silently kept using the old address.
-    suspend fun pushSettings(enabledValue: Boolean = enabled) {
+    suspend fun pushSettings(enabledValue: Boolean) {
         if (workerUrl.trim().isNotEmpty() && !workerUrl.trim().startsWith("https://"))
             throw Exception("Worker address must start with https://")
         withContext(Dispatchers.IO) {
@@ -1713,7 +1713,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                         busy = true
                         scope.launch {
                             try {
-                                pushSettings()
+                                pushSettings(enabled)
                                 if (hasKey) editingCreds = false
                                 status = if (enabled) "Saved. Accounts are setting up on the server automatically." else "Saved."
                                 refresh()
@@ -1764,7 +1764,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     busy = true; busyKind = "backup"
                     scope.launch {
                         try {
-                            pushSettings()
+                            pushSettings(enabled)
                             val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
                             status = if (j.optBoolean("ok"))
                                 "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
