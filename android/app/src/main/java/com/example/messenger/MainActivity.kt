@@ -718,7 +718,8 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                 } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
                     SpecialCard(m, onOpenChat)
                 } else {
-                    if (m.mediaKey.isNotEmpty()) MediaView(m, url, key, chatTitle, onForward, onDeleteMsg)
+                    if (m.mediaKey.isNotEmpty() || m.mediaType in listOf("image", "video", "audio", "document", "sticker"))
+                        MediaView(m, url, key, chatTitle, onForward, onDeleteMsg)
                     if (m.body.isNotEmpty()) {
                         // Full text always: no maxLines, soft wrap, full bubble
                         // width. The old inline time row (text weight + meta)
@@ -753,13 +754,24 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
 fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var bmp by remember(m.mediaKey) { mutableStateOf(imageCache.get(m.mediaKey)) }
-    var failed by remember(m.mediaKey) { mutableStateOf(false) }
-    var busy by remember(m.mediaKey) { mutableStateOf(false) }
-    var viewer by remember(m.mediaKey) { mutableStateOf(false) }
-    var video by remember(m.mediaKey) { mutableStateOf(false) }
+    var mediaKey by remember(m.id, m.mediaKey) { mutableStateOf(m.mediaKey) }
+    var bmp by remember(mediaKey) { mutableStateOf(imageCache.get(mediaKey)) }
+    var failed by remember(mediaKey) { mutableStateOf(false) }
+    var busy by remember(mediaKey) { mutableStateOf(false) }
+    var viewer by remember(mediaKey) { mutableStateOf(false) }
+    var video by remember(mediaKey) { mutableStateOf(false) }
 
-    suspend fun fetch(): ByteArray = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + m.mediaKey) }
+    suspend fun fetch(): ByteArray = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + mediaKey) }
+    // Media file missing on the phone (download failed at arrival): ask
+    // Baileys to re-download it from WhatsApp, then render it in place.
+    fun redownload() {
+        scope.launch {
+            busy = true; failed = false
+            val fresh = refetchMedia(url, key, m.id)
+            if (fresh != null) mediaKey = fresh else failed = true
+            busy = false
+        }
+    }
     fun open() {
         scope.launch {
             busy = true
@@ -771,12 +783,34 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
         }
     }
 
-    if (m.mediaType == "image" || m.mediaType == "sticker") {
-        LaunchedEffect(m.mediaKey) {
+    if (mediaKey.isEmpty()) {
+        // No local file yet: honest tap-to-download card, never a blank bubble.
+        val label = when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; "image", "sticker" -> "Photo"; else -> "File" }
+        Surface(
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.padding(vertical = 4.dp).clickable(enabled = !busy) { redownload() }
+        ) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Download, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(21.dp))
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.widthIn(max = 210.dp)) {
+                    Text(label, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (failed) "$label expired or unavailable on WhatsApp" else if (busy) "Downloading..." else "Tap to download",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    } else if (m.mediaType == "image" || m.mediaType == "sticker") {
+        LaunchedEffect(mediaKey) {
             if (bmp == null) {
                 try {
                     val b = withContext(Dispatchers.IO) { decodeScaled(fetch()) }
-                    if (b != null) { imageCache.put(m.mediaKey, b); bmp = b } else failed = true
+                    if (b != null) { imageCache.put(mediaKey, b); bmp = b } else failed = true
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { failed = true }
             }
         }
@@ -790,13 +824,13 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
             )
         } else {
             Text(
-                if (failed) "Photo could not be loaded" else "Loading photo...",
+                if (failed) "Photo could not be loaded - tap to try again" else "Loading photo...",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp)
+                modifier = Modifier.padding(vertical = 8.dp).clickable(enabled = failed && !busy) { redownload() }
             )
         }
     } else if (m.mediaType == "audio") {
-        AudioPlayer(m.mediaKey, m.mediaMime, m.ptt, url, key)
+        AudioPlayer(mediaKey, m.mediaMime, m.ptt, url, key)
     } else {
         val label = if (m.ptt) "Voice message" else when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; else -> "File" }
         Surface(
@@ -824,8 +858,8 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
             }
         }
     }
-    if (viewer) ImageViewerDialog(m.mediaKey, url, key, title = chatTitle, subtitle = dayLabel(m.ts) + ", " + timeFmt.format(Date(m.ts)), caption = m.body, onForward = { viewer = false; onForward() }, onDelete = { viewer = false; onDeleteMsg() }) { viewer = false }
-    if (video) VideoPlayerDialog(m.mediaKey, m.mediaMime, url, key) { video = false }
+    if (viewer) ImageViewerDialog(mediaKey, url, key, title = chatTitle, subtitle = dayLabel(m.ts) + ", " + timeFmt.format(Date(m.ts)), caption = m.body, onForward = { viewer = false; onForward() }, onDelete = { viewer = false; onDeleteMsg() }, fallback = bmp, messageId = m.id) { viewer = false }
+    if (video) VideoPlayerDialog(mediaKey, m.mediaMime, url, key, messageId = m.id) { video = false }
 }
 
 @Composable

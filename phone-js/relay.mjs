@@ -601,6 +601,13 @@ async function startSession(id, name, opts = {}) {
           payload.media_type = MEDIA_KINDS[kindKey]
           payload.media_mime = info.mimetype || 'application/octet-stream'
           payload.media_name = info.fileName || `${MEDIA_KINDS[kindKey]}`
+          // Keep the WhatsApp media reference so the file can be
+          // re-downloaded later (media_refetch) if the local copy is lost
+          // or this first download fails. Stored only on the phone.
+          const b64 = (v) => { try { return v ? Buffer.from(v).toString('base64') : '' } catch { return '' } }
+          payload.media_proto = { kind: kindKey, url: info.url || '', directPath: info.directPath || '',
+            mediaKey: b64(info.mediaKey), fileEncSha256: b64(info.fileEncSha256), fileSha256: b64(info.fileSha256),
+            fileLength: Number(info.fileLength || 0), mimetype: payload.media_mime, fileName: payload.media_name }
           try {
             if (Number(info.fileLength || 0) > MAX_MEDIA) throw new Error('too large')
             // Download from the UNWRAPPED message: Baileys' media extractor
@@ -625,9 +632,9 @@ async function startSession(id, name, opts = {}) {
             if (!buf) throw lastErr || new Error('media download failed')
             payload.media_key = await uploadMedia(buf, payload.media_name, payload.media_mime)
           } catch (e) {
-            console.log(`[${id}] media skipped:`, e.message)
-            payload.body = (text ? text + '\n' : '') + `[${payload.media_type} could not be loaded - expired or download failed]`
-            delete payload.media_type
+            // Keep media_type + media_proto: the chat shows a tap-to-download
+            // card and media_refetch can still fetch it from WhatsApp.
+            console.log(`[${id}] media download failed (kept for re-download):`, e.message)
           }
         }
         if (!payload.body && !payload.media_key) {
@@ -791,6 +798,33 @@ async function doCommand(c) {
       const mk = await fetchAvatar(sock, p.number)
       if (mk) await relay('/api/relay/avatar', { account: c.account_id, number: p.number, media_key: mk }).catch(() => {})
       return { media_key: mk || '' }
+    }
+    case 'media_refetch': {
+      // Re-download a message's media from WhatsApp using the stored media
+      // reference; updateMediaMessage asks the sender to re-upload when the
+      // original URL has expired. Returns the new local media key.
+      const proto = p.proto || {}
+      if (!proto.kind || !proto.mediaKey) throw new Error('no re-download info for this media')
+      const info = { url: proto.url || undefined, directPath: proto.directPath || undefined,
+        mediaKey: Buffer.from(proto.mediaKey, 'base64'),
+        fileEncSha256: proto.fileEncSha256 ? Buffer.from(proto.fileEncSha256, 'base64') : undefined,
+        fileSha256: proto.fileSha256 ? Buffer.from(proto.fileSha256, 'base64') : undefined,
+        fileLength: proto.fileLength || undefined, mimetype: proto.mimetype || undefined }
+      const jid = toJid(p.number)
+      const key = { remoteJid: jid, fromMe: false, id: p.wa_id || '' }
+      if (jid.endsWith('@g.us') && p.sender) key.participant = p.sender + '@s.whatsapp.net'
+      let buf, lastErr
+      for (let attempt = 0; attempt < 3 && !buf; attempt++) {
+        if (attempt) await sleep(attempt * 3000)
+        try {
+          buf = await downloadMediaMessage({ key, message: { [proto.kind]: info } }, 'buffer', {},
+            { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+          if (!buf?.length) throw new Error('empty media download')
+        } catch (e) { lastErr = e; buf = null }
+      }
+      if (!buf) throw lastErr || new Error('media re-download failed')
+      const mk = await uploadMedia(buf, proto.fileName || 'media', proto.mimetype || 'application/octet-stream')
+      return { media_key: mk }
     }
     case 'contact_about': {
       let about = ''

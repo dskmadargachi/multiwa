@@ -75,9 +75,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Downloads a stored file once into the app cache and returns it (the Worker decrypts it for us). */
-suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String): File =
+suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String, force: Boolean = false): File =
     withContext(Dispatchers.IO) {
         val f = File(ctx.cacheDir, "media_$mediaKey.$ext")
+        if (force) { try { f.delete() } catch (e: Exception) { } }
         if (!f.exists() || f.length() < 1024L) {
             val bytes = callBytes(url, key, "/api/media/$mediaKey")
             if (bytes.size < 1024) throw Exception("media file too small (${bytes.size} bytes)")
@@ -87,6 +88,34 @@ suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: St
         }
         f
     }
+
+/**
+ * Ask the on-phone server to re-download this message's media from WhatsApp
+ * (Baileys, with re-upload request) when the local file is missing. Returns
+ * the new media key, or null when no re-download info was stored (old
+ * messages) or WhatsApp no longer has the file. Polls the command result.
+ */
+suspend fun refetchMedia(url: String, key: String, messageId: Int): String? {
+    if (messageId <= 0) return null
+    return withContext(Dispatchers.IO) {
+        try {
+            val start = org.json.JSONObject(call(url, key, "POST", "/api/media/refetch",
+                org.json.JSONObject().put("message_id", messageId)))
+            start.optString("media_key").ifEmpty { null }?.let { return@withContext it }
+            val cmdId = start.optInt("command_id", 0)
+            if (cmdId <= 0) return@withContext null
+            repeat(30) {
+                delay(2000)
+                val r = org.json.JSONObject(call(url, key, "GET", "/api/commands/$cmdId"))
+                when (r.optString("status")) {
+                    "done" -> return@withContext r.optJSONObject("result")?.optString("media_key")?.ifEmpty { null }
+                    "failed" -> return@withContext null
+                }
+            }
+            null
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    }
+}
 
 fun fmtMs(ms: Int): String {
     val s = (ms / 1000).coerceAtLeast(0)
@@ -98,6 +127,8 @@ private fun extFor(mime: String, fallback: String): String = when {
     mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") -> if (fallback == "mp4") "mp4" else "m4a"
     mime.contains("mpeg") && mime.startsWith("audio") -> "mp3"
     mime.contains("webm") -> "webm"
+    mime.contains("quicktime") -> "mov"
+    mime.contains("x-matroska") -> "mkv"
     mime.contains("3gpp") -> "3gp"
     else -> fallback
 }
@@ -107,27 +138,45 @@ private fun extFor(mime: String, fallback: String): String = when {
 @Composable
 fun ImageViewerDialog(mediaKey: String, url: String, key: String,
     title: String = "", subtitle: String = "", caption: String = "",
-    onForward: () -> Unit = {}, onDelete: () -> Unit = {}, fallback: Bitmap? = null, onClose: () -> Unit) {
+    onForward: () -> Unit = {}, onDelete: () -> Unit = {}, fallback: Bitmap? = null,
+    messageId: Int = 0, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var bmp by remember(mediaKey) { mutableStateOf<Bitmap?>(null) }
     var bytes by remember(mediaKey) { mutableStateOf<ByteArray?>(null) }
     var failed by remember(mediaKey) { mutableStateOf(false) }
+    var attempt by remember(mediaKey) { mutableIntStateOf(0) }
     var saved by remember(mediaKey) { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(mediaKey) {
-        try {
-            val b = callBytes(url, key, "/api/media/$mediaKey")
-            bytes = b
-            val d = withContext(Dispatchers.IO) { decodeScaled(b, 2048) }
-            if (d != null) bmp = d else failed = true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failed = true
+    // ROOT CAUSE of "Could not load the full photo" (2026-12-22): this load
+    // ran callBytes() directly in LaunchedEffect = main thread, so Android
+    // threw NetworkOnMainThreadException every time, even though the photo
+    // file was on the phone (the chat thumbnail, loaded on IO, showed fine).
+    // Load on IO with retries; if the local file is really gone, ask Baileys
+    // to re-download it from WhatsApp before giving up.
+    LaunchedEffect(mediaKey, attempt) {
+        failed = false
+        var mk = mediaKey
+        for (tryNo in 0..2) {
+            try {
+                val b = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/$mk") }
+                val d = withContext(Dispatchers.IO) { decodeScaled(b, 2048) }
+                if (d != null) { bytes = b; bmp = d; return@LaunchedEffect }
+                throw Exception("photo decode failed")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (tryNo == 1) {
+                    // local file missing/corrupt: one Baileys re-download try
+                    val fresh = refetchMedia(url, key, messageId)
+                    if (fresh != null) mk = fresh
+                }
+                if (tryNo < 2) delay(800)
+            }
         }
+        failed = true
     }
     fun save() {
         val b = bytes ?: return
@@ -150,7 +199,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                     }
                 }
                 saved = true
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { failed = true }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { saved = false }
         }
     }
 
@@ -159,7 +208,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            val b = bmp ?: if (failed) fallback else null
+            val b = bmp ?: fallback
             if (b != null) {
                 Image(
                     b.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit,
@@ -176,12 +225,16 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                         .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
                 )
             } else {
-                Text(
-                    if (failed) "Could not load the full photo" else "Loading...",
-                    color = Color.White, modifier = Modifier.align(Alignment.Center)
-                )
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (failed) "This photo could not be loaded. It may have expired on WhatsApp." else "Loading photo...",
+                        color = Color.White
+                    )
+                    if (failed) TextButton(onClick = { attempt++ }) { Text("Try again", color = Color.White) }
+                }
             }
-            // Top bar (design): back, name + date, forward / download / delete
+            // Top bar: back, name + date only. Forward/Save/Delete live once,
+            // as labeled buttons in the bottom bar (no duplicate icon set).
             Row(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.55f)).statusBarsPadding()
@@ -197,15 +250,6 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                     if (subtitle.isNotBlank()) Text(subtitle, color = Color.White.copy(alpha = 0.8f),
                         style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = onForward) {
-                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward", tint = Color.White)
-                }
-                IconButton(onClick = { save() }) {
-                    Icon(Icons.Filled.Download, contentDescription = "Save", tint = Color.White)
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = Color.White)
-                }
             }
             // Bottom bar (design): counter, caption, Forward / Save / Delete
             Column(
@@ -214,7 +258,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 val sizeText = bytes?.let { " · %.1f MB".format(it.size / 1024.0 / 1024.0) } ?: ""
-                Text((if (bmp == null && failed && fallback != null) "Showing saved thumbnail - full photo could not be loaded" else "1 of 1$sizeText") + if (saved) " · Saved to gallery" else "",
+                Text((if (bmp == null && fallback != null) (if (failed) "Showing saved thumbnail - full photo could not be loaded" else "Loading full photo...") else "1 of 1$sizeText") + if (saved) " · Saved to gallery" else "",
                     color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
                 if (caption.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
@@ -267,19 +311,34 @@ fun VideoSurface(file: File, modifier: Modifier = Modifier, controls: Boolean = 
 }
 
 @Composable
-fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String, onClose: () -> Unit) {
+fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
+    messageId: Int = 0, onClose: () -> Unit) {
     val ctx = LocalContext.current
     var file by remember(mediaKey) { mutableStateOf<File?>(null) }
     var failed by remember(mediaKey) { mutableStateOf(false) }
+    var attempt by remember(mediaKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(mediaKey) {
-        try {
-            file = downloadToCache(ctx, url, key, mediaKey, extFor(mime, "mp4"))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failed = true
+    // Same care as status video: a corrupt/partial cache file must not fail
+    // forever - drop it, fetch fresh; if the local file is gone, one Baileys
+    // re-download from WhatsApp; only then show the honest failure + retry.
+    LaunchedEffect(mediaKey, attempt) {
+        failed = false
+        var mk = mediaKey
+        for (tryNo in 0..2) {
+            try {
+                file = downloadToCache(ctx, url, key, mk, extFor(mime, "mp4"), force = tryNo > 0)
+                return@LaunchedEffect
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (tryNo == 1) {
+                    val fresh = refetchMedia(url, key, messageId)
+                    if (fresh != null) mk = fresh
+                }
+                if (tryNo < 2) delay(800)
+            }
         }
+        failed = true
     }
 
     Dialog(
@@ -289,10 +348,16 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String, 
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             val f = file
             if (f != null && !failed) {
-                VideoSurface(f, Modifier.fillMaxSize(), controls = true, onError = { failed = true })
+                VideoSurface(f, Modifier.fillMaxSize(), controls = true, onError = {
+                    // corrupt cache / bad codec: one fresh fetch, then honest failure
+                    try { f.delete() } catch (e: Exception) { }
+                    file = null
+                    if (attempt == 0) attempt = 1 else failed = true
+                })
             } else if (failed) {
                 Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("This video cannot be played inside the app.", color = Color.White)
+                    Text("This video could not be loaded. It may have expired on WhatsApp.", color = Color.White)
+                    TextButton(onClick = { file = null; attempt++ }) { Text("Try again", color = Color.White) }
                     if (f != null) {
                         TextButton(onClick = { openFileBytes(ctx, f.readBytes(), f.name, mime.ifEmpty { "video/*" }) }) {
                             Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open with another app")

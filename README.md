@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.30-00a884?style=for-the-badge" alt="Version v1.30"></a>
+  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.31-00a884?style=for-the-badge" alt="Version v1.31"></a>
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-encrypted-128c7e?style=for-the-badge" alt="Encrypted backup">
@@ -159,9 +159,13 @@ assets/      README banner / diagram SVGs
 
 ## Current release
 
-**MultiWA v1.30** (versionCode 36) — WhatsApp-style white header with
-green title text in light mode, dark header with green title in dark
-mode, and the Settings screen top gap fixed. On top of v1.29:
+**MultiWA v1.31** (versionCode 37) — full-photo viewer fixed (it loaded
+on the main thread and always failed; now IO + retries + thumbnail
+fallback), chat video tap-to-play hardened the same way, missing media
+can be re-downloaded from WhatsApp, and the duplicate Forward/Save/Delete
+icon set removed. On top of v1.30: WhatsApp-style white header with
+green title text, dark header with green title, Settings top gap fixed.
+On top of v1.29:
 matching vector icons on every option (menus, privacy rows, dialogs,
 buttons), and a stacked full-width Download / Later update dialog.
 On top of v1.28: one icon everywhere: launcher,

@@ -59,7 +59,7 @@ export const APP_KEY = 'local-app'
 export const RELAY_KEY = 'local-relay'
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
-const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about', 'avatar_fetch']
+const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about', 'avatar_fetch', 'media_refetch']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
 const norm = (s) => {
   s = String(s || '').trim()
@@ -385,6 +385,20 @@ async function handle(req, res, url, raw) {
       status: 'pending', created_at: now, updated_at: now, media_type: kind }
     db.messages.push(m); save()
     return json({ ok: true, id: m.id })
+  }
+  // Re-download a message's media from WhatsApp (file missing locally).
+  if (req.method === 'POST' && p === '/api/media/refetch') {
+    const m = db.messages.find((x) => x.id === Number(body.message_id))
+    if (!m) return json({ error: 'message not found' }, 404)
+    if (m.media_key && mediaExists(m.media_key)) return json({ ok: true, media_key: m.media_key })
+    if (!m.media_proto?.mediaKey) return json({ error: 'no re-download info for this media' }, 400)
+    const acc = accById(m.account_id)
+    if (!acc) return json({ error: 'unknown account' }, 400)
+    const c = { id: nextId('commands'), account_id: acc.id, kind: 'media_refetch',
+      payload: { proto: m.media_proto, number: m.number, wa_id: m.wa_id || '', sender: m.sender || null, message_id: m.id },
+      status: 'pending', result: null, error: null, created_at: now }
+    db.commands.push(c); save()
+    return json({ ok: true, command_id: c.id })
   }
   if (req.method === 'POST' && p === '/api/commands') {
     const kind = String(body.kind || '')
@@ -738,6 +752,11 @@ async function handle(req, res, url, raw) {
     if (c) { c.status = body.ok ? 'done' : 'failed'; c.result = body.result || null
       c.error = body.error ? String(body.error).slice(0, 300) : null
       if (c.kind === 'pairing_code') c.payload = {} // never keep the number stored
+      if (c.kind === 'media_refetch' && body.ok && body.result?.media_key) {
+        const m = db.messages.find((x) => x.id === Number(c.payload?.message_id))
+        if (m) { if (m.media_key && m.media_key !== body.result.media_key) delMedia(m.media_key)
+          m.media_key = body.result.media_key; m.updated_at = now }
+      }
       save() }
     return json({ ok: true })
   }
@@ -773,7 +792,9 @@ async function handle(req, res, url, raw) {
     db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'in', number: inNum,
       body: String(body.body || '').slice(0, 4000), status: 'received', created_at: (body.ts && body.ts < now && body.ts > now - 7 * 86400000) ? body.ts : now, updated_at: now,
       media_key: body.media_key || null, media_type: body.media_type || null, media_name: body.media_name || null,
-      media_mime: body.media_mime || null, wa_id: body.wa_id ? String(body.wa_id).slice(0, 80) : null,
+      media_mime: body.media_mime || null,
+      media_proto: (body.media_proto && typeof body.media_proto === 'object') ? body.media_proto : null,
+      wa_id: body.wa_id ? String(body.wa_id).slice(0, 80) : null,
       reply_wa_id: body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,
       reply_text: body.reply_text ? String(body.reply_text).slice(0, 120) : null, ptt: body.ptt ? 1 : 0,
       sender: body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null,
