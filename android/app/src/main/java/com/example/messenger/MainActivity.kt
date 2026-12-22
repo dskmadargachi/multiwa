@@ -450,6 +450,20 @@ class MainActivity : ComponentActivity() {
         window.decorView.postDelayed({
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         }, 1500)
+        // Honor/MagicOS kills background apps hard: without a battery-
+        // optimization exemption the :node foreground service is stopped
+        // screen-off and messages stop arriving. Ask once per launch
+        // until granted (permission already declared in the manifest).
+        window.decorView.postDelayed({
+            try {
+                val pm = getSystemService(android.os.PowerManager::class.java)
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                    startActivity(android.content.Intent(
+                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:" + packageName)))
+                }
+            } catch (ignored: Throwable) {}
+        }, 3000)
     }
     override fun onResume() { super.onResume() }
 }
@@ -2116,17 +2130,21 @@ fun MessengerScreen() {
         }
     }
 
-    // Sync with the Worker every 2 seconds while the app is open
+    // Sync every 3 seconds while the app is open (was 2s; equal results
+    // are not re-assigned, so an idle chat does not recompose every poll)
     LaunchedEffect(url, key, tick, sel, openNumber) {
         if (url.isBlank() || key.isBlank()) return@LaunchedEffect
+        var pollN = 0
         while (true) {
+            pollN++
             try {
                 val ra = withContext(Dispatchers.IO) {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
-                accounts = List(ra.length()) { i ->
+                val newAccounts = List(ra.length()) { i ->
                     ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true)) }
                 }.distinctBy { it.id }
+                if (newAccounts != accounts) accounts = newAccounts
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
                     convs = emptyList(); msgs = emptyList()
@@ -2134,7 +2152,7 @@ fun MessengerScreen() {
                     val r = withContext(Dispatchers.IO) {
                         JSONObject(call(url, key, "GET", "/api/conversations?account=$sel")).getJSONArray("conversations")
                     }
-                    convs = List(r.length()) { i ->
+                    val newConvs = List(r.length()) { i ->
                         r.getJSONObject(i).let {
                             Conv(
                                 it.getString("number"), it.getString("body"), it.getString("direction"),
@@ -2147,6 +2165,7 @@ fun MessengerScreen() {
                             )
                         }
                     }.distinctBy { it.number }
+                    if (newConvs != convs) convs = newConvs
                 } else {
                     val num = openNumber!!
                     val r = withContext(Dispatchers.IO) {
@@ -2155,10 +2174,11 @@ fun MessengerScreen() {
                         j
                     }
                     val a = r.getJSONArray("messages")
-                    msgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }.distinctBy { it.id }
+                    val newMsgs = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }.distinctBy { it.id }
+                    if (newMsgs != msgs) msgs = newMsgs
                     threadAvatar = if (r.isNull("avatar")) "" else r.optString("avatar", "")
                     if (!r.isNull("name")) threadName = r.optString("name", "")
-                    if (!isGroup(num)) {
+                    if (!isGroup(num) && pollN % 3 == 1) {
                         try {
                             val pj = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/presence?account=$sel&number=$num")) }
                             presence = pj.optString("state", "unknown")
@@ -2173,7 +2193,7 @@ fun MessengerScreen() {
             } catch (e: Exception) {
                 error = e.message ?: "Sync failed"
             }
-            delay(2000)
+            delay(3000)
         }
     }
 
@@ -3079,8 +3099,7 @@ fun MessengerScreen() {
                     IconButton(onClick = { actionMsg = null }) {
                         Icon(Icons.Filled.Close, contentDescription = "Close")
                     }
-                    Text("1 selected", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                    AccountPill(cur?.name ?: "Account") { actionMsg = null; showAccounts = true }
+                    Text("1 selected", style = MaterialTheme.typography.titleLarge, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                     if (!m.deleted) IconButton(onClick = { actionMsg = null; editing = null; replyTo = m }) {
                         Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply")
                     }

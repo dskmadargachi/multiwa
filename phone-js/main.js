@@ -36,7 +36,7 @@ function writeStatus(){ try{ const tmp=STATUS+'.tmp';
   fs.renameSync(tmp,STATUS);}catch{} }
 process.on('unhandledRejection', e=>{ lastErr=String(e&&e.message||e); log('unhandled:',lastErr); writeStatus(); });
 process.on('uncaughtException', e=>{ lastErr=String(e&&e.message||e); log('uncaught:',lastErr); writeStatus(); });
-setInterval(writeStatus, 10000); writeStatus();
+setInterval(writeStatus, 20000); writeStatus();
 // Keep bridge.log bounded (it grew forever): trim to the last 256 KB
 // whenever it passes 2 MB, checked hourly and once at startup.
 function trimLog(){ try{ const st=fs.statSync(LOG); if(st.size>2*1024*1024){
@@ -46,7 +46,7 @@ function trimLog(){ try{ const st=fs.statSync(LOG); if(st.size>2*1024*1024){
 trimLog(); setInterval(trimLog, 3600000);
 // control.json stop (NodeService.onDestroy) -> exit process for fresh restart
 setInterval(()=>{ try{ const j=JSON.parse(fs.readFileSync(path.join(DIR,'control.json'),'utf8'));
-  if(j.action==='stop'){ log('stop control, exiting'); process.exit(0);} }catch{} }, 2000);
+  if(j.action==='stop'){ log('stop control, exiting'); process.exit(0);} }catch{} }, 5000);
 
 // Android Agent lesson (wa-baileys.js): embedded Node 18.20.4 without ICU.
 // whatsapp-rust-bridge does new TextDecoder('utf-8',{fatal:true}) at import

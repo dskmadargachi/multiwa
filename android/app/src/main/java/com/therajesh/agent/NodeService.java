@@ -76,7 +76,10 @@ public class NodeService extends Service {
     } catch (Exception ignored) {}
     NodeBridge.start(this);
 
-    h.postDelayed(new Runnable() { public void run() { refreshNote(); healthCheck(); h.postDelayed(this, 15000); } }, 15000);
+    h.postDelayed(new Runnable() { int tick = 0; public void run() {
+      refreshNote(); checkMessageNotification();
+      if (++tick % 3 == 0) healthCheck();
+      h.postDelayed(this, 5000); } }, 5000);
     return START_STICKY;
   }
 
@@ -114,7 +117,10 @@ public class NodeService extends Service {
         healthFails = 0;
         try {
           Intent i = new Intent(NodeService.this, NodeService.class);
-          PendingIntent pi = PendingIntent.getService(NodeService.this, 9, i,
+          PendingIntent pi = Build.VERSION.SDK_INT >= 26
+              ? PendingIntent.getForegroundService(NodeService.this, 9, i,
+                  PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+              : PendingIntent.getService(NodeService.this, 9, i,
               PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
           AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
           if (am != null) am.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 4000, pi);
@@ -146,6 +152,37 @@ public class NodeService extends Service {
     nm.notify(3, note(text));
   }
 
+  // New-message notification: local-server writes notify.json on each
+  // incoming message; without this, background messages arrived silently
+  // and looked like "message is not coming". First read only seeds the id.
+  private long lastNotifiedId = -1;
+  private void checkMessageNotification() {
+    try {
+      java.io.File f = new java.io.File(getFilesDir(), "node-bridge/notify.json");
+      if (!f.exists()) return;
+      String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+      JSONObject j = new JSONObject(s);
+      long id = j.optLong("id", 0);
+      if (lastNotifiedId < 0) { lastNotifiedId = id; return; }
+      if (id <= lastNotifiedId) return;
+      lastNotifiedId = id;
+      NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+      if (Build.VERSION.SDK_INT >= 26)
+        nm.createNotificationChannel(new NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_DEFAULT));
+      Intent i = new Intent(this, MainActivity.class);
+      PendingIntent pi = PendingIntent.getActivity(this, 4, i,
+          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+      String title = j.optString("title", "MultiWA");
+      String body = j.optString("body", "New message");
+      Notification.Builder b = Build.VERSION.SDK_INT >= 26
+          ? new Notification.Builder(this, "messages") : new Notification.Builder(this);
+      nm.notify(4, b.setContentTitle(title).setContentText(body)
+          .setStyle(new Notification.BigTextStyle().bigText(body))
+          .setSmallIcon(com.example.messenger.R.drawable.ic_stat_multiwa)
+          .setContentIntent(pi).setAutoCancel(true).build());
+    } catch (Throwable ignored) {}
+  }
+
   private Notification note(String text) {
     Intent i = new Intent(this, MainActivity.class);
     PendingIntent p = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE);
@@ -157,14 +194,10 @@ public class NodeService extends Service {
   }
 
   public void onTaskRemoved(Intent root) {
-    // Swiped away from Recents: ask Android to bring the bot back.
-    try {
-      Intent i = new Intent(this, NodeService.class);
-      PendingIntent pi = PendingIntent.getService(this, 7, i,
-          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-      AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
-      if (am != null) am.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 3000, pi);
-    } catch (Exception ignored) {}
+    // Swiped away from Recents: this service runs in its own ":node"
+    // process as a foreground service, so it simply keeps running.
+    // (The old alarm used PendingIntent.getService, which Android 8+
+    // rejects from the background - it never restarted anything.)
     super.onTaskRemoved(root);
   }
   public void onDestroy() {

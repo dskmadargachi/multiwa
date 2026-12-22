@@ -75,7 +75,7 @@ public class NodeBridge {
           setEnv("TMPDIR", tmpDir.getAbsolutePath());
           setEnv("TEMP", tmpDir.getAbsolutePath());
           setEnv("TMP", tmpDir.getAbsolutePath());
-          setEnv("UV_THREADPOOL_SIZE", "8");
+          setEnv("UV_THREADPOOL_SIZE", "2");
           File data = new File(bridgeDir(c), "wa-data"); data.mkdirs();
           setEnv("DATA_DIR", data.getAbsolutePath());
           boolean redirected = false;
@@ -85,7 +85,7 @@ public class NodeBridge {
           writeStatus(c, "starting", stage, "");
           String mainJs = new File(projectDir(c), "main.js").getAbsolutePath();
           String config = new File(bridgeDir(c), "config.json").getAbsolutePath();
-          int code = startNodeWithArguments(new String[]{"node", mainJs, config});
+          int code = startNodeWithArguments(new String[]{"node", "--max-old-space-size=256", "--max-semi-space-size=4", mainJs, config});
           writeStatus(c, "stopped", "node-exited", "Node exited with code " + code);
         } catch (Throwable e) {
           writeStatus(c, "error", stage, errDetail(e));

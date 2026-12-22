@@ -779,7 +779,16 @@ async function handle(req, res, url, raw) {
       if (!c) { c = { account_id: acc.id, number: inNum }; db.chat_meta.push(c) }
       c.name = String(body.chat_name).slice(0, 80); c.updated_at = now
     }
-    save(); return json({ ok: true })
+    save()
+    if (inNum !== 'status') {
+      try {
+        const title = String(body.chat_name || body.sender_name || ('+' + inNum)).slice(0, 60)
+        const text = String(body.body || '').slice(0, 200) || ('[' + (body.media_type || 'media') + ']')
+        fs.writeFileSync(path.join(DATA, '..', 'notify.json'),
+          JSON.stringify({ id: db.seq.messages, title, body: text, ts: now }))
+      } catch {}
+    }
+    return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/contacts') {
     const accId = Number(body.account)
