@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,11 +18,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -271,17 +276,25 @@ fun UpdateDialog(onClose: () -> Unit) {
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Row {
+                // v1.29: actions stacked full-width below the text (was a
+                // squeezed side-by-side row): Download with download icon,
+                // Later with clock icon, label beside the icon.
+                Spacer(Modifier.height(4.dp))
                 when {
-                    error.isNotEmpty() -> TextButton(onClick = { check() }) {
+                    error.isNotEmpty() -> Button(
+                        onClick = { check() },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))
+                    ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp)); Text("Try again")
+                        Spacer(Modifier.width(8.dp)); Text("Try again")
                     }
-                    update != null && downloaded == null -> TextButton(
+                    update != null && downloaded == null -> Button(
                         enabled = !downloading,
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
                         onClick = {
                             val u = update!!
                             downloading = true; progress = 0f; error = ""
@@ -304,10 +317,13 @@ fun UpdateDialog(onClose: () -> Unit) {
                         }
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(if (downloading) "Downloading…" else "Download & install")
                     }
-                    update != null && downloaded != null -> TextButton(
+                    update != null && downloaded != null -> Button(
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
                         onClick = {
                             if (canInstall(ctx)) {
                                 needPermission = false
@@ -328,15 +344,19 @@ fun UpdateDialog(onClose: () -> Unit) {
                         }
                     ) {
                         Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp)); Text("Install")
+                        Spacer(Modifier.width(8.dp)); Text("Install")
                     }
                 }
-                Spacer(Modifier.width(4.dp))
-                TextButton(onClick = onClose, enabled = !downloading) {
-                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text("Later")
+                OutlinedButton(
+                    onClick = onClose, enabled = !downloading,
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Later")
                 }
             }
-        }
+        },
+        confirmButton = {}
     )
 }

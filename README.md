@@ -160,7 +160,9 @@ assets/      README banner / diagram SVGs
 ## Current release
 
 **MultiWA v1.29** (versionCode 35) — WhatsApp-green header (#075E54)
-with white title/icons in light mode, deep-green header in dark mode.
+with white title/icons in light mode, deep-green header in dark mode,
+matching vector icons on every option (menus, privacy rows, dialogs,
+buttons), and a stacked full-width Download / Later update dialog.
 On top of v1.28: one icon everywhere: launcher,
 splash, header, notification and README graphics all use the same
 deep-teal tile with two overlapping chat bubbles (many accounts, one chat app). On top of v1.27: profile-picture refresh fix

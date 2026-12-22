@@ -29,6 +29,13 @@ import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.TimerOff
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -174,8 +181,15 @@ fun PrivacyScreen(
                     Triple("Keep deleted messages", "Save messages permanently even after the sender deletes them", account.keepDeleted to "keep_deleted"),
                     Triple("Keep view-once media", "Keep view-once photos and videos permanently with a Kept badge", account.keepViewOnce to "keep_view_once")
                 )
-                rows.forEach { (title, sub, state) ->
+                val rowIcons = listOf(
+                    Icons.Filled.VisibilityOff, Icons.Filled.Schedule, Icons.Filled.DoneAll,
+                    Icons.Filled.Done, Icons.Filled.DeleteSweep, Icons.Filled.Bookmark
+                )
+                rows.forEachIndexed { idx, (title, sub, state) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(rowIcons[idx], contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(title, style = MaterialTheme.typography.bodyLarge)
                             Text(sub, style = MaterialTheme.typography.bodySmall,
@@ -383,11 +397,11 @@ fun ContactInfoScreen(
             title = { Text("Disappearing messages") },
             text = {
                 Column {
-                    TextButton(onClick = { showDisappearing = false; onDisappearing(86400) }) { Text("24 hours") }
-                    TextButton(onClick = { showDisappearing = false; onDisappearing(0) }) { Text("Off") }
+                    TextButton(onClick = { showDisappearing = false; onDisappearing(86400) }) { Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("24 hours") }
+                    TextButton(onClick = { showDisappearing = false; onDisappearing(0) }) { Icon(Icons.Filled.TimerOff, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Off") }
                 }
             },
-            confirmButton = { TextButton(onClick = { showDisappearing = false }) { Text("Cancel") } })
+            confirmButton = { TextButton(onClick = { showDisappearing = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
     }
     if (confirmBlock) {
         AlertDialog(onDismissRequest = { confirmBlock = false },
@@ -395,8 +409,8 @@ fun ContactInfoScreen(
             title = { Text("Block $title?") },
             text = { Text("Blocked contacts cannot message or call you on WhatsApp.") },
             confirmButton = { TextButton(onClick = { confirmBlock = false; onBlock(true) }) {
-                Text("Block", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmBlock = false }) { Text("Cancel") } })
+                Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Block", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmBlock = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
     }
 }
 

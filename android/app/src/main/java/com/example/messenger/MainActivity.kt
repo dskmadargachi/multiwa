@@ -132,6 +132,11 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material3.*
@@ -613,12 +618,12 @@ fun LinkifiedText(body: String, onOpenChat: (String) -> Unit) {
                 TextButton(onClick = {
                     phoneChoice = null
                     try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.parse("tel:+" + intl))) } catch (e: Exception) { }
-                }) { Text("Call") }
+                }) { Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Call") }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { phoneChoice = null; onOpenChat(intl) }) { Text("Chat") }
-                    TextButton(onClick = { phoneChoice = null }) { Text("Cancel") }
+                    TextButton(onClick = { phoneChoice = null; onOpenChat(intl) }) { Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Chat") }
+                    TextButton(onClick = { phoneChoice = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") }
                 }
             }
         )
@@ -1337,7 +1342,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         OutlinedButton(onClick = { onSwitch() }, shape = RoundedCornerShape(999.dp)) {
-                            Text("Switch", maxLines = 1, softWrap = false)
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp)); Text("Switch", maxLines = 1, softWrap = false)
                         }
                     }
                     }
@@ -1377,7 +1383,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                                 android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                                 android.net.Uri.parse("package:" + settingsCtx.packageName)))
                         } catch (ignored: Throwable) { }
-                    }) { Text("Allow background running (battery)", maxLines = 1, softWrap = false) }
+                    }) { Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Allow background running (battery)", maxLines = 1, softWrap = false) }
                 OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
@@ -1393,7 +1399,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                             try { i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); settingsCtx.startActivity(i); break }
                             catch (ignored: Throwable) { }
                         }
-                    }) { Text("Auto-launch settings (Honor)", maxLines = 1, softWrap = false) }
+                    }) { Icon(Icons.Filled.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Auto-launch settings (Honor)", maxLines = 1, softWrap = false) }
                 Text("In that page: MultiWA -> Manage manually -> Auto-launch, Secondary launch and Run in background: all ON. Also: Settings -> Apps -> MultiWA -> Battery -> Unrestricted.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1645,9 +1651,9 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                         } catch (e: Exception) { status = e.message ?: "Restore failed" }
                         busy = false; busyKind = ""
                     }
-                }) { Text("Restore") }
+                }) { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Restore") }
             },
-            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )
     }
 }
@@ -1794,6 +1800,8 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                     }
                 }
             ) {
+                Icon(Icons.Filled.Dialpad, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(if (busy) "Getting code..." else "Get pairing code",
                     maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
             }
@@ -1871,7 +1879,7 @@ fun AccountManager(
                                 Button(onClick = { adding = false; newName = ""; addedName = ""; onClose() },
                                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
-                                    Text("Done", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Done", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
