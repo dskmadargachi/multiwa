@@ -12,8 +12,8 @@ android {
         applicationId = "com.multiwa.messenger"
         minSdk = 26
         targetSdk = 34
-        versionCode = 47
-        versionName = "1.41"
+        versionCode = 48
+        versionName = "1.42"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -38,4 +38,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.work:work-runtime:2.9.0")
 }

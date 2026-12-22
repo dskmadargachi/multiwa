@@ -72,6 +72,20 @@ function save() {
     } catch (e) { console.log('db save error:', e.message) }
   }, wait)
 }
+// Immediate flush for incoming messages: the debounced save() could
+// lose a just-arrived message if Honor killed the process inside the
+// 150ms-1.5s window - exactly the background-miss complaint.
+function saveNow() {
+  clearTimeout(saveTimer)
+  try {
+    lastSaveWrite = Date.now()
+    const snapshot = { ...db,
+      accounts: db.accounts.map((a) => ({ ...a, qr: null })),
+      commands: db.commands.map((c) => c.kind === 'pairing_code' ? { ...c, result: null, payload: {} } : c) }
+    fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(snapshot)); fs.renameSync(DB_FILE + '.tmp', DB_FILE)
+    if (Date.now() - lastBak > 60000) { lastBak = Date.now(); fs.copyFileSync(DB_FILE, DB_FILE + '.bak') }
+  } catch (e) { console.log('db save error:', e.message) }
+}
 const MAX_TEXT = 16384
 // Deletion tombstones: a chat/message deleted here must stay deleted
 // after a server-backup restore on this or another phone.
@@ -1104,13 +1118,16 @@ async function handle(req, res, url, raw) {
       // later: upgrade the placeholder in place instead of dropping
       // the real message as a duplicate.
       const wasPlaceholder = !existing.media_key && /^(View-once media|.*could not be loaded)/.test(existing.body || '')
-      if (wasPlaceholder && (body.media_key || (body.body && body.body !== existing.body))) {
+      // Media arrives in a second report after the text-first report
+      // (v1.42): upgrade whenever the file lands, placeholder or not.
+      const mediaUpgrade = !existing.media_key && validMediaKey(body.media_key)
+      if ((wasPlaceholder || mediaUpgrade) && (body.media_key || (body.body && body.body !== existing.body))) {
         existing.body = String(body.body || '').slice(0, MAX_TEXT)
         if (validMediaKey(body.media_key)) existing.media_key = body.media_key
         existing.media_type = body.media_type || existing.media_type
         existing.media_mime = body.media_mime || existing.media_mime
         existing.media_proto = body.media_proto || existing.media_proto
-        existing.updated_at = now; save()
+        existing.updated_at = now; saveNow()
         return json({ ok: true, upgraded: true })
       }
       return json({ ok: true, duplicate: true })
@@ -1167,15 +1184,22 @@ async function handle(req, res, url, raw) {
       if (!c) { c = { account_id: acc.id, number: inNum }; db.chat_meta.push(c) }
       c.name = String(body.chat_name).slice(0, 80); c.updated_at = now
     }
-    save()
+    saveNow()
     const chatMuted = db.chat_meta.find((c) => c.account_id === acc.id && c.number === inNum)?.muted
     if (inNum !== 'status' && dir === 'in' && !chatMuted) {
       try {
         const title = String(body.chat_name || body.sender_name || ('+' + inNum)).slice(0, 60)
         const text = String(body.body || '').slice(0, 200) || ('[' + (body.media_type || 'media') + ']')
-        fs.writeFileSync(path.join(DATA, '..', 'notify.json'),
-          JSON.stringify({ id: db.seq.messages, title, body: text, ts: now,
-            account_id: acc.id, account_name: acc.name, number: inNum }))
+        // Append to a queue, never overwrite a single slot: bursts used
+        // to lose every notification except the last (v1.42 fix).
+        const qf = path.join(DATA, '..', 'notify-queue.json')
+        let q = []
+        try { q = JSON.parse(fs.readFileSync(qf, 'utf8')) || [] } catch {}
+        if (!Array.isArray(q)) q = []
+        q.push({ id: newMsg.id, title, body: text, ts: now,
+          account_id: acc.id, account_name: acc.name, number: inNum })
+        fs.writeFileSync(qf + '.tmp', JSON.stringify(q.slice(-50)))
+        fs.renameSync(qf + '.tmp', qf)
       } catch {}
     }
     return json({ ok: true })

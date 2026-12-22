@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.41-00a884?style=for-the-badge" alt="Version v1.41"></a>
+  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.42-00a884?style=for-the-badge" alt="Version v1.42"></a>
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
   <img src="https://img.shields.io/badge/backup-encrypted-128c7e?style=for-the-badge" alt="Encrypted backup">
@@ -163,6 +163,20 @@ assets/      README banner / diagram SVGs
 ---
 
 ## Current release
+
+**MultiWA v1.42** (versionCode 48) — background running deep fix (messages
+must not be missed): foreground service type corrected dataSync ->
+remoteMessaging (dataSync is boot-blocked on Android 15 and time-capped),
+WorkManager 15-minute revival worker restarts a killed service, network-
+regain reconnects at once, incoming media messages are saved + notified
+before the file downloads, notifications use a queue (bursts no longer
+overwrite each other), incoming messages flush to disk immediately,
+Settings shows Notifications ON/OFF with a fix button and plain Honor
+auto-launch steps, and the Log records why the process last died.
+Install over the previous version; never uninstall. On Honor phones keep
+Auto-launch, Secondary launch and Run in background ON and battery
+Unrestricted (Settings -> Background running). Force Stop cannot be
+auto-restarted by any app — open MultiWA once after a force stop.
 
 **MultiWA v1.41** (versionCode 47) — Bundle C fixes: Settings shows
 Profile/Privacy/PIN even with no account (honest "add an account first"

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -520,6 +521,9 @@ class MainActivity : ComponentActivity() {
         handleOpenIntent(intent)
         // Baileys + local server run inside this phone (embedded Node).
         window.decorView.postDelayed({ AgentNodeService.start(this) }, 800)
+        // Revival safety net + last-exit reason in Log (v1.42 background fix)
+        try { BackgroundGuard.enqueueRevival(this) } catch (ignored: Throwable) { }
+        try { BackgroundGuard.logLastExit(this) } catch (ignored: Throwable) { }
         // Auto status-bar icon colour: dark icons on the white light-mode
         // header, light icons on the dark-mode header (v1.30).
         enableEdgeToEdge()
@@ -1632,7 +1636,25 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 // the real status and take the owner straight to the pages.
                 val bgPm = settingsCtx.getSystemService(android.os.PowerManager::class.java)
                 val batteryOk = bgPm?.isIgnoringBatteryOptimizations(settingsCtx.packageName) == true
+                val notifOk = androidx.core.app.NotificationManagerCompat
+                    .from(settingsCtx).areNotificationsEnabled()
                 Text("Background running", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    if (notifOk) "Notifications: ON (good)."
+                    else "Notifications: OFF - new messages will arrive silently. Tap the button and allow notifications.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (notifOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                )
+                if (!notifOk) Button(modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
+                    onClick = {
+                        try {
+                            settingsCtx.startActivity(android.content.Intent(
+                                android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, settingsCtx.packageName))
+                        } catch (ignored: Throwable) { }
+                    }) { Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Allow notifications", maxLines = 1, softWrap = false) }
                 Text(
                     if (batteryOk) "Battery: Unrestricted (good). If messages still stop in background, also allow Auto-launch below."
                     else "Battery: Restricted - messages will stop when the app is in background. Tap the button and choose Allow / Unrestricted.",
@@ -1657,6 +1679,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                             android.content.Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
                             android.content.Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
                             android.content.Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+                            android.content.Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+                            android.content.Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.mainscreen.MainScreenActivity"),
                             android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 android.net.Uri.parse("package:" + settingsCtx.packageName))
                         )
@@ -1665,7 +1689,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                             catch (ignored: Throwable) { }
                         }
                     }) { Icon(Icons.Filled.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Auto-launch settings (Honor)", maxLines = 1, softWrap = false) }
-                Text("In that page: MultiWA -> Manage manually -> Auto-launch, Secondary launch and Run in background: all ON. Also: Settings -> Apps -> MultiWA -> Battery -> Unrestricted.",
+                Text("Honor phone - do this once: 1) Tap Auto-launch settings above. 2) MultiWA -> Manage manually. 3) Auto-launch ON, Secondary launch ON, Run in background ON. 4) Battery button above -> Allow / Unrestricted. Note: if you Force Stop MultiWA, no app can restart itself - open MultiWA once after a force stop.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("Server backup", style = MaterialTheme.typography.headlineMedium)

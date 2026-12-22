@@ -50,7 +50,7 @@ function writeStatus(){ try{ const tmp=STATUS+'.tmp';
   fs.writeFileSync(tmp, JSON.stringify({state,error:lastErr,stage:'messenger',updatedAt:Date.now()}));
   fs.renameSync(tmp,STATUS);}catch{} }
 process.on('unhandledRejection', e=>{ lastErr=String(e&&e.message||e); log('unhandled:',lastErr); writeStatus(); });
-process.on('uncaughtException', e=>{ lastErr=String(e&&e.message||e); log('uncaught:',lastErr); writeStatus(); });
+process.on('uncaughtException', e=>{ lastErr=String(e&&e.message||e); log('uncaught (exiting for clean restart):',lastErr); state='error'; writeStatus(); setTimeout(()=>process.exit(1),500); });
 setInterval(writeStatus, 20000); writeStatus();
 // Keep bridge.log bounded (it grew forever): trim to the last 256 KB
 // whenever it passes 2 MB, checked hourly and once at startup.

@@ -422,8 +422,8 @@ function reconnectDelay(s, code) {
   // auth for this, and back off harder each time instead of fighting it.
   if (code === DisconnectReason.connectionReplaced)
     return jitter(Math.min(15 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(att, 3)))
-  if (code === 428) return jitter(Math.min(5 * 60 * 1000, 5000 * 2 ** att))
-  return jitter(Math.min(5 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
+  if (code === 428) return jitter(Math.min(3 * 60 * 1000, 5000 * 2 ** att))
+  return jitter(Math.min(2 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
 }
 function scheduleReconnect(id, s, code, opts = {}) {
   if (s.stopped || s.paused) { if (s.stopped) s.status = 'offline'; return false }
@@ -575,7 +575,7 @@ async function startSession(id, name, opts = {}) {
     if (connection === 'open') {
       s.status = 'online'; s.qr = null; s.qrCount = 0; s.consecutive428 = 0; s.loggingOut = false
       s.meId = sock.user?.id || s.meId || ''
-      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
+      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
       // Restored session: upload a fresh batch of pre-keys so peers never
       // reuse pre-keys the pre-restore session may already have consumed.
       try {
@@ -612,6 +612,11 @@ async function startSession(id, name, opts = {}) {
         if (s.consecutive428 >= 2) invalidateVersionCache('repeated 428')
       } else if (code !== undefined) s.consecutive428 = 0
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
+      // Flap guard: only a stable (>60s) connection resets backoff.
+      // Resetting on every brief 'open' made close/reopen loops retry
+      // at full speed forever (428 churn, battery, ban risk).
+      if (s.onlineSince && Date.now() - s.onlineSince > 60000) s.attempts = 0
+      s.onlineSince = 0
       if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
         // 401 loggedOut: WhatsApp has invalidated this device session
@@ -921,6 +926,13 @@ async function startSession(id, name, opts = {}) {
           payload.media_proto = { kind: kindKey, url: info.url || '', directPath: info.directPath || '',
             mediaKey: b64(info.mediaKey), fileEncSha256: b64(info.fileEncSha256), fileSha256: b64(info.fileSha256),
             fileLength: Number(info.fileLength || 0), mimetype: payload.media_mime, fileName: payload.media_name }
+          // Text-first (v1.42): save + notify the message NOW, download
+          // the file after. Before, a slow/failed media download (up to
+          // 4x90s) held the whole message hostage - if Honor killed the
+          // process meanwhile, the message never reached the chat at all.
+          if (!payload.body) payload.body = ''
+          await relayQueued('/api/relay/incoming', { ...payload })
+          payload._posted = true
           try {
             if (Number(info.fileLength || 0) > MAX_MEDIA) throw new Error('too large')
             // Download from the UNWRAPPED message: Baileys' media extractor
@@ -963,7 +975,13 @@ async function startSession(id, name, opts = {}) {
           }
         }
         logOnce(`incoming-${id}`, `[${id}] incoming ${isStatus ? 'status' : isGroup ? 'group' : 'chat'}${payload.media_type ? ' [' + payload.media_type + ']' : ''}${payload.view_once ? ' [view-once]' : ''}`, 300000)
-        await relayQueued('/api/relay/incoming', payload)
+        // Second report upgrades the text-first row with the file; a
+        // media failure needs no second report (row already saved with
+        // media_proto for tap-to-download).
+        if (!payload._posted || payload.media_key) {
+          const { _posted, ...clean } = payload
+          await relayQueued('/api/relay/incoming', clean)
+        }
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
   }
@@ -1373,8 +1391,28 @@ let actionsBusy = false, commandsBusy = false
 const sendingAccounts = new Set()
 const sendQueues = new Map() // account -> ordered job queue
 
+let lastNetworkAt = 0
 while (true) {
   try {
+    // Network regain (Android NetworkCallback writes network.json):
+    // a socket waiting out reconnect backoff retries at once.
+    try {
+      const nf = `${process.env.DATA_DIR || ''}/../network.json`
+      const nj = JSON.parse(fs.readFileSync(nf, 'utf8'))
+      if (nj.at && nj.at > lastNetworkAt) {
+        const first = lastNetworkAt === 0
+        lastNetworkAt = nj.at
+        if (!first && Date.now() - nj.at < 120000) {
+          for (const [id, s] of sessions) {
+            if (!s.stopped && !s.paused && s.status !== 'online' && s.status !== 'qr') {
+              console.log(`[${id}] network back - reconnecting now`)
+              s.attempts = Math.min(s.attempts || 0, 1)
+              scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
+            }
+          }
+        }
+      }
+    } catch {}
     // Connecting watchdog: a half-open socket can sit in 'connecting'
     // forever with no connection.update (screen-off freeze, network
     // switch). After 90s, end it and reconnect - the saved session
