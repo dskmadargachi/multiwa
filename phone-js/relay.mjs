@@ -16,6 +16,14 @@ import makeWASocket, {
 import pino from 'pino'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
+import https from 'node:https'
+import http from 'node:http'
+// v1.45: dns.setDefaultResultOrder('ipv4first') in main.js does NOT bind
+// undici fetch / ws / axios - owner Log phone-41 still hit IPv6
+// ETIMEDOUT and version fetch fell back to bundled. Force family 4 at
+// the agent level for socket, media fetch and version fetch.
+const ipv4HttpsAgent = new https.Agent({ family: 4, keepAlive: false })
+const ipv4HttpAgent = new http.Agent({ family: 4, keepAlive: false })
 
 // Baileys can throw async errors (e.g. 428 "Connection Closed") while a
 // socket is reconnecting. main.js already logs unhandled/uncaught once;
@@ -398,7 +406,7 @@ async function fetchVersion() {
     // stalls delayed every socket start (and every QR) on a bad network.
     const attempt = async (label, fn) => {
       if (typeof fn !== 'function') return null
-      const r = await Promise.race([fn(),
+      const r = await Promise.race([fn({ httpsAgent: ipv4HttpsAgent, httpAgent: ipv4HttpAgent, agent: ipv4HttpsAgent }),
         new Promise((_, rej) => setTimeout(() => rej(new Error('timed out after 6s')), 6000))])
       if (r?.version && r.isLatest) return { label, version: r.version }
       throw new Error(r?.error?.message || 'not latest')
@@ -407,7 +415,14 @@ async function fetchVersion() {
       attempt('WA Web', fetchLatestWaWebVersion),
       attempt('Baileys', fetchLatestBaileysVersion),
     ])
-    const good = results.filter((r) => r.status === 'fulfilled' && r.value)
+    // v1.45: fetchLatestBaileysVersion can return the stale bundled
+    // version as 'latest' when WA Web fetch fails; accepting it
+    // overwrote a newer saved cache and pinned the old version for 6h
+    // (owner Log: WA version 2.3000.1060042243 (Baileys)). Never accept
+    // a fetched version older than best known; treat as fetch failure.
+    const good = results.filter((r) => r.status === 'fulfilled' && r.value &&
+        cmpVersion(r.value.version, bestKnownVersion()) >= 0 &&
+        cmpVersion(r.value.version, BUNDLED_VERSION) > 0)
       .map((r) => r.value).sort((x, y) => cmpVersion(y.version, x.version))[0]
     if (good) {
       const changed = cmpVersion(good.version, versionCache.version) !== 0
@@ -554,7 +569,8 @@ async function startSession(id, name, opts = {}) {
     markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
     printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
     generateHighQualityLinkPreview: false,
-    connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
+    agent: ipv4HttpsAgent, fetchAgent: ipv4HttpsAgent,
+    connectTimeoutMs: 25000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock
   s.qrCount = 0; s.versionUsed = version || BUNDLED_VERSION
@@ -1501,8 +1517,8 @@ while (true) {
     // for the owner to scan is not stuck).
     for (const [id, s] of sessions) {
       if (s.status === 'connecting' && s.sock && !s.reconnectTimer && !s.stopped && !s.paused && !s.starting &&
-          s.connectingSince && Date.now() - s.connectingSince > 90000) {
-        console.log(`[${id}] connecting for over 90s with no answer - restarting socket`)
+          s.connectingSince && Date.now() - s.connectingSince > 45000) {
+        console.log(`[${id}] connecting for over 45s with no answer - restarting socket`)
         s.error = 'Connection timed out'
         s.generation = (s.generation || 0) + 1
         const old = s.sock; s.sock = null

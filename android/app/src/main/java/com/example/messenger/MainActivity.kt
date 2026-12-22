@@ -3225,7 +3225,7 @@ fun MessengerScreen() {
                     topInset = bannerTopInset) { showAccounts = true }
                 "connecting" -> Notice(
                     if (cur.linked)
-                        "Reconnecting to WhatsApp… your link is saved, no QR code needed." +
+                        if (cur.error.contains("auto-reconnect")) "Waiting to reconnect to WhatsApp… your link is saved, no QR code needed." else "Reconnecting to WhatsApp… your link is saved, no QR code needed." +
                             if (cur.error.isNotEmpty()) " (" + cur.error + ")" else ""
                     else "Linking… QR code is coming. Tap here to see it.",
                     topInset = bannerTopInset) { showAccounts = true }
