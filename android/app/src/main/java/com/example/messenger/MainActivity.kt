@@ -3128,7 +3128,7 @@ fun MessengerScreen() {
             checking = sending)
     }
 
-    if (locked) PinLockScreen(accountName = cur?.name ?: "") { locked = false }
+    if (locked) PinLockScreen() { locked = false }
 
     if (showUpdate) UpdateDialog { showUpdate = false }
 

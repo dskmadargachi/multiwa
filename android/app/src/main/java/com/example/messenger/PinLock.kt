@@ -95,7 +95,7 @@ fun PinPad(
     modifier: Modifier = Modifier,
     keySize: Dp = 72.dp
 ) {
-    val gap = if (keySize < 66.dp) 8.dp else 12.dp
+    val gap = when { keySize < 66.dp -> 8.dp; keySize >= 88.dp -> 16.dp; else -> 12.dp }
     val rows = listOf(
         listOf('1', '2', '3'),
         listOf('4', '5', '6'),
@@ -118,7 +118,7 @@ fun PinPad(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete digit",
-                    modifier = Modifier.size(if (keySize < 66.dp) 24.dp else 28.dp),
+                    modifier = Modifier.size(when { keySize < 66.dp -> 24.dp; keySize >= 88.dp -> 34.dp; else -> 28.dp }),
                     tint = MaterialTheme.colorScheme.onSurface)
             }
         }
@@ -133,13 +133,13 @@ private fun PinKey(label: String, keySize: Dp = 72.dp, onClick: () -> Unit) {
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, fontSize = if (keySize < 66.dp) 24.sp else 28.sp, fontWeight = FontWeight.SemiBold,
+        Text(label, fontSize = when { keySize < 66.dp -> 24.sp; keySize >= 88.dp -> 34.sp; keySize >= 76.dp -> 30.sp; else -> 28.sp }, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
 @Composable
-fun PinLockScreen(accountName: String = "", onUnlock: () -> Unit) {
+fun PinLockScreen(onUnlock: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -154,71 +154,60 @@ fun PinLockScreen(accountName: String = "", onUnlock: () -> Unit) {
             else "Wrong PIN. Try again."
         }
     }
+    // Lock screen only: lock icon, title, dots and a big pad.
+    // No account pill, no Unlock/Set PIN/Change tabs here - set/change
+    // live in Settings (PinSettingsDialog).
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            if (accountName.isNotBlank()) {
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
-                    horizontalArrangement = Arrangement.End) { AccountPill(accountName) {} }
-            }
-            // Design tabs: Unlock / Set PIN / Change (Unlock is the live one here)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer).padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Unlock", "Set PIN", "Change").forEachIndexed { i, label ->
-                    Box(Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
-                        .background(if (i == 0) MaterialTheme.colorScheme.primary else Color.Transparent)
-                        .padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                        Text(label, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold,
-                            color = if (i == 0) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-        val compact = maxHeight < 700.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp, vertical = if (compact) 12.dp else 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = if (compact) Arrangement.Top else Arrangement.Center
-        ) {
-            Box(
-                Modifier.size(if (compact) 52.dp else 72.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
+        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val compact = maxHeight < 640.dp || fontScale > 1.15f
+            // Pad as large as the screen allows without cutting off:
+            // limited by width (3 keys + gaps + side padding) and by the
+            // height left after icon/title/dots/error slot (4 rows + gaps).
+            val byWidth = (maxWidth - 72.dp) / 3
+            val byHeight = (maxHeight - if (compact) 300.dp else 340.dp) / 4
+            val keySize = minOf(byWidth, byHeight).coerceIn(56.dp, 96.dp)
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 28.dp, vertical = if (compact) 12.dp else 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Icon(Icons.Filled.Lock, contentDescription = null,
-                    modifier = Modifier.size(if (compact) 26.dp else 34.dp),
-                    tint = MaterialTheme.colorScheme.primary)
+                Box(
+                    Modifier.size(if (compact) 56.dp else 80.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null,
+                        modifier = Modifier.size(if (compact) 28.dp else 40.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(if (compact) 12.dp else 22.dp))
+                Text("Enter PIN to unlock", style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(6.dp))
+                Text("Unlocks automatically when 4 digits are entered",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(if (compact) 16.dp else 28.dp))
+                PinDots(pin.length)
+                // Fixed-height error slot: showing/hiding the message must never
+                // move the pad up or down.
+                Box(Modifier.fillMaxWidth().height(if (compact) 40.dp else 52.dp), contentAlignment = Alignment.Center) {
+                    if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                }
+                PinPad(
+                    onDigit = { d ->
+                        if (pin.length < 6) {
+                            error = ""
+                            pin += d
+                            if (pin.length >= 4) tryUnlock(pin)
+                        }
+                    },
+                    onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+                    keySize = keySize
+                )
             }
-            Spacer(Modifier.height(if (compact) 10.dp else 20.dp))
-            Text("Enter PIN to unlock", style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(6.dp))
-            Text("Unlocks automatically when 4 digits are entered",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(if (compact) 14.dp else 26.dp))
-            PinDots(pin.length)
-            // Fixed-height error slot: showing/hiding the message must never
-            // move the pad up or down.
-            Box(Modifier.fillMaxWidth().height(if (compact) 40.dp else 52.dp), contentAlignment = Alignment.Center) {
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-            }
-            PinPad(
-                onDigit = { d ->
-                    if (pin.length < 6) {
-                        error = ""
-                        pin += d
-                        if (pin.length >= 4) tryUnlock(pin)
-                    }
-                },
-                onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
-                keySize = if (compact) 60.dp else 72.dp
-            )
-        }
-        }
         }
     }
 }

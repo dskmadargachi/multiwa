@@ -159,7 +159,7 @@ assets/      README banner / diagram SVGs
 
 ## Current release
 
-**MultiWA v1.34** (versionCode 40) — connecting banner no longer overlaps the status bar, tap opens the account/QR screen, a saved link reconnects without QR (90s connecting watchdog), and PIN lock / set / change screens no longer cut off on shorter screens (compact pad + scrollable layout, auto-unlock unchanged). On top of v1.32: update dialog shows Close when up to date. On top of v1.31: full-photo viewer fixed (it loaded
+**MultiWA v1.35** (versionCode 41) — PIN unlock screen shows only the lock icon, PIN dots and a bigger pad (no account pill, no Unlock/Set PIN/Change tabs; set/change stay in Settings). On top of v1.34: connecting banner no longer overlaps the status bar, tap opens the account/QR screen, a saved link reconnects without QR (90s connecting watchdog), and PIN lock / set / change screens no longer cut off on shorter screens (compact pad + scrollable layout, auto-unlock unchanged). On top of v1.32: update dialog shows Close when up to date. On top of v1.31: full-photo viewer fixed (it loaded
 on the main thread and always failed; now IO + retries + thumbnail
 fallback), chat video tap-to-play hardened the same way, missing media
 can be re-downloaded from WhatsApp, and the duplicate Forward/Save/Delete
