@@ -27,6 +27,14 @@ if (!WORKER_URL || !RELAY_KEY) {
 }
 
 const sessions = new Map() // id (string) -> { sock, status, qr, stopped }
+// Recent messages by wa_id for Baileys getMessage (retry/decrypt requests).
+// Without it, retry receipts and view-once re-downloads silently fail.
+const recentMessages = new Map()
+function rememberMessage(m) {
+  if (!m?.key?.id || !m.message) return
+  recentMessages.set(m.key.id, m.message)
+  if (recentMessages.size > 500) recentMessages.delete(recentMessages.keys().next().value)
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const AUTH_ROOT = process.env.AUTH_DIR || 'auth'
 const authDir = (id) => `${AUTH_ROOT}/${id}`
@@ -226,7 +234,10 @@ async function fetchVersion() {
       if (r?.version && !version) version = r.version
     } catch (e) { console.log(`${label} version fetch failed: ${e.message}`) }
   }
-  versionCache = { at: Date.now(), version }
+  // Do NOT cache a failed fetch for 6h: the bundled version goes stale and
+  // WhatsApp then closes every connect with 428. Retry next connect.
+  if (version) versionCache = { at: Date.now(), version }
+  else console.log('WA version fetch failed - using bundled version this time, will retry')
   return version
 }
 // Reconnect pacing: exponential backoff with jitter, capped at 5 minutes.
@@ -281,13 +292,36 @@ async function startSession(id, name, opts = {}) {
   fs.mkdirSync(authDir(id), { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(authDir(id))
   const version = await fetchVersion()
+  // ROOT CAUSE of incoming one-view never arriving (v1.25 log: no trace at
+  // all): this session paired as a WEB-class companion (Browsers.ubuntu).
+  // Since WhatsApp's Nov 2026 update, view-once media is withheld from
+  // web-class linked devices server-side - only an empty envelope
+  // (key.isViewOnce, no message) is fanned out, and Baileys ACKs/drops the
+  // view_once_unavailable_fanout. No receive-side code can recover media
+  // that never arrives. Android-class companions still get it.
+  // Identity is decided at PAIRING time, so: new pairings use Android;
+  // an existing web-paired session keeps its old identity (switching the
+  // login payload under a web registration risks a 428/401 loop) and the
+  // owner re-links once (menu: Log out and re-link) to gain one-view.
+  const identityMarker = `${authDir(id)}/.identity-android`
+  const registered = !!state.creds?.registered
+  let androidIdentity = fs.existsSync(identityMarker)
+  if (!registered && !androidIdentity) {
+    androidIdentity = true
+    try { fs.writeFileSync(identityMarker, 'android\n') } catch {}
+  }
+  s.androidIdentity = androidIdentity
+  console.log(`[${id}] companion identity: ${androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`)
   const sock = makeWASocket({
     ...(version ? { version } : {}),
     auth: state,
     logger: pino({ level: 'silent' }),
     // Standard tuple like Android Agent: custom OS name (account name) can
     // make WhatsApp reject/close before sending a QR.
-    browser: (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
+    browser: androidIdentity
+      ? (Browsers?.android ? Browsers.android('13') : ['13', 'Android', ''])
+      : (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
+    getMessage: async (key) => recentMessages.get(key?.id),
     markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
     printQRInTerminal: false, syncFullHistory: false, generateHighQualityLinkPreview: false,
     connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
@@ -322,7 +356,7 @@ async function startSession(id, name, opts = {}) {
     if (s.sock !== sock) return // old socket
     if (qr) { s.status = 'qr'; s.qr = qr; if (!s.logoutNotice) s.error = ''; console.log(`[${id}] QR ready`) }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; s.error = ''; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
+      s.status = 'online'; s.qr = null; s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.attempts = 0; s.logoutCount = 0; s.logoutNotice = false; console.log(`[${id}] connected`)
       // Restored session: upload a fresh batch of pre-keys so peers never
       // reuse pre-keys the pre-restore session may already have consumed.
       try {
@@ -457,7 +491,23 @@ async function startSession(id, name, opts = {}) {
     // server dedupes by wa_id.
     if (type !== 'notify' && type !== 'append') return
     for (const m of messages) {
-      if (!m.message) continue
+      // Log EVERY incoming envelope shape (no body) so a missing message can
+      // be traced from the owner's Log instead of guessing.
+      console.log(`[${id}] upsert type=${type} fromMe=${!!m.key?.fromMe} jid=${String(m.key?.remoteJid || '').split('@')[1] || '?'} keys=${m.message ? Object.keys(m.message).join(',') : 'NONE'} stub=${m.messageStubType || ''} stubParams=${(m.messageStubParameters || []).join('|')} isViewOnce=${!!m.key?.isViewOnce}`)
+      rememberMessage(m)
+      if (!m.message) {
+        // Empty view-once envelope: WhatsApp withheld the media from this
+        // web-class link. Show a bubble instead of silently dropping it.
+        if (m.key?.isViewOnce && !m.key.fromMe && m.key.remoteJid) {
+          const jid0 = m.key.remoteJid
+          const num0 = jid0 === 'status@broadcast' ? 'status' : jid0.endsWith('@g.us') ? 'g:' + jid0.split('@')[0]
+            : (m.key.remoteJidAlt || jid0).split('@')[0].split(':')[0]
+          relay('/api/relay/incoming', { account: Number(id), number: num0, wa_id: m.key.id,
+            ts: Number(m.messageTimestamp || 0) * 1000 || undefined, view_once: true,
+            body: 'View-once media (WhatsApp did not send it to this link - open WhatsApp, or Log out and re-link in MultiWA to receive one-view here)' }).catch(() => {})
+        }
+        continue
+      }
       if (type === 'append') {
         const ts = Number(m.messageTimestamp || 0) * 1000
         const age = Date.now() - ts
