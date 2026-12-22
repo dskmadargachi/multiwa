@@ -2469,20 +2469,6 @@ fun MessengerScreen() {
         if (recording && (recAccount != sel || recNumber != (openNumber ?: ""))) cancelRecording()
         if (openNumber != null && editing == null) text = prefs.getString(draftKey(), "") ?: ""
     }
-    // Notification tap: open that account + chat (after PIN unlock).
-    LaunchedEffect(PendingOpen.number, locked, accounts) {
-        val num = PendingOpen.number
-        if (num.isNotBlank() && !locked && accounts.isNotEmpty()) {
-            val accId = PendingOpen.account
-            if (accId != 0 && accId != sel && accounts.any { it.id == accId }) {
-                resetForAccountSwitch()
-                sel = accId; prefs.edit().putInt("sel", accId).apply()
-            }
-            tab = 0; newChat = false; openNumber = num; msgs = emptyList()
-            threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
-            PendingOpen.number = ""; PendingOpen.account = 0; tick++
-        }
-    }
     // Account switch must never carry the previous account's open chat,
     // draft, attachment or reply into the new account (Send would go
     // from the wrong account). Reset everything chat-scoped.
@@ -2498,6 +2484,20 @@ fun MessengerScreen() {
         showContacts = false; showGroups = false; archivedOpen = false
         tool = ""; attachMenu = false; menuOpen = false; groups = emptyList()
         query = ""; searchOpen = false; tick++
+    }
+    // Notification tap: open that account + chat (after PIN unlock).
+    LaunchedEffect(PendingOpen.number, locked, accounts) {
+        val num = PendingOpen.number
+        if (num.isNotBlank() && !locked && accounts.isNotEmpty()) {
+            val accId = PendingOpen.account
+            if (accId != 0 && accId != sel && accounts.any { it.id == accId }) {
+                resetForAccountSwitch()
+                sel = accId; prefs.edit().putInt("sel", accId).apply()
+            }
+            tab = 0; newChat = false; openNumber = num; msgs = emptyList()
+            threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
+            PendingOpen.number = ""; PendingOpen.account = 0; tick++
+        }
     }
     // System Back goes one step back, never straight out of the app
     // (except from the chat list itself).
@@ -2652,7 +2652,7 @@ fun MessengerScreen() {
         val rt = replyTo
         val accId = if (recAccount != 0) recAccount else sel
         val vo = viewOnceSend; val rn = recName; val rm = recMime
-        recAccount = 0; recNumber = 
+        recAccount = 0; recNumber = ""
         scope.launch {
             sending = true
             try {
@@ -2694,7 +2694,7 @@ fun MessengerScreen() {
             r.setOutputFile(f.absolutePath)
             r.prepare(); r.start()
             recorder = r; recFile = f; recording = true
-            recAccount = sel; recNumber = openNumber ?: 
+            recAccount = sel; recNumber = openNumber ?: ""
         } catch (e: Exception) { error = "Could not start recording"; recording = false }
     }
 
