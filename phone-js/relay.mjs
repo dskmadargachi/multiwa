@@ -83,6 +83,21 @@ function unwrap(message) {
   }
   return m
 }
+// Some clients wrap view-once media beside senderKeyDistributionMessage /
+// messageContextInfo, so the top level has no imageMessage/videoMessage and
+// the message was dropped with no bubble at all. Search the whole object.
+function deepFindMedia(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 8) return null
+  for (const k of Object.keys(MEDIA_KINDS)) {
+    const v = obj[k]
+    if (v && typeof v === 'object' && (v.mediaKey || v.url || v.directPath)) return { kindKey: k, info: v, holder: obj }
+  }
+  for (const v of Object.values(obj)) {
+    const hit = deepFindMedia(v, depth + 1)
+    if (hit) return hit
+  }
+  return null
+}
 // View-once can be signalled by the wrapper name at any nesting level or by
 // viewOnce:true on the media itself.
 function isViewOnce(message, unwrapped) {
@@ -435,7 +450,16 @@ async function startSession(id, name, opts = {}) {
       if (!m.message) continue
       if (type === 'append') {
         const ts = Number(m.messageTimestamp || 0) * 1000
-        if (!ts || Date.now() - ts > 30 * 60 * 1000) continue
+        const age = Date.now() - ts
+        // Background service may have been dead for hours (Honor killing it):
+        // view-once/status/media arriving on reconnect must not be dropped
+        // just for being over 30 minutes old. Local server dedupes by wa_id.
+        const raw = JSON.stringify(m.message).slice(0, 4000)
+        const keepable = /viewOnce|imageMessage|videoMessage|ptvMessage|audioMessage/.test(raw) || m.key.remoteJid === 'status@broadcast'
+        if (!ts || age > (keepable ? 24 * 3600 * 1000 : 30 * 60 * 1000)) {
+          console.log(`[${id}] append skipped age=${Math.round(age / 60000)}m keys=${Object.keys(m.message).join(',')}`)
+          continue
+        }
       }
       // the other person reacted, edited or deleted a message
       const pm = m.message.protocolMessage || m.message.editedMessage?.message?.protocolMessage
@@ -465,12 +489,19 @@ async function startSession(id, name, opts = {}) {
         msg.ptvMessage?.caption ||
         msg.documentMessage?.caption ||
         ''
-      const kindKey = Object.keys(MEDIA_KINDS).find((k) => msg[k])
+      let kindKey = Object.keys(MEDIA_KINDS).find((k) => msg[k])
+      let deepMedia = null
+      if (!kindKey) { deepMedia = deepFindMedia(m.message); if (deepMedia) kindKey = deepMedia.kindKey }
       const number = isStatus ? 'status' : isGroup ? 'g:' + jid.split('@')[0] : from.split('@')[0]
       const partJid = m.key.participantAlt || m.key.participant
 
       ;(async () => {
-        const payload = { account: Number(id), number, body: text, wa_id: m.key.id }
+        let chatNumber = number
+        if (!isStatus && !isGroup && jid.endsWith('@lid') && !m.key.remoteJidAlt) {
+          const pn = await pnOf(sock, jid).catch(() => '')
+          if (pn) chatNumber = pn
+        }
+        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id }
         if (isStatus || isGroup) payload.sender = await pnOf(sock, partJid)
         if (m.pushName) payload.sender_name = m.pushName
         if (isGroup) payload.chat_name = await groupName(id, sock, jid)
@@ -506,7 +537,7 @@ async function startSession(id, name, opts = {}) {
           payload.media_type = MEDIA_KINDS[kindKey]
           if (!payload.body) payload.body = 'View-once media (not kept)'
         } else if (kindKey) {
-          const info = msg[kindKey]
+          const info = msg[kindKey] || deepMedia?.info || {}
           payload.media_type = MEDIA_KINDS[kindKey]
           payload.media_mime = info.mimetype || 'application/octet-stream'
           payload.media_name = info.fileName || `${MEDIA_KINDS[kindKey]}`
@@ -540,8 +571,11 @@ async function startSession(id, name, opts = {}) {
           }
         }
         if (!payload.body && !payload.media_key) {
-          if (payload.view_once) payload.body = 'View-once media (could not be loaded)'
-          else return
+          if (payload.view_once || kindKey) payload.body = 'View-once media (could not be loaded)'
+          else {
+            console.log(`[${id}] incoming dropped (no body/media) keys=${Object.keys(m.message).join(',')} inner=${Object.keys(msg).join(',')}`)
+            return
+          }
         }
         console.log(`[${id}] ${isStatus ? 'status' : isGroup ? 'group ' + (payload.chat_name || '') : from}: ${payload.body || '[' + (payload.media_type || 'media') + ']'}`)
         await relay('/api/relay/incoming', payload)
