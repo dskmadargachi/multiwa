@@ -1,67 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="MultiWA banner">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-label="MultiWA - multiple WhatsApp accounts, one phone app">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#008069"/>
-      <stop offset="0.55" stop-color="#00a884"/>
-      <stop offset="1" stop-color="#25d366"/>
+      <stop offset="0" stop-color="#0b141a"/>
+      <stop offset="0.55" stop-color="#0e2a22"/>
+      <stop offset="1" stop-color="#008069"/>
     </linearGradient>
-    <linearGradient id="bubble" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
-      <stop offset="1" stop-color="#d9fdd3" stop-opacity="0.9"/>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#25d366"/>
+      <stop offset="1" stop-color="#00a884"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f2c34"/>
+      <stop offset="1" stop-color="#111b21"/>
     </linearGradient>
     <style>
-      .float { animation: float 4s ease-in-out infinite; }
-      .float2 { animation: float 5s ease-in-out infinite reverse; }
-      .pulse { animation: pulse 2.4s ease-in-out infinite; transform-origin: center; }
-      .dash { stroke-dasharray: 8 10; animation: dash 1.6s linear infinite; }
-      .fade { animation: fade 3s ease-in-out infinite; }
-      @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-14px); } }
-      @keyframes pulse { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
-      @keyframes dash { to { stroke-dashoffset: -36; } }
-      @keyframes fade { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
-      text { font-family: 'Segoe UI', Arial, sans-serif; }
+      .float { animation: float 4.5s ease-in-out infinite; }
+      .float2 { animation: float 5.5s ease-in-out infinite reverse; }
+      .pulse { animation: pulse 2.4s ease-in-out infinite; }
+      .dash { stroke-dasharray: 6 9; animation: dash 1.4s linear infinite; }
+      @keyframes float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+      @keyframes pulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+      @keyframes dash { to { stroke-dashoffset: -30; } }
+      text { font-family: 'Segoe UI', Helvetica, Arial, sans-serif; }
     </style>
   </defs>
-  <rect width="1200" height="320" rx="28" fill="url(#bg)"/>
-  <circle cx="1080" cy="40" r="150" fill="#ffffff" opacity="0.08"/>
-  <circle cx="980" cy="300" r="110" fill="#ffffff" opacity="0.07"/>
-  <circle cx="90" cy="290" r="80" fill="#06301b" opacity="0.12"/>
-  <!-- chat bubbles -->
+  <rect width="1200" height="380" rx="30" fill="url(#bg)"/>
+  <circle cx="1120" cy="-30" r="190" fill="#25d366" opacity="0.10"/>
+  <circle cx="980" cy="400" r="140" fill="#25d366" opacity="0.07"/>
+  <circle cx="60" cy="360" r="110" fill="#ffffff" opacity="0.05"/>
+  <path class="dash" d="M70 320 C 320 250, 560 350, 820 270" fill="none" stroke="#25d366" stroke-width="2.5" opacity="0.35"/>
+  <g transform="translate(84,72)">
+    <path d="M38 0 h64 a38 38 0 0 1 38 38 v34 a38 38 0 0 1 -38 38 H58 L22 142 v-36 A38 38 0 0 1 0 72 V38 A38 38 0 0 1 38 0 z" fill="url(#accent)"/>
+    <text x="70" y="88" font-size="72" font-weight="800" fill="#ffffff" text-anchor="middle">M</text>
+  </g>
+  <text x="252" y="140" font-size="86" font-weight="800" fill="#ffffff" letter-spacing="-1">Multi<tspan fill="#25d366">WA</tspan></text>
+  <text x="256" y="190" font-size="30" font-weight="600" fill="#d9fdd3">Multiple WhatsApp accounts. One phone.</text>
+  <text x="256" y="230" font-size="21" fill="#aebac1">Baileys runs inside the APK — no computer, no server needed.</text>
+  <g font-size="19" font-weight="700">
+    <rect x="256" y="262" width="196" height="44" rx="22" fill="#ffffff" opacity="0.10"/>
+    <circle cx="286" cy="284" r="7" fill="#25d366"/>
+    <text x="304" y="291" fill="#e9edef">Hide last-seen</text>
+    <rect x="468" y="262" width="212" height="44" rx="22" fill="#ffffff" opacity="0.10"/>
+    <circle cx="498" cy="284" r="7" fill="#25d366"/>
+    <text x="516" y="291" fill="#e9edef">Kept view-once</text>
+    <rect x="696" y="262" width="196" height="44" rx="22" fill="#ffffff" opacity="0.10"/>
+    <circle cx="726" cy="284" r="7" fill="#25d366"/>
+    <text x="744" y="291" fill="#e9edef">Encrypted backup</text>
+  </g>
   <g class="float">
-    <rect x="760" y="52" width="330" height="74" rx="22" fill="url(#bubble)"/>
-    <path d="M800 126 l-6 30 l42 -30 z" fill="#e7f8e3"/>
-    <rect x="792" y="78" width="210" height="13" rx="6.5" fill="#008069" opacity="0.75"/>
-    <rect x="792" y="100" width="140" height="13" rx="6.5" fill="#008069" opacity="0.45"/>
+    <rect x="960" y="46" width="168" height="300" rx="30" fill="#0a0f13" stroke="#2a3942" stroke-width="3"/>
+    <rect x="972" y="60" width="144" height="272" rx="20" fill="url(#screen)"/>
+    <rect x="1018" y="68" width="52" height="9" rx="4.5" fill="#2a3942"/>
+    <circle cx="1000" cy="112" r="16" fill="url(#accent)"/>
+    <text x="1000" y="120" font-size="19" font-weight="800" fill="#ffffff" text-anchor="middle">M</text>
+    <rect x="1026" y="100" width="72" height="11" rx="5.5" fill="#e9edef" opacity="0.85"/>
+    <rect x="1026" y="119" width="48" height="9" rx="4.5" fill="#8696a0"/>
+    <rect x="986" y="148" width="98" height="34" rx="12" fill="#1f2c34"/>
+    <rect x="998" y="160" width="70" height="9" rx="4.5" fill="#aebac1"/>
+    <rect x="1006" y="194" width="98" height="34" rx="12" fill="#005c4b"/>
+    <rect x="1018" y="206" width="70" height="9" rx="4.5" fill="#d9fdd3"/>
+    <rect x="986" y="240" width="78" height="34" rx="12" fill="#1f2c34"/>
+    <rect x="998" y="252" width="52" height="9" rx="4.5" fill="#aebac1"/>
+    <circle class="pulse" cx="1092" cy="302" r="7" fill="#25d366"/>
+    <rect x="986" y="296" width="86" height="11" rx="5.5" fill="#8696a0" opacity="0.7"/>
   </g>
   <g class="float2">
-    <rect x="840" y="168" width="270" height="66" rx="20" fill="#ffffff" opacity="0.92"/>
-    <path d="M1060 234 l8 28 l-44 -28 z" fill="#ffffff" opacity="0.92"/>
-    <rect x="868" y="190" width="160" height="12" rx="6" fill="#00a884" opacity="0.8"/>
-    <path d="M1022 214 l7 7 l13 -14" fill="none" stroke="#53bdeb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M1038 214 l7 7 l13 -14" fill="none" stroke="#53bdeb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="838" y="78" width="104" height="46" rx="23" fill="#ffffff" opacity="0.94"/>
+    <circle cx="866" cy="101" r="13" fill="#00a884"/>
+    <rect x="888" y="94" width="40" height="9" rx="4.5" fill="#111b21" opacity="0.75"/>
+    <rect x="888" y="108" width="26" height="8" rx="4" fill="#8696a0"/>
   </g>
-  <!-- phone -->
-  <g class="float2">
-    <rect x="640" y="70" width="92" height="180" rx="18" fill="#0b141a"/>
-    <rect x="650" y="86" width="72" height="132" rx="10" fill="#e7f8e3"/>
-    <rect x="660" y="100" width="52" height="26" rx="9" fill="#ffffff"/>
-    <rect x="660" y="136" width="44" height="26" rx="9" fill="#d9fdd3"/>
-    <rect x="660" y="172" width="52" height="26" rx="9" fill="#ffffff"/>
-    <circle cx="686" cy="234" r="6" fill="#25d366" class="pulse"/>
-  </g>
-  <path class="dash" d="M600 160 H640" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity="0.8"/>
-  <!-- logo mark: rounded M -->
-  <g>
-    <rect x="70" y="62" width="92" height="92" rx="26" fill="#063E36"/>
-    <path d="M96 132 V88" stroke="#ffffff" stroke-width="13" stroke-linecap="round"/>
-    <path d="M136 132 V88" stroke="#ffffff" stroke-width="13" stroke-linecap="round"/>
-    <path d="M96 88 L116 112 L136 88" stroke="#5EEABE" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  </g>
-  <text x="186" y="128" font-size="72" font-weight="800" fill="#ffffff">MultiWA</text>
-  <text x="190" y="172" font-size="27" font-weight="600" fill="#e7f8e3">Multiple WhatsApp accounts, one phone app</text>
-  <text x="190" y="212" font-size="21" fill="#ffffff" opacity="0.92">Baileys inside the APK · no computer · no server needed</text>
-  <g class="fade">
-    <rect x="190" y="236" width="118" height="36" rx="18" fill="#06301b" opacity="0.35"/>
-    <text x="249" y="260" font-size="19" font-weight="700" fill="#ffffff" text-anchor="middle">v1.7</text>
+  <g class="float">
+    <rect x="824" y="252" width="104" height="46" rx="23" fill="#d9fdd3" opacity="0.96"/>
+    <circle cx="852" cy="275" r="13" fill="#008069"/>
+    <rect x="874" y="268" width="40" height="9" rx="4.5" fill="#111b21" opacity="0.75"/>
+    <rect x="874" y="282" width="26" height="8" rx="4" fill="#667781"/>
   </g>
 </svg>

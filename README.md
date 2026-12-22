@@ -1,27 +1,76 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="MultiWA - multiple WhatsApp accounts, one phone app" width="100%">
+  <img src="assets/banner.svg" alt="MultiWA — multiple WhatsApp accounts, one phone app" width="100%">
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.16-00a884?style=for-the-badge" alt="Version v1.10">
+  <a href="https://github.com/dskmadargachi/multiwa/releases/latest"><img src="https://img.shields.io/badge/version-v1.27-00a884?style=for-the-badge" alt="Version v1.27"></a>
   <img src="https://img.shields.io/badge/platform-Android-25d366?style=for-the-badge" alt="Android">
   <img src="https://img.shields.io/badge/Baileys-inside%20the%20APK-008069?style=for-the-badge" alt="Baileys inside the APK">
-  <img src="https://img.shields.io/badge/backup-optional%20%26%20encrypted-128c7e?style=for-the-badge" alt="Optional encrypted backup">
+  <img src="https://img.shields.io/badge/backup-encrypted-128c7e?style=for-the-badge" alt="Encrypted backup">
 </p>
 
 # MultiWA
 
-**MultiWA** is an Android app that runs **multiple WhatsApp accounts on one phone**.
-The Baileys WhatsApp engine runs **inside the APK itself** (embedded Node.js) —
-no computer, no Termux, no external server and no API key are needed for normal use.
-You add an account, scan the QR code once with WhatsApp on the linked phone,
-and chat from MultiWA.
+**MultiWA** runs **multiple WhatsApp accounts on one Android phone**.
+The [Baileys](https://github.com/WhiskeySockets/Baileys) WhatsApp engine runs
+**inside the APK itself** (embedded Node.js) — no computer, no Termux,
+no external server and no API key are needed for normal use.
+Add an account, link it once by QR code or pairing code, and chat from MultiWA.
 
 > **বাংলায় সংক্ষেপে:** এক ফোনেই একাধিক WhatsApp অ্যাকাউন্ট চালানোর অ্যাপ।
 > কম্পিউটার বা সার্ভার লাগে না — Baileys অ্যাপের ভিতরেই চলে।
 > আপডেট সবসময় আগের ভার্সনের উপরেই বসবে, uninstall করতে হবে না।
-> চাইলে নিজের সার্ভারে encrypted backup রাখা যায় (default বন্ধ) —
+> চাইলে নিজের সার্ভারে encrypted backup রাখা যায় —
 > অ্যাপ মুছে আবার বসালেও key দিলে অ্যাকাউন্ট QR ছাড়াই ফিরে আসবে।
+
+<p align="center">
+  <img src="assets/features.svg" alt="Why MultiWA: many accounts, private by choice, nothing disappears, encrypted backup" width="100%">
+</p>
+
+---
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Accounts** | Multiple WhatsApp accounts in one app, each with its own name, profile photo and about text. Link by QR code or pairing code (10-digit numbers auto-prefixed with +91) |
+| **Privacy controls** | Hide online / last-seen (on/off), read receipts (blue ticks) on/off |
+| **Kept messages** | View-once photos, videos and voice notes stay viewable; messages and media deleted by the sender stay in MultiWA, marked **Kept** |
+| **Send view-once** | One-view toggle for photos, videos and voice notes (WhatsApp has no view-once text) |
+| **Chat** | Chats, groups, communities, channels, broadcast lists, quick replies, in-chat search |
+| **Media** | Photos, videos, voice notes, documents, stickers, location, contacts, polls |
+| **Message tools** | Reactions, reply, edit, forward, star, pin, archive, disappearing messages, block/unblock |
+| **Status** | View and post status (text, photo, video); download statuses and profile pictures |
+| **Profile** | WhatsApp-style profile pages — tap a photo for the profile, tap again for the full picture, message straight from the profile |
+| **Theme** | Light mode with a clean white header, dark mode fully dark — follows your phone |
+| **Lock** | Optional PIN lock with an inbuilt numeric keypad that unlocks as you type |
+| **Backup** | Encrypted server backup, local backup file, and save/restore through Android's file picker (incl. Google Drive) |
+| **Web** | Optional MultiWA Web panel on your own Worker — read and send from a browser while the phone relay is online |
+| **Updater** | Three-dot menu → **Check for update** |
+| **Calls** | Incoming calls are shown as a notice in chat (see limits below) |
+
+Contacts come from WhatsApp itself (Baileys-synced names) — MultiWA never
+asks for your phone address book.
+
+---
+
+## Install and update
+
+1. Download `multiwa.apk` from the
+   [**latest GitHub Release**](https://github.com/dskmadargachi/multiwa/releases/latest).
+2. Install it. The first time, Android may ask you to allow
+   "Install unknown apps" — the app explains this on screen.
+3. Add an account and link it by QR code or pairing code.
+
+**Always install a new version over the previous one. Never uninstall to update** —
+accounts, chats and settings stay. Every release APK is built and signed by
+GitHub Actions with the same signing key and a higher version code, so updates
+install directly over the old version. The in-app updater only offers an APK
+with the same package and a newer version; Android itself verifies the signature.
+
+> **One-view note:** WhatsApp does not deliver view-once media to web-class
+> linked devices. MultiWA now pairs new links as an Android device, so if you
+> linked before v1.26, use **Log out and re-link** once to receive view-once media.
 
 ---
 
@@ -31,114 +80,61 @@ and chat from MultiWA.
   <img src="assets/how-it-works.svg" alt="How MultiWA works: app, embedded Node with Baileys, WhatsApp linked-device session" width="100%">
 </p>
 
-1. **MultiWA app (Kotlin / Jetpack Compose)** — the chat UI you see:
-   accounts, chat list, threads, groups, status, media viewers, light and dark theme.
-2. **Embedded Node.js inside the APK** — a small local server plus a Baileys relay
-   run on the phone itself. The app talks to it over `127.0.0.1` only.
+1. **MultiWA app (Kotlin / Jetpack Compose)** — the chat UI: accounts,
+   chat list, threads, groups, status, media viewers, light and dark theme.
+2. **Embedded Node.js inside the APK** — a small local server plus a Baileys
+   relay run on the phone itself. The app talks to it over `127.0.0.1` only.
    Each account keeps its own Baileys auth/session files in app-private storage.
 3. **WhatsApp linked-device session** — every account connects to WhatsApp as a
-   linked device (QR pairing, like WhatsApp Web). If the connection drops,
-   MultiWA reconnects by itself with backoff, and a watchdog restarts the
-   embedded Node if it ever dies.
+   linked device. If the connection drops, MultiWA reconnects by itself with
+   backoff, and a watchdog restarts the embedded Node if it ever dies.
+   A foreground service keeps messages arriving in the background;
+   **Settings → Background running** helps on phones (e.g. Honor/MagicOS)
+   that aggressively kill background apps.
 
 ---
 
-## Features
-
-| Area | What you get |
-|---|---|
-| **Accounts** | Multiple WhatsApp accounts in one app, each with its own name, profile photo and about text |
-| **Privacy controls** | Hide online / last-seen (on/off), read receipts (blue ticks) on/off |
-| **Kept messages** | View-once photos/videos stay viewable; messages and media deleted by the sender stay in MultiWA |
-| **Chat** | Chats, groups, communities (view), channels (view), broadcast lists |
-| **Media** | Photos, videos, voice notes, documents, stickers, location, contacts, polls |
-| **Message tools** | Reactions, reply, edit, forward, star, pin, archive, disappearing messages, block/unblock |
-| **Status** | View and post status (text, photo, video) |
-| **Calls** | Incoming calls are shown as a notice in chat (see limits below) |
-| **Updater** | Three-dot menu → **Check for update** — downloads the new APK and opens the Android install prompt |
-| **Server backup** | Optional, default **off** — see below |
-
-Every menu, dialog and button carries a proper Material icon, in light and dark theme.
-
----
-
-## Install and update
-
-- Download `multiwa.apk` from the **latest GitHub Release** of this repo
-  (tag like `v1.5`), or use the in-app updater:
-  **three-dot menu → Check for update**. It shows your current version,
-  downloads with progress, verifies the file, and opens the Android
-  install prompt. The first time, Android may ask you to allow
-  "Install unknown apps" for MultiWA — the app explains this on screen.
-- **Always install the new version over the previous one. Never uninstall to update.**
-  Accounts, chats and settings stay. Every release APK is signed with the
-  **same permanent signing key** and a higher version code, so updates
-  install over the old version directly.
-- The in-app updater checks the downloaded APK's package, version and
-  signing certificate before offering Install. If a file were ever signed
-  with a different key, it refuses with a clear message instead of
-  Android's cryptic failure.
-
----
-
-## Optional server backup (default off)
+## Optional encrypted backup
 
 MultiWA can back up to **your own** Cloudflare Worker (`worker/` in this repo).
-It is **off by default** — nothing leaves the phone until you turn it on
-and paste your backup key **on the phone only** (never in chat, never in this repo).
-
-When backup is **on**, everything backs up **automatically**:
+Nothing is uploaded until you save your backup key **on the phone only**
+(never in chat, never in this repo). With a key saved, backup runs
+automatically — messages and photos on by default, videos optional,
+contacts included.
 
 | What | Where it is stored | How it is protected |
 |---|---|---|
-| Account login (Baileys session) | Worker D1 table `backup_sessions`, one encrypted blob per account | Encrypted **on the phone** with a key derived from your backup key (PBKDF2-SHA256, 210k iterations + AES-256-GCM, random salt/IV per upload). The server cannot decrypt it. |
-| Text messages (incl. deleted / view-once) | Worker D1 table `backup_messages` | Encrypted with the Worker's own key |
-| Photos / videos / voice / files | Cloudflare KV namespace `wa-media` | Encrypted with the Worker's own key |
+| Account login (Baileys session) + contacts | Worker D1, one encrypted blob per account | Encrypted **on the phone** with a key derived from your backup key (PBKDF2-SHA256 + AES-256-GCM). The server cannot decrypt it. |
+| Text messages (incl. deleted / view-once) | Worker D1 | Encrypted with the Worker's own key |
+| Photos / videos / voice / files | Cloudflare KV | Encrypted with the Worker's own key |
 
-- **Sync:** automatic every 60 seconds while backup is on (session backup
-  refreshes when the login changes, throttled). The **Save + back up now**
-  button forces an immediate backup. The dialog shows the last backup time
-  and how many media files are still waiting to upload.
-- **Restore:** on a fresh install (or new phone), open
-  **three-dot menu → Server backup**, paste the same key, turn backup on.
-  Accounts, messages and media restore automatically, and each account
-  reconnects with its restored session — **no QR scan needed**, unless
-  WhatsApp itself has invalidated that session, in which case MultiWA
-  falls back to showing a QR code.
-- **Deleting an account or logging out** also deletes its session backup
-  from the server.
-- **Keep your backup key safe.** If you lose it, the account login cannot
-  be restored and you will have to scan QR again. Never send the key to anyone.
-- **Cost note:** automatic media backup uses your Cloudflare storage and
-  your phone's data — large videos count. That is why backup stays off
-  until you choose to turn it on.
+- **Restore:** on a fresh install the app shows **Restore backup** up front —
+  enter the Worker address and your key, and accounts, messages and contacts
+  come back, reconnecting **without a QR scan** unless WhatsApp itself has
+  invalidated that session.
+- **Local file:** **Save backup file** / **Restore from file** keeps a copy
+  wherever you choose through Android's file picker (including Google Drive).
+  The file holds contacts and message text — no login session, no media
+  binaries — so keep it somewhere safe.
+- **Keep your backup key safe.** If you lose it, the account login cannot be
+  restored and you will have to link again. Never send the key to anyone.
 
 ---
-
-## Planned next (v1.11)
-
-- **Baileys 7.2.4** (v1.18, owner order 2026-12-21): exact-pinned,
-  dependencies identical to 7.2.2, no Unicode-property regex found,
-  import smoke test passes. Real-phone session test still required
-  (embedded Node 18/no-ICU cannot be tested here).
-- Next with 7.2.4: **scheduled messages** UI (schedule from the composer,
-  list + cancel scheduled), then sticker packs and username management
-  if they prove stable.
-- Also planned: auto-reply, chat export, biometric unlock.
 
 ## Honest limits
 
 - **No voice/video calling.** Baileys cannot do WhatsApp calls, so MultiWA
   has no call buttons. Incoming calls appear as a notice in the chat.
 - **Unofficial client.** MultiWA is not an official WhatsApp app.
-  The risk of a number being banned can be reduced (no spam, gentle
-  reconnect/broadcast pacing) but it can **never be zero**. Do not spam
-  or bulk-message strangers.
+  The risk of a number being restricted or banned can be reduced
+  (no spam, gentle reconnect pacing) but it can **never be zero**.
+  Do not spam or bulk-message strangers.
+- **Hide blue ticks has a limit:** if the same account is also open in the
+  main WhatsApp app, that app can still show read receipts.
 - **Session restore is not magic.** If WhatsApp invalidates a backed-up
-  session (for example after a long offline period or a logout elsewhere),
-  you will need to scan QR once again.
-- **Backup key loss = QR again.** There is no recovery for a lost key,
-  by design: nobody else can read your backed-up login.
+  session, you will need to link once again.
+- **Web panel limits:** MultiWA Web needs the phone online with MultiWA
+  running; it shows synced text and media labels, not full media playback.
 
 ---
 
@@ -147,43 +143,29 @@ When backup is **on**, everything backs up **automatically**:
 ```text
 android/     Kotlin + Jetpack Compose app (app id com.multiwa.messenger)
 phone-js/    Embedded Node payload: local server + Baileys relay
-worker/      Optional backup Worker (Cloudflare) + panel page
-update/      update.json - same-signed release APK location + SHA-256
+worker/      Optional backup Worker (Cloudflare) + MultiWA Web panel
 assets/      README banner / diagram SVGs
 ```
 
-- The phone-JS dependencies are **exact-pinned** (Baileys and friends).
+- The phone-JS dependencies are **exact-pinned** (Baileys 7.2.4 and friends).
   Do not loosen the pins: newer transitive versions can use Unicode
   property regexes (`\p{...}`) that crash the embedded no-ICU Node 18.
   CI guards against this.
-- **Signing:** release APKs are built and signed locally with the permanent
-  MultiWA key, then published to GitHub Releases. GitHub Actions builds a
-  debug APK only as a compile check — that debug APK is **never published**,
-  because its different signature could not install over the real app.
-  The publish step downloads the same-signed APK named in `update/update.json`,
-  verifies its SHA-256, and creates the versioned release (for example `v1.5`)
-  with `versionCode:` in the release notes, which the in-app updater reads.
+- **Releases:** GitHub Actions builds and signs the release APK and publishes
+  it to GitHub Releases. Signing secrets live only in GitHub Secrets —
+  never in this repo.
 
 ---
 
-## Version
+## Current release
 
-Current release: **MultiWA v1.10** (versionCode 16) — updater fix
-(the installed app's own signing certificate is now read directly from
-its APK signing block, because some phones report it wrongly through
-Android's PackageManager and falsely rejected same-signed updates),
-quick replies (saved common replies in the message box), message search
-inside a chat, contacts list from Baileys synced contacts (WhatsApp
-syncs saved/push names from the main phone; three-dot → Contacts and in
-New chat, saved name first — no phone address-book permission), restore/logout fix
-(session backup refreshes when keys change, duplicate/dead sessions are
-never restored), backup status card, bottom navigation (Chats/Status),
-new-chat by number, PIN lock with inbuilt numeric keypad (no system keyboard),
-working hide last-seen, login with mobile number (pairing code) or QR,
-tidy Settings dialog, startup fix, in-app updater with signature
-verification, and optional encrypted auto-backup of account login +
-messages + media with restore without QR.
+**MultiWA v1.27** (versionCode 33) — profile-picture refresh fix
+(no more false "expired"), WhatsApp-style white header in light mode and
+fully dark dark mode, on top of Android-identity pairing for view-once
+delivery, background-running fixes, WhatsApp-style profile pages,
+status download, kept view-once/deleted messages, privacy toggles,
+PIN lock, quick replies, in-chat search and encrypted backup/restore.
 
 <p align="center">
-  <sub>MultiWA · by rajeshshop.in</sub>
+  <sub>MultiWA · by <a href="https://rajeshshop.in">rajeshshop.in</a></sub>
 </p>

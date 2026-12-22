@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="330" viewBox="0 0 1200 330" role="img" aria-label="MultiWA features">
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f2c34"/>
+      <stop offset="1" stop-color="#16222a"/>
+    </linearGradient>
+    <style>
+      .bob { animation: bob 4s ease-in-out infinite; }
+      .bob2 { animation: bob 4s ease-in-out -1s infinite; }
+      .bob3 { animation: bob 4s ease-in-out -2s infinite; }
+      .bob4 { animation: bob 4s ease-in-out -3s infinite; }
+      @keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+      text { font-family: 'Segoe UI', Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+  <rect width="1200" height="330" rx="26" fill="#0b141a"/>
+  <text x="600" y="56" font-size="32" font-weight="800" fill="#e9edef" text-anchor="middle">Why MultiWA</text>
+
+  <g class="bob">
+    <rect x="48" y="88" width="258" height="196" rx="22" fill="url(#card)" stroke="#00a884" stroke-width="1.6"/>
+    <circle cx="100" cy="140" r="26" fill="#00a884" opacity="0.18"/>
+    <circle cx="92" cy="134" r="10" fill="none" stroke="#25d366" stroke-width="4"/>
+    <circle cx="112" cy="134" r="10" fill="none" stroke="#25d366" stroke-width="4" opacity="0.6"/>
+    <path d="M78 158 a16 13 0 0 1 28 0 M98 158 a16 13 0 0 1 28 0" fill="none" stroke="#25d366" stroke-width="4" stroke-linecap="round"/>
+    <text x="72" y="204" font-size="23" font-weight="800" fill="#e9edef">Many accounts</text>
+    <text x="72" y="234" font-size="17" fill="#aebac1">Every WhatsApp number</text>
+    <text x="72" y="258" font-size="17" fill="#aebac1">in one app, side by side</text>
+  </g>
+
+  <g class="bob2">
+    <rect x="330" y="88" width="258" height="196" rx="22" fill="url(#card)" stroke="#00a884" stroke-width="1.6"/>
+    <circle cx="382" cy="140" r="26" fill="#00a884" opacity="0.18"/>
+    <path d="M360 140 q22 -20 44 0 q-22 20 -44 0 z" fill="none" stroke="#25d366" stroke-width="4"/>
+    <circle cx="382" cy="140" r="7" fill="#25d366"/>
+    <path d="M364 158 L400 122" stroke="#25d366" stroke-width="4" stroke-linecap="round"/>
+    <text x="354" y="204" font-size="23" font-weight="800" fill="#e9edef">Private by choice</text>
+    <text x="354" y="234" font-size="17" fill="#aebac1">Hide online, last-seen</text>
+    <text x="354" y="258" font-size="17" fill="#aebac1">and blue ticks on/off</text>
+  </g>
+
+  <g class="bob3">
+    <rect x="612" y="88" width="258" height="196" rx="22" fill="url(#card)" stroke="#00a884" stroke-width="1.6"/>
+    <circle cx="664" cy="140" r="26" fill="#00a884" opacity="0.18"/>
+    <rect x="646" y="126" width="36" height="28" rx="7" fill="none" stroke="#25d366" stroke-width="4"/>
+    <circle cx="664" cy="140" r="6" fill="#25d366"/>
+    <path d="M652 126 v-6 a12 12 0 0 1 24 0 v6" fill="none" stroke="#25d366" stroke-width="4"/>
+    <text x="636" y="204" font-size="23" font-weight="800" fill="#e9edef">Nothing disappears</text>
+    <text x="636" y="234" font-size="17" fill="#aebac1">View-once and deleted</text>
+    <text x="636" y="258" font-size="17" fill="#aebac1">messages stay kept</text>
+  </g>
+
+  <g class="bob4">
+    <rect x="894" y="88" width="258" height="196" rx="22" fill="url(#card)" stroke="#00a884" stroke-width="1.6"/>
+    <circle cx="946" cy="140" r="26" fill="#00a884" opacity="0.18"/>
+    <path d="M926 150 a16 14 0 0 1 4 -27 a20 18 0 0 1 38 6 a13 12 0 0 1 -2 21 z" fill="none" stroke="#25d366" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M946 158 v-18 M938 148 l8 -8 l8 8" fill="none" stroke="#25d366" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="918" y="204" font-size="23" font-weight="800" fill="#e9edef">Encrypted backup</text>
+    <text x="918" y="234" font-size="17" fill="#aebac1">Restore accounts without</text>
+    <text x="918" y="258" font-size="17" fill="#aebac1">scanning QR again</text>
+  </g>
+</svg>
