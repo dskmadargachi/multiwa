@@ -767,7 +767,7 @@ async function handle(req, res, url, raw) {
     if (body.wa_id && db.messages.some((m) => m.account_id === acc.id && m.wa_id === String(body.wa_id)))
       return json({ ok: true, duplicate: true })
     db.messages.push({ id: nextId('messages'), account_id: acc.id, direction: 'in', number: inNum,
-      body: String(body.body || '').slice(0, 4000), status: 'received', created_at: now, updated_at: now,
+      body: String(body.body || '').slice(0, 4000), status: 'received', created_at: (body.ts && body.ts < now && body.ts > now - 7 * 86400000) ? body.ts : now, updated_at: now,
       media_key: body.media_key || null, media_type: body.media_type || null, media_name: body.media_name || null,
       media_mime: body.media_mime || null, wa_id: body.wa_id ? String(body.wa_id).slice(0, 80) : null,
       reply_wa_id: body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,

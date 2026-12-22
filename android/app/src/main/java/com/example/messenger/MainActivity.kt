@@ -1340,6 +1340,47 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
+                // Background running: Honor/MagicOS kills the :node service
+                // unless battery is Unrestricted + auto-launch allowed. Show
+                // the real status and take the owner straight to the pages.
+                val bgPm = settingsCtx.getSystemService(android.os.PowerManager::class.java)
+                val batteryOk = bgPm?.isIgnoringBatteryOptimizations(settingsCtx.packageName) == true
+                Text("Background running", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    if (batteryOk) "Battery: Unrestricted (good). If messages still stop in background, also allow Auto-launch below."
+                    else "Battery: Restricted - messages will stop when the app is in background. Tap the button and choose Allow / Unrestricted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (batteryOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                )
+                if (!batteryOk) Button(modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
+                    onClick = {
+                        try {
+                            settingsCtx.startActivity(android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:" + settingsCtx.packageName)))
+                        } catch (ignored: Throwable) { }
+                    }) { Text("Allow background running (battery)", maxLines = 1, softWrap = false) }
+                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = {
+                        // Honor/Huawei launch management; fall back to app settings
+                        val intents = listOf(
+                            android.content.Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                            android.content.Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                            android.content.Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + settingsCtx.packageName))
+                        )
+                        for (i in intents) {
+                            try { i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); settingsCtx.startActivity(i); break }
+                            catch (ignored: Throwable) { }
+                        }
+                    }) { Text("Auto-launch settings (Honor)", maxLines = 1, softWrap = false) }
+                Text("In that page: MultiWA -> Manage manually -> Auto-launch, Secondary launch and Run in background: all ON. Also: Settings -> Apps -> MultiWA -> Battery -> Unrestricted.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("Server backup", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     "Optional. When on, your account login, messages (including deleted and view-once) and photos/videos/files back up automatically to your own server, encrypted. After reinstall, enter the same key to restore without QR. When off, everything stays only on this phone.",

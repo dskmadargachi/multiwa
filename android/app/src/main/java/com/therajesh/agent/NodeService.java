@@ -194,10 +194,20 @@ public class NodeService extends Service {
   }
 
   public void onTaskRemoved(Intent root) {
-    // Swiped away from Recents: this service runs in its own ":node"
-    // process as a foreground service, so it simply keeps running.
-    // (The old alarm used PendingIntent.getService, which Android 8+
-    // rejects from the background - it never restarted anything.)
+    // Swiped away from Recents: foreground service should keep running,
+    // but Honor/MagicOS may kill the :node process anyway. Schedule a
+    // restart alarm with a FOREGROUND-service pending intent (the old
+    // getService version was rejected by Android 8+ from background).
+    try {
+      Intent i = new Intent(this, NodeService.class);
+      PendingIntent pi = Build.VERSION.SDK_INT >= 26
+          ? PendingIntent.getForegroundService(this, 11, i,
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+          : PendingIntent.getService(this, 11, i,
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+      AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+      if (am != null) am.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 5000, pi);
+    } catch (Throwable ignored) {}
     super.onTaskRemoved(root);
   }
   public void onDestroy() {

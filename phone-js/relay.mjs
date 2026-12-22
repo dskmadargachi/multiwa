@@ -422,7 +422,17 @@ async function startSession(id, name, opts = {}) {
     }
     if (out.length) console.log(`[${id}] contacts synced: ${out.length}`)
   }
-  sock.ev.on('messaging-history.set', ({ contacts }) => { pushContacts(contacts).catch(() => {}) })
+  sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
+    pushContacts(contacts).catch(() => {})
+    // Missed while background/dead: WhatsApp re-delivers recent messages in
+    // history sync. They were ignored (only contacts used), so anything
+    // missed while the connection was down never came back. Run them
+    // through the same incoming pipeline; local server dedupes by wa_id.
+    if (messages?.length) {
+      console.log(`[${id}] history sync: ${messages.length} messages`)
+      processUpsert(messages, 'append')
+    }
+  })
   sock.ev.on('contacts.upsert', (contacts) => { pushContacts(contacts).catch(() => {}) })
   sock.ev.on('contacts.update', (contacts) => { pushContacts(contacts).catch(() => {}) })
 
@@ -439,7 +449,7 @@ async function startSession(id, name, opts = {}) {
     }
   })
 
-  sock.ev.on('messages.upsert', ({ messages, type }) => {
+  const processUpsert = (messages, type) => {
     // 'append' carries offline/retry deliveries. View-once media can arrive
     // this way (e.g. sent while this linked device was reconnecting) and
     // was silently dropped by the notify-only filter. Accept recent append
@@ -456,7 +466,7 @@ async function startSession(id, name, opts = {}) {
         // just for being over 30 minutes old. Local server dedupes by wa_id.
         const raw = JSON.stringify(m.message).slice(0, 4000)
         const keepable = /viewOnce|imageMessage|videoMessage|ptvMessage|audioMessage/.test(raw) || m.key.remoteJid === 'status@broadcast'
-        if (!ts || age > (keepable ? 24 * 3600 * 1000 : 30 * 60 * 1000)) {
+        if (!ts || age > 24 * 3600 * 1000) {
           console.log(`[${id}] append skipped age=${Math.round(age / 60000)}m keys=${Object.keys(m.message).join(',')}`)
           continue
         }
@@ -501,7 +511,7 @@ async function startSession(id, name, opts = {}) {
           const pn = await pnOf(sock, jid).catch(() => '')
           if (pn) chatNumber = pn
         }
-        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id }
+        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || undefined }
         if (isStatus || isGroup) payload.sender = await pnOf(sock, partJid)
         if (m.pushName) payload.sender_name = m.pushName
         if (isGroup) payload.chat_name = await groupName(id, sock, jid)
@@ -581,7 +591,8 @@ async function startSession(id, name, opts = {}) {
         await relay('/api/relay/incoming', payload)
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
     }
-  })
+  }
+  sock.ev.on('messages.upsert', ({ messages, type }) => processUpsert(messages, type))
   } catch (e) {
     // Never leave a dead session blocking retry: log, mark error, retry.
     s.status = 'connecting'; s.error = e.message || String(e)
