@@ -243,6 +243,7 @@ fun ContactInfoScreen(
     onAccount: () -> Unit, onBack: () -> Unit, onMessage: () -> Unit, onSearch: () -> Unit,
     onBlock: (Boolean) -> Unit, onDisappearing: (Int) -> Unit
 ) {
+    var avatarKey by remember(number) { mutableStateOf(avatar) }
     var about by remember(number) { mutableStateOf("") }
     var aboutLoaded by remember(number) { mutableStateOf(false) }
     var showDisappearing by remember { mutableStateOf(false) }
@@ -253,6 +254,13 @@ fun ContactInfoScreen(
         try {
             val r = runCommand(url, key, account, "contact_about", JSONObject().put("number", number))
             about = r.optString("about", "")
+            // Fresh picture fetch: a stale local file must not open as
+            // "expired" when the thumbnail still shows.
+            try {
+                val fr = runCommand(url, key, account, "avatar_fetch", JSONObject().put("number", number))
+                val mk = fr.optString("media_key", "")
+                if (mk.isNotEmpty()) avatarKey = mk
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { /* keep cached */ }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { /* about unavailable */ }
         aboutLoaded = true
     }
@@ -261,7 +269,7 @@ fun ContactInfoScreen(
             DesignHeader("Contact info", accountName = accountName, onAccount = onAccount, onBack = onBack)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Avatar(number, avatar, url, key, size = 96.dp, initials = initialsOf(title), openFullOnTap = true)
+                Avatar(number, avatarKey, url, key, size = 96.dp, initials = initialsOf(title), openFullOnTap = true)
                 Spacer(Modifier.height(12.dp))
                 Text(title, style = MaterialTheme.typography.headlineLarge)
                 Text(prettyNumber(number), fontFamily = FontFamily.Monospace, fontSize = 13.sp,
@@ -278,14 +286,14 @@ fun ContactInfoScreen(
                         Spacer(Modifier.width(6.dp)); Text("Search", maxLines = 1, softWrap = false)
                     }
                 }
-                if (avatar.isNotEmpty()) {
+                if (avatarKey.isNotEmpty()) {
                     val picCtx = LocalContext.current
                     val picScope = rememberCoroutineScope()
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(onClick = {
                         picScope.launch {
                             try {
-                                val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + avatar) }
+                                val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + avatarKey) }
                                 withContext(Dispatchers.IO) {
                                     val name = "multiwa_profile_" + System.currentTimeMillis() + ".jpg"
                                     if (android.os.Build.VERSION.SDK_INT >= 29) {

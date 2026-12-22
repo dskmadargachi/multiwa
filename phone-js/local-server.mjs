@@ -59,7 +59,7 @@ export const APP_KEY = 'local-app'
 export const RELAY_KEY = 'local-relay'
 const LIVE_MS = 30000
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
-const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about']
+const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about', 'avatar_fetch']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
 const norm = (s) => {
   s = String(s || '').trim()
@@ -682,7 +682,7 @@ async function handle(req, res, url, raw) {
     }
     const todo = [...seen.values()].filter((x) => {
       const a = db.avatars.find((v) => v.account_id === x.account_id && v.number === x.number)
-      return !a || a.checked_at < now - 3 * 24 * 3600 * 1000
+      return !a || (a.media_key && !mediaExists(a.media_key)) || a.checked_at < now - 3 * 24 * 3600 * 1000
     }).slice(0, 5)
     return json({ todo })
   }
@@ -692,6 +692,10 @@ async function handle(req, res, url, raw) {
     const mk = body.media_key ? String(body.media_key) : null
     if (mk && !/^[0-9a-f-]{36}$/.test(mk)) return json({ error: 'invalid media key' }, 400)
     const old = db.avatars.find((a) => a.account_id === accId && a.number === num)
+    // A failed refresh must never delete a picture that still works.
+    if (!mk && old?.media_key && mediaExists(old.media_key)) {
+      old.checked_at = now; save(); return json({ ok: true, kept: true })
+    }
     if (old?.media_key && old.media_key !== mk) delMedia(old.media_key)
     db.avatars = db.avatars.filter((a) => !(a.account_id === accId && a.number === num))
     db.avatars.push({ account_id: accId, number: num, media_key: mk, checked_at: now }); save()

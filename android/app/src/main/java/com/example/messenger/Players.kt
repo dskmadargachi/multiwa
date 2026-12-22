@@ -107,7 +107,7 @@ private fun extFor(mime: String, fallback: String): String = when {
 @Composable
 fun ImageViewerDialog(mediaKey: String, url: String, key: String,
     title: String = "", subtitle: String = "", caption: String = "",
-    onForward: () -> Unit = {}, onDelete: () -> Unit = {}, onClose: () -> Unit) {
+    onForward: () -> Unit = {}, onDelete: () -> Unit = {}, fallback: Bitmap? = null, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var bmp by remember(mediaKey) { mutableStateOf<Bitmap?>(null) }
@@ -159,7 +159,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            val b = bmp
+            val b = bmp ?: if (failed) fallback else null
             if (b != null) {
                 Image(
                     b.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit,
@@ -177,7 +177,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                 )
             } else {
                 Text(
-                    if (failed) "Photo unavailable (expired?)" else "Loading...",
+                    if (failed) "Could not load the full photo" else "Loading...",
                     color = Color.White, modifier = Modifier.align(Alignment.Center)
                 )
             }
@@ -214,7 +214,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 val sizeText = bytes?.let { " · %.1f MB".format(it.size / 1024.0 / 1024.0) } ?: ""
-                Text("1 of 1$sizeText" + if (saved) " · Saved to gallery" else "",
+                Text((if (bmp == null && failed && fallback != null) "Showing saved thumbnail - full photo could not be loaded" else "1 of 1$sizeText") + if (saved) " · Saved to gallery" else "",
                     color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
                 if (caption.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))

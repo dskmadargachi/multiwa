@@ -654,6 +654,29 @@ async function startSession(id, name, opts = {}) {
 // Fetch profile pictures for numbers the local server says are missing or
 // stale (max 5 per run, one run at a time, at most once a minute: the sync
 // loop ticks every 3s and overlapping runs used to duplicate requests).
+
+// Fresh profile picture: full 'image' first, 'preview' thumbnail as
+// fallback (privacy may hide the full one), download retried. WhatsApp
+// picture URLs expire, so never store the URL - download the bytes now.
+async function fetchAvatar(sock, number) {
+  for (const kind of ['image', 'preview']) {
+    let url = null
+    try { url = await sock.profilePictureUrl(toJid(number), kind) } catch { /* hidden/none */ }
+    if (!url) continue
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(20000) })
+        if (!r.ok) throw new Error('http ' + r.status)
+        const buf = Buffer.from(await r.arrayBuffer())
+        if (buf.length && buf.length < 2 * 1024 * 1024)
+          return await uploadMedia(buf, `avatar-${number}.jpg`, r.headers.get('content-type') || 'image/jpeg')
+        break
+      } catch { await sleep(800 * (attempt + 1)) }
+    }
+  }
+  return null
+}
+
 let avatarBusy = false, avatarLastRun = 0
 async function refreshAvatars() {
   if (avatarBusy || Date.now() - avatarLastRun < 60000) return
@@ -665,19 +688,7 @@ async function refreshAvatarsInner() {
   for (const t of todo || []) {
     const s = sessions.get(String(t.account_id))
     if (!s || s.status !== 'online') continue
-    let mediaKey = null
-    try {
-      const url = await s.sock.profilePictureUrl(toJid(t.number), 'image') // throws / undefined if hidden or none
-      if (url) {
-        const r = await fetch(url, { signal: AbortSignal.timeout(20000) })
-        if (r.ok) {
-          const buf = Buffer.from(await r.arrayBuffer())
-          if (buf.length && buf.length < 2 * 1024 * 1024) {
-            mediaKey = await uploadMedia(buf, `avatar-${t.number}.jpg`, r.headers.get('content-type') || 'image/jpeg')
-          }
-        }
-      }
-    } catch (e) { /* no picture or hidden: store as empty so we do not retry for 3 days */ }
+    const mediaKey = await fetchAvatar(s.sock, t.number).catch(() => null)
     await relay('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey }).catch(() => {})
     await sleep(1200)
   }
@@ -774,6 +785,12 @@ async function doCommand(c) {
         if (typeof about !== 'string') about = ''
       } catch { /* about text not available */ }
       return { number: meNum, name: sock.user?.name || '', about }
+    }
+    case 'avatar_fetch': {
+      // Tap-time fresh fetch so the full picture never opens a stale file.
+      const mk = await fetchAvatar(sock, p.number)
+      if (mk) await relay('/api/relay/avatar', { account: c.account_id, number: p.number, media_key: mk }).catch(() => {})
+      return { media_key: mk || '' }
     }
     case 'contact_about': {
       let about = ''

@@ -779,7 +779,7 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
             )
         } else {
             Text(
-                if (failed) "Photo unavailable (expired?)" else "Loading photo...",
+                if (failed) "Photo could not be loaded" else "Loading photo...",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
@@ -995,7 +995,7 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
     val b = bmp
     var showFull by remember(avatarKey) { mutableStateOf(false) }
     if (showFull && avatarKey.isNotEmpty()) {
-        ImageViewerDialog(avatarKey, url, key, title = "Profile picture", onClose = { showFull = false })
+        ImageViewerDialog(avatarKey, url, key, title = "Profile picture", fallback = bmp, onClose = { showFull = false })
     }
     if (b != null) {
         Image(
