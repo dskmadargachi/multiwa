@@ -63,6 +63,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.horizontalScroll
@@ -304,11 +305,11 @@ private val LightColors = lightColorScheme(
     tertiary = Color(0xFF25D366), onTertiary = Color(0xFF002109),
     background = Color(0xFFFFFFFF), onBackground = Color(0xFF111B21),
     surface = Color(0xFFFFFFFF), onSurface = Color(0xFF111B21),
-    surfaceVariant = Color(0xFFF4FFFB), onSurfaceVariant = Color(0xFF556067),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF4FFFB),
-    surfaceContainer = Color(0xFFF4FFFB), surfaceContainerHigh = Color(0xFFE9F3EF),
-    surfaceContainerHighest = Color(0xFFE9F3EF),
-    outline = Color(0xFF6E7880), outlineVariant = Color(0xFFD9E4EC),
+    surfaceVariant = Color(0xFFF0F2F5), onSurfaceVariant = Color(0xFF556067),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
+    surfaceContainer = Color(0xFFF0F2F5), surfaceContainerHigh = Color(0xFFE9EDEF),
+    surfaceContainerHighest = Color(0xFFE9EDEF),
+    outline = Color(0xFF6E7880), outlineVariant = Color(0xFFE9EDEF),
     error = Color(0xFFBA1A1A), onError = Color.White
 )
 private val DarkColors = darkColorScheme(
@@ -327,12 +328,12 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005)
 )
 
-@Composable fun topBarColor() = if (true /* appDark: Rajesh ordered dark theme always */) Color(0xFF202C33) else Color(0xFF075E54)
+@Composable fun topBarColor() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
 @Composable fun topBarBrush(): Brush = Brush.horizontalGradient(listOf(topBarColor(), topBarColor()))
-@Composable fun topBarText() = if (true /* appDark: Rajesh ordered dark theme always */) Color(0xFFE8F2FB) else Color.White
-@Composable fun chatBg() = if (true /* appDark: Rajesh ordered dark theme always */) Color(0xFF0B141A) else Color(0xFFECE5DD)
-@Composable fun outBubble() = if (true /* appDark: Rajesh ordered dark theme always */) Color(0xFF005047) else Color(0xFFD9FDD3)
-@Composable fun inBubble() = if (true /* appDark: Rajesh ordered dark theme always */) Color(0xFF202C33) else Color.White
+@Composable fun topBarText() = if (isSystemInDarkTheme()) Color(0xFFE8F2FB) else Color(0xFF111B21)
+@Composable fun chatBg() = if (isSystemInDarkTheme()) Color(0xFF0B141A) else Color(0xFFECE5DD)
+@Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005047) else Color(0xFFD9FDD3)
+@Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
 @Composable fun fabColor() = Color(0xFF25D366)
 @Composable fun unreadGreen() = Color(0xFF25D366)
 private val ReadBlue = Color(0xFF53BDEB)
@@ -378,7 +379,7 @@ fun avatarColors(seed: String): Pair<Color, Color> =
     AvatarPalette[(seed.hashCode().mod(AvatarPalette.size))]
 @Composable
 fun senderColor(seed: String): Color {
-    val dark = true /* appDark: Rajesh ordered dark theme always */
+    val dark = isSystemInDarkTheme()
     val light = listOf(Color(0xFF075E54), Color(0xFF6A4C93), Color(0xFF1565C0), Color(0xFFAD1457), Color(0xFFD84315), Color(0xFF2E7D32))
     val darkC = listOf(Color(0xFF4CCB84), Color(0xFFB39DDB), Color(0xFF64B5F6), Color(0xFFF48FB1), Color(0xFFFFAB91), Color(0xFF81C784))
     val list = if (dark) darkC else light
@@ -402,7 +403,7 @@ fun AppTheme(content: @Composable () -> Unit) {
         labelSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp)
     )
     MaterialTheme(
-        colorScheme = if (true /* appDark: Rajesh ordered dark theme always */) DarkColors else LightColors,
+        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
         typography = typo,
         shapes = Shapes(
             extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(8.dp),
@@ -415,7 +416,7 @@ fun AppTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun stateColor(state: String): Color {
-    val dark = true /* appDark: Rajesh ordered dark theme always */
+    val dark = isSystemInDarkTheme()
     return when (state) {
         "online" -> Color(0xFF25D366)
         "qr" -> if (dark) Color(0xFFE0A93A) else Color(0xFFB97A06)
@@ -470,7 +471,7 @@ class MainActivity : ComponentActivity() {
 // ---------- pieces ----------
 @Composable
 fun Notice(text: String) {
-    val dark = true /* appDark: Rajesh ordered dark theme always */
+    val dark = isSystemInDarkTheme()
     Surface(
         color = if (dark) Color(0xFF2A2415) else Color(0xFFFFF4D6),
         shape = RoundedCornerShape(16.dp),
