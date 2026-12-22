@@ -1165,7 +1165,9 @@ async function doCommand(c) {
         about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
         if (typeof about !== 'string') about = ''
       } catch { /* about text not available */ }
-      return { number: meNum, name: sock.user?.name || '', about }
+      // Current profile picture for the My profile preview.
+      const avatar = await fetchAvatar(sock, meNum).catch(() => null)
+      return { number: meNum, name: sock.user?.name || '', about, avatar: avatar || '' }
     }
     case 'avatar_fetch': {
       // Tap-time fresh fetch so the full picture never opens a stale file.

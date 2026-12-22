@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -52,6 +55,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -92,7 +98,7 @@ private fun fetchLatestRelease(): Triple<String, String, List<ReleaseAsset>> {
     return Triple(j.optString("tag_name", ""), j.optString("body", ""), assets)
 }
 
-private fun downloadApk(url: String, dest: File, onProgress: (Float) -> Unit) {
+private suspend fun downloadApk(url: String, dest: File, onProgress: (Float) -> Unit) {
     val c = URL(url).openConnection() as HttpURLConnection
     c.connectTimeout = 20000
     c.readTimeout = 60000
@@ -103,18 +109,31 @@ private fun downloadApk(url: String, dest: File, onProgress: (Float) -> Unit) {
     val total = c.contentLengthLong
     dest.parentFile?.mkdirs()
     val tmp = File(dest.parentFile, dest.name + ".part")
-    c.inputStream.use { input ->
-        tmp.outputStream().use { out ->
-            val buf = ByteArray(64 * 1024)
-            var done = 0L
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                done += n
-                if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+    // Cancel must actually stop the transfer: disconnecting breaks the
+    // blocking read, and the partial file is removed.
+    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) try { c.disconnect() } catch (e: Exception) { }
+    }
+    try {
+        c.inputStream.use { input ->
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                var done = 0L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    done += n
+                    if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                }
             }
         }
+    } catch (e: CancellationException) {
+        try { tmp.delete() } catch (ignored: Exception) { }
+        throw e
+    } finally {
+        cancelHandle?.dispose()
     }
     if (total > 0 && tmp.length() != total) {
         tmp.delete()
@@ -186,6 +205,7 @@ fun UpdateDialog(onClose: () -> Unit) {
     var upToDate by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var downloading by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
     var downloaded by remember { mutableStateOf<File?>(null) }
     var needPermission by remember { mutableStateOf(false) }
@@ -196,7 +216,24 @@ fun UpdateDialog(onClose: () -> Unit) {
             try {
                 val (tag, body, assets) = withContext(Dispatchers.IO) { fetchLatestRelease() }
                 val found = updateFromRelease(tag, body, assets, curCode)
-                if (found == null) upToDate = true else update = found
+                if (found == null) upToDate = true else {
+                    update = found
+                    // Already downloaded earlier? Reuse the cached APK
+                    // instead of downloading ~20 MB again. Old versions'
+                    // APKs are removed so the cache does not grow.
+                    val dir = File(ctx.cacheDir, "updates")
+                    val dest = File(dir, "multiwa-v${found.versionName}.apk")
+                    dir.listFiles()?.forEach { f ->
+                        if (f.name != dest.name) try { f.delete() } catch (e: Exception) { }
+                    }
+                    if (dest.isFile && dest.length() > 0 &&
+                        (found.apkSize <= 0 || dest.length() == found.apkSize) &&
+                        verifyUpdateApk(ctx, dest, curCode) == null) {
+                        downloaded = dest
+                    } else if (dest.isFile) {
+                        try { dest.delete() } catch (e: Exception) { }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -249,6 +286,19 @@ fun UpdateDialog(onClose: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        // Release notes were downloaded but never shown.
+                        val notes = u.notes.lines()
+                            .filterNot { it.trim().startsWith("versionCode:", ignoreCase = true) ||
+                                it.trim().startsWith("SHA-256:", ignoreCase = true) }
+                            .joinToString("\n").trim()
+                        if (notes.isNotEmpty()) {
+                            Text("What's new", fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium)
+                            Text(notes, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.heightIn(max = 180.dp)
+                                    .verticalScroll(rememberScrollState()))
+                        }
                         if (downloading) {
                             LinearProgressIndicator(
                                 progress = { progress },
@@ -299,7 +349,7 @@ fun UpdateDialog(onClose: () -> Unit) {
                         onClick = {
                             val u = update!!
                             downloading = true; progress = 0f; error = ""
-                            scope.launch {
+                            downloadJob = scope.launch {
                                 try {
                                     val dest = File(File(ctx.cacheDir, "updates"), "multiwa-v${u.versionName}.apk")
                                     withContext(Dispatchers.IO) {
@@ -309,17 +359,25 @@ fun UpdateDialog(onClose: () -> Unit) {
                                     if (problem != null) { dest.delete(); error = problem }
                                     else downloaded = dest
                                 } catch (e: CancellationException) {
-                                    throw e
+                                    // Cancelled by the owner: not an error.
                                 } catch (e: Exception) {
                                     error = e.message ?: "Download failed. Please try again."
                                 }
-                                downloading = false
+                                downloading = false; downloadJob = null
                             }
                         }
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(if (downloading) "Downloading…" else "Download & install")
+                    }
+                    if (downloading) OutlinedButton(
+                        onClick = { downloadJob?.cancel() },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp)); Text("Cancel download")
                     }
                     update != null && downloaded != null -> Button(
                         modifier = Modifier.fillMaxWidth().height(50.dp),

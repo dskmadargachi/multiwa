@@ -1,7 +1,7 @@
 {
-  "apkUrl": "https://github.com/dskmadargachi/multiwa/releases/download/v1.16/multiwa.apk",
-  "notes": "MultiWA v1.16: contacts backup (server + local backup file save/restore), view-once photo/video fix. Baileys 7.2.2; bridge phone-18.",
-  "sha256": "f1b88681de722b02f6f4220a9a22f26c2c86ffe621f50f01960f74d7c34faaa3",
-  "versionCode": 22,
-  "versionName": "1.16"
+  "deprecated": true,
+  "note": "Unused since the in-app updater moved to GitHub Releases. The updater reads https://api.github.com/repos/dskmadargachi/multiwa/releases/latest and installs the multiwa.apk asset. This file is kept only so old links do not 404; do not rely on it.",
+  "apkUrl": "https://github.com/dskmadargachi/multiwa/releases/latest/download/multiwa.apk",
+  "versionCode": 47,
+  "versionName": "1.41"
 }

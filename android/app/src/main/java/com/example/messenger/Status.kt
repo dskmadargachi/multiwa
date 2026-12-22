@@ -283,7 +283,10 @@ private fun StatusRow(list: List<StatusItem>, url: String, key: String, viewed: 
     onProfile: (String, String, String) -> Unit = { _, _, _ -> }, onClick: () -> Unit) {
     val first = list.last()
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth()
+            .a11yButton("Status from " + first.title + ", ${list.size} update" +
+                (if (list.size > 1) "s" else "") + if (viewed) ", viewed" else ", not viewed")
+            .clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.border(2.5.dp, if (viewed) MaterialTheme.colorScheme.outlineVariant else WaGreen, CircleShape).padding(3.dp)) {
@@ -305,8 +308,6 @@ private fun StatusRow(list: List<StatusItem>, url: String, key: String, viewed: 
         modifier = Modifier.padding(start = 86.dp, end = 16.dp))
 }
 
-@Composable
-private fun StatusScreenTailUnused() {}
 
 // ------------------------------------------------------------------ viewer (story style)
 
@@ -499,7 +500,10 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                     }
                 }
                 val b = bmp
-                if (b != null) Image(b.asImageBitmap(), contentDescription = "Status photo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                if (b != null) Image(b.asImageBitmap(),
+                    contentDescription = "Status photo from " + item.title +
+                        if (item.body.isNotBlank()) ". Caption: " + item.body else "",
+                    contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 else Text(if (failed) "Photo unavailable" else "Loading...", color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
         }

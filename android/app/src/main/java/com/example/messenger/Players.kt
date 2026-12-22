@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
@@ -215,7 +216,12 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
             val b = bmp ?: fallback
             if (b != null) {
                 Image(
-                    b.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit,
+                    b.asImageBitmap(),
+                    contentDescription = "Photo" +
+                        (if (title.isNotBlank()) " from $title" else "") +
+                        (if (subtitle.isNotBlank()) ", $subtitle" else "") +
+                        if (caption.isNotBlank()) ". Caption: $caption" else "",
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                         .pointerInput(Unit) {
                             detectTapGestures(onDoubleTap = { scale = 1f; offset = Offset.Zero })
@@ -462,7 +468,12 @@ private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolea
                     onZoomed(scale > 1f)
                 }
             }
-            Image(b.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit,
+            Image(b.asImageBitmap(),
+                contentDescription = "Photo" +
+                    (if (m.dir == "out") " sent by you" else if (m.senderName.isNotBlank()) " from " + m.senderName else "") +
+                    ", " + dayLabel(m.ts) +
+                    if (m.body.isNotBlank()) ". Caption: " + m.body else "",
+                contentScale = ContentScale.Fit,
                 modifier = mod.graphicsLayer(scaleX = scale, scaleY = scale,
                     translationX = offset.x, translationY = offset.y))
         } else {
@@ -618,6 +629,20 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
 
 // ---------------------------------------------------------------- audio
 
+// Only one voice note / audio plays at a time: starting one pauses the
+// previous (before v1.41 several could play over each other).
+object AudioPlayback {
+    private var pauseCurrent: (() -> Unit)? = null
+    private var currentKey: String = ""
+    fun started(key: String, pause: () -> Unit) {
+        if (currentKey != key) try { pauseCurrent?.invoke() } catch (e: Exception) { }
+        currentKey = key; pauseCurrent = pause
+    }
+    fun released(key: String) {
+        if (currentKey == key) { currentKey = ""; pauseCurrent = null }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, key: String, onLong: () -> Unit = {}) {
@@ -629,11 +654,34 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
     var failed by remember(mediaKey) { mutableStateOf(false) }
     var pos by remember(mediaKey) { mutableIntStateOf(0) }
     var dur by remember(mediaKey) { mutableIntStateOf(0) }
+    var speed by remember(mediaKey) { mutableFloatStateOf(1f) }
+    var cachedFile by remember(mediaKey) { mutableStateOf<File?>(null) }
+
+    fun pauseSelf() {
+        try { if (player?.isPlaying == true) player?.pause() } catch (e: Exception) { }
+        playing = false
+    }
+    fun applySpeed(mp: MediaPlayer) {
+        try {
+            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+        } catch (e: Exception) { /* some devices refuse while paused */ }
+    }
+    fun failAndReset() {
+        // Release the broken player AND drop the cached file, so the next
+        // tap really retries (fresh download) instead of failing forever
+        // on the same corrupt cache / dead MediaPlayer.
+        try { player?.release() } catch (e: Exception) { }
+        player = null; playing = false; loading = false; failed = true
+        try { cachedFile?.delete() } catch (e: Exception) { }
+        cachedFile = null
+        AudioPlayback.released(mediaKey)
+    }
 
     DisposableEffect(mediaKey) {
         onDispose {
             try { player?.release() } catch (e: Exception) { }
             player = null
+            AudioPlayback.released(mediaKey)
         }
     }
     LaunchedEffect(playing) {
@@ -645,40 +693,58 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
 
     fun toggle() {
         val p = player
-        if (p != null) {
+        if (p != null && !failed) {
             try {
-                if (p.isPlaying) { p.pause(); playing = false } else { p.start(); playing = true }
-            } catch (e: Exception) { failed = true; playing = false }
+                if (p.isPlaying) { p.pause(); playing = false }
+                else {
+                    AudioPlayback.started(mediaKey) { pauseSelf() }
+                    applySpeed(p); p.start(); playing = true
+                }
+            } catch (e: Exception) { failAndReset() }
             return
         }
         scope.launch {
             loading = true; failed = false
             try {
                 val f = downloadToCache(ctx, url, key, mediaKey, extFor(mime, "m4a"))
+                cachedFile = f
                 val mp = MediaPlayer()
                 mp.setDataSource(f.absolutePath)
-                mp.setOnPreparedListener { dur = it.duration; it.start(); playing = true; loading = false }
-                mp.setOnCompletionListener { playing = false; pos = 0; try { it.seekTo(0) } catch (e: Exception) { } }
-                mp.setOnErrorListener { _, _, _ -> failed = true; loading = false; playing = false; true }
+                mp.setOnPreparedListener {
+                    dur = it.duration
+                    AudioPlayback.started(mediaKey) { pauseSelf() }
+                    applySpeed(it); it.start(); playing = true; loading = false
+                }
+                mp.setOnCompletionListener {
+                    playing = false; pos = 0
+                    try { it.seekTo(0) } catch (e: Exception) { }
+                    AudioPlayback.released(mediaKey)
+                }
+                mp.setOnErrorListener { _, _, _ -> failAndReset(); true }
                 mp.prepareAsync()
                 player = mp
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failed = true; loading = false
+                failAndReset()
             }
         }
     }
 
     Row(Modifier.widthIn(min = 240.dp).combinedClickable(onClick = {}, onLongClick = onLong), verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.size(46.dp).clip(CircleShape)
+            Modifier.size(48.dp).clip(CircleShape)
                 .background(WaGreen)
+                .a11yButton(when {
+                    failed -> "Retry playing " + if (isVoice) "voice message" else "audio"
+                    playing -> "Pause"
+                    else -> "Play " + if (isVoice) "voice message" else "audio"
+                })
                 .combinedClickable(enabled = !loading, onClick = { toggle() }, onLongClick = onLong),
             contentAlignment = Alignment.Center
         ) {
             Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = if (playing) "Pause" else "Play",
+                contentDescription = null,
                 tint = Color(0xFF002109), modifier = Modifier.size(25.dp))
         }
         Spacer(Modifier.size(6.dp))
@@ -693,7 +759,7 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
             )
             Text(
                 when {
-                    failed -> "Cannot play this audio"
+                    failed -> "Cannot play - tap play to retry"
                     loading -> "Loading..."
                     dur > 0 -> fmtMs(pos) + " / " + fmtMs(dur)
                     else -> if (isVoice) "Voice message" else "Audio"
@@ -701,6 +767,19 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
                 style = MaterialTheme.typography.labelSmall,
                 color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        // Speed control: 1x -> 1.5x -> 2x -> 1x (shown once loaded).
+        if (player != null && !failed) {
+            TextButton(
+                onClick = {
+                    speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                    player?.let { applySpeed(it) }
+                },
+                modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+            ) {
+                Text(when (speed) { 1f -> "1x"; 1.5f -> "1.5x"; else -> "2x" },
+                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

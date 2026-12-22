@@ -150,6 +150,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -386,6 +390,12 @@ private val DarkColors = darkColorScheme(
 @Composable fun unreadGreen() = Color(0xFF25D366)
 private val ReadBlue = Color(0xFF53BDEB)
 
+// Accessibility: a clickable row/box announces itself as one button with
+// this label (decorative icons beside visible text stay contentDescription
+// = null on purpose, so TalkBack does not read everything twice).
+fun Modifier.a11yButton(label: String, merge: Boolean = true): Modifier =
+    this.semantics(mergeDescendants = merge) { role = Role.Button; contentDescription = label }
+
 @Composable
 fun KeptBadge() {
     Surface(color = KeptGreen, shape = RoundedCornerShape(6.dp)) {
@@ -398,9 +408,10 @@ fun KeptBadge() {
 @Composable
 fun AccountPill(name: String, onClick: () -> Unit) {
     Row(
-        Modifier.clip(RoundedCornerShape(999.dp))
+        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
+            .a11yButton("Switch account. Current account: $name")
             .clickable { onClick() }.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -513,24 +524,10 @@ class MainActivity : ComponentActivity() {
         // header, light icons on the dark-mode header (v1.30).
         enableEdgeToEdge()
         setContent { AppTheme { MessengerScreen() } }
-        // Permission dialog after first frame, never over the splash screen.
-        window.decorView.postDelayed({
-            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
-        }, 1500)
-        // Honor/MagicOS kills background apps hard: without a battery-
-        // optimization exemption the :node foreground service is stopped
-        // screen-off and messages stop arriving. Ask once per launch
-        // until granted (permission already declared in the manifest).
-        window.decorView.postDelayed({
-            try {
-                val pm = getSystemService(android.os.PowerManager::class.java)
-                if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
-                    startActivity(android.content.Intent(
-                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        android.net.Uri.parse("package:" + packageName)))
-                }
-            } catch (ignored: Throwable) {}
-        }, 3000)
+        // Notification + battery prompts live in MessengerScreen: they run
+        // only after PIN unlock, at most once a week, and a dismissal is
+        // remembered. (Before v1.41 they fired on every launch, battery
+        // jumping straight into Android Settings over the PIN screen.)
     }
     override fun onResume() { super.onResume() }
 }
@@ -892,7 +889,11 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
         val b = bmp
         if (b != null) {
             Image(
-                b.asImageBitmap(), contentDescription = "Photo",
+                b.asImageBitmap(),
+                contentDescription = "Photo" +
+                    (if (m.dir == "out") " sent by you" else if (m.senderName.isNotBlank()) " from " + m.senderName else "") +
+                    ", " + dayLabel(m.ts) + " " + timeFmt.format(Date(m.ts)) +
+                    if (m.body.isNotBlank()) ". Caption: " + m.body else "",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.padding(top = 4.dp, bottom = 4.dp).widthIn(max = 260.dp).heightIn(max = 320.dp)
                     .clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = { viewer = true }, onLongClick = onLong)
@@ -983,18 +984,23 @@ fun Composer(
                     quickReplies.forEach { reply ->
                         Surface(color = inBubble(), shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.clickable {
+                            modifier = Modifier.heightIn(min = 48.dp).a11yButton("Quick reply: $reply").clickable {
                                 onText(if (text.isBlank()) reply else text.trimEnd() + " " + reply)
                             }) {
-                            Text(reply, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 180.dp))
+                            Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center) {
+                                Text(reply, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.widthIn(max = 180.dp))
+                            }
                         }
                     }
                     Surface(color = inBubble(), shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.clickable { showQuick = true }) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        modifier = Modifier.heightIn(min = 48.dp)
+                            .a11yButton(if (quickReplies.isEmpty()) "Add quick reply" else "Quick replies")
+                            .clickable { showQuick = true }) {
+                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(4.dp))
@@ -1070,8 +1076,9 @@ fun Composer(
                             Row {
                                 row.forEach { e ->
                                     Text(e, fontSize = 24.sp, modifier = Modifier
+                                        .size(48.dp).a11yButton("Emoji $e")
                                         .clickable { onText(text + e) }
-                                        .padding(horizontal = 7.dp, vertical = 5.dp))
+                                        .wrapContentSize(Alignment.Center))
                                 }
                             }
                         }
@@ -1118,6 +1125,7 @@ fun Composer(
                     Box(
                         Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
                             .background(if (recording) Color(0xFFD32F2F) else WaGreen)
+                            .a11yButton(if (recording) "Stop and send voice message" else "Record voice message")
                             .clickable { onMic() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -1128,6 +1136,7 @@ fun Composer(
                 Box(
                     Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
                         .background(if (canSend) WaGreen else Color(0xFF9DB2B9))
+                        .a11yButton("Send message")
                         .clickable(enabled = canSend) { onSend() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1162,9 +1171,16 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
     }
     if (b != null) {
         Image(
-            b.asImageBitmap(), contentDescription = "Profile picture",
+            b.asImageBitmap(),
+            contentDescription = when {
+                openFullOnTap && avatarKey.isNotEmpty() -> "Profile picture. Tap to view full picture"
+                onClick != null -> "Profile picture of " + prettyNumber(number).ifEmpty { initials } + ". Tap to open profile"
+                else -> "Profile picture of " + prettyNumber(number).ifEmpty { initials }
+            },
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape)
+                .then(if (openFullOnTap && avatarKey.isNotEmpty() || onClick != null)
+                    Modifier.semantics { role = Role.Button } else Modifier)
                 .then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
                       else if (onClick != null && onLongClick != null) Modifier.combinedClickable(onClick = { onClick() }, onLongClick = { onLongClick() })
                       else if (onClick != null) Modifier.clickable { onClick() } else Modifier)
@@ -1174,7 +1190,11 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
         Box(
             Modifier.size(size).clip(CircleShape).background(
                 Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))
-            ).then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
+            ).then(if (openFullOnTap && avatarKey.isNotEmpty() || onClick != null)
+                    Modifier.semantics { role = Role.Button; contentDescription =
+                        if (openFullOnTap && avatarKey.isNotEmpty()) "Profile picture. Tap to view full picture"
+                        else "Open profile of " + prettyNumber(number).ifEmpty { initials } } else Modifier)
+              .then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
                   else if (onClick != null && onLongClick != null) Modifier.combinedClickable(onClick = { onClick() }, onLongClick = { onLongClick() })
                   else if (onClick != null) Modifier.clickable { onClick() } else Modifier),
             contentAlignment = Alignment.Center
@@ -1194,7 +1214,11 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
 fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () -> Unit = {}, onClick: () -> Unit) {
     val unread = c.unread > 0
     Row(
-        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong)
+        Modifier.fillMaxWidth()
+            .a11yButton("Chat with " + convTitle(c.number, c.name) +
+                (if (c.unread > 0) ", ${c.unread} unread" else "") +
+                ". " + c.body.ifBlank { c.mediaType }, merge = false)
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1430,6 +1454,23 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
             } catch (e: Exception) { status = e.message ?: "Could not load backup settings"; serverState = "not_connected" }
         }
     }
+    // Persist Worker address + backup options (+ API key when typed).
+    // Backup now / Restore call this first too: before v1.41 they only
+    // saved when a new key was typed, so changing just the Worker address
+    // and tapping Backup now silently kept using the old address.
+    suspend fun pushSettings(enabledValue: Boolean = enabled) {
+        if (workerUrl.trim().isNotEmpty() && !workerUrl.trim().startsWith("https://"))
+            throw Exception("Worker address must start with https://")
+        withContext(Dispatchers.IO) {
+            call(url, key, "POST", "/api/backup/settings", JSONObject()
+                .put("enabled", enabledValue).put("url", workerUrl.trim())
+                .put("backup_messages", backupMessages).put("backup_photos", backupPhotos)
+                .put("backup_videos", backupVideos).put("backup_contacts", backupContacts)
+                .apply { if (keyText.isNotBlank()) put("key", keyText.trim()) })
+        }
+        if (keyText.isNotBlank()) hasKey = true
+        keyText = ""
+    }
     fun saveOptions() {
         scope.launch { try { withContext(Dispatchers.IO) {
             call(url, key, "POST", "/api/backup/settings", JSONObject()
@@ -1485,7 +1526,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
         }
     }
     var settingsMenu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
+    // imePadding: keyboard must not cover the Worker/key fields or buttons.
+    Column(Modifier.fillMaxSize().imePadding()) {
         DesignHeader("Settings", accountName = accountName, onAccount = onSwitch) {
             Box {
                 IconButton(onClick = { settingsMenu = true }) {
@@ -1508,7 +1550,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().clickable { onProfile() }
+                    Row(Modifier.fillMaxWidth().a11yButton("My profile: $accountName", merge = false).clickable { onProfile() }
                         .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(48.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
                             Text(initialsOf(accountName), color = Color(0xFF002109), fontWeight = FontWeight.Bold)
@@ -1530,13 +1572,58 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                         Triple(Icons.Filled.Lock, "Privacy", onPrivacy),
                         Triple(Icons.Filled.Pin, "PIN lock", onPin)
                     ).forEach { (icon, label, act) ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { act() }
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                            .a11yButton(label).clickable { act() }
                             .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(14.dp))
                             Text(label, Modifier.weight(1f))
                             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                } else {
+                    // No account yet: still show Profile / Privacy / PIN so
+                    // the owner can find them, with an honest note instead
+                    // of hiding the rows (PIN works without an account).
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().a11yButton("No account yet. Tap to add an account")
+                            .clickable { onSwitch() }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(48.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Person, contentDescription = null, tint = Color(0xFF002109))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("No account yet", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                Text("Tap to add an account and link it by QR or pairing code",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .a11yButton("Privacy. Add an account first").clickable { onSwitch() }
+                        .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Privacy")
+                            Text("Add an account first - privacy controls are per account",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .a11yButton("PIN lock").clickable { onPin() }
+                        .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text("PIN lock", Modifier.weight(1f))
+                        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -1619,6 +1706,25 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                         }
                     }
                 }
+                if (editingCreds) {
+                    // Save sits right under the fields (was at the very
+                    // bottom of this long page, easy to miss).
+                    Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp), onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                pushSettings()
+                                if (hasKey) editingCreds = false
+                                status = if (enabled) "Saved. Accounts are setting up on the server automatically." else "Saved."
+                                refresh()
+                            } catch (e: Exception) { status = e.message ?: "Save failed" }
+                            busy = false
+                        }
+                    }) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp)); Text("Save Worker + API key", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto backup", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                     Switch(checked = enabled, onCheckedChange = { enabled = it; saveOptions() })
@@ -1658,10 +1764,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     busy = true; busyKind = "backup"
                     scope.launch {
                         try {
-                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", enabled).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos).put("backup_contacts", backupContacts))
-                            }
-                            keyText = ""
+                            pushSettings()
                             val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
                             status = if (j.optBoolean("ok"))
                                 "Backup done: ${j.optInt("pushed")} saved, ${j.optInt("pulled")} restored" + if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
@@ -1737,7 +1840,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                                 tint = if (serverState == "connected") MaterialTheme.colorScheme.primary
                                        else MaterialTheme.colorScheme.error
                             )
-                            IconButton(onClick = { refresh() }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { refresh() }) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Check backup status",
                                     modifier = Modifier.size(18.dp))
                             }
@@ -1773,7 +1876,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 )
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onUpdate() }
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                    .a11yButton("Check for update").clickable { onUpdate() }
                     .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.SystemUpdate, contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
@@ -1784,36 +1888,10 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("Runs on this phone — no computer needed",
+                Text("Runs on this phone — no computer needed. Needs a 64-bit (arm64) Android phone; very old 32-bit phones cannot install MultiWA.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("MultiWA · by rajeshshop.in",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (editingCreds) {
-                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp), onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            if (!workerUrl.trim().startsWith("https://")) throw Exception("Worker address must start with https://")
-                            withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings",
-                                    JSONObject().put("enabled", enabled).put("url", workerUrl.trim())
-                                        .put("backup_messages", backupMessages).put("backup_photos", backupPhotos)
-                                        .put("backup_videos", backupVideos).put("backup_contacts", backupContacts)
-                                        .apply { if (keyText.isNotBlank()) put("key", keyText.trim()) })
-                            }
-                            if (keyText.isNotBlank()) hasKey = true
-                            keyText = ""
-                            if (hasKey) editingCreds = false
-                            status = if (enabled) "Saved. Accounts are setting up on the server automatically." else "Saved."
-                            refresh()
-                        } catch (e: Exception) { status = e.message ?: "Save failed" }
-                        busy = false
-                    }
-                }) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp)); Text("Save Worker + API key", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
     }
     restorePasswordFor?.let { uri ->
@@ -1864,10 +1942,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     confirmRestore = false; busy = true; busyKind = "restore"
                     scope.launch {
                         try {
-                            if (keyText.isNotBlank()) withContext(Dispatchers.IO) {
-                                call(url, key, "POST", "/api/backup/settings", JSONObject().put("key", keyText.trim()).put("enabled", true).put("url", workerUrl.trim()).put("backup_messages", backupMessages).put("backup_photos", backupPhotos).put("backup_videos", backupVideos).put("backup_contacts", backupContacts))
-                            }
-                            keyText = ""; enabled = true
+                            pushSettings(enabledValue = true)
+                            enabled = true
                             val j = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/backup/sync", JSONObject())) }
                             status = if (j.optBoolean("ok")) "Restore complete: ${j.optInt("pulled")} restored" +
                                 if (j.optInt("sessions_restored") > 0) ", account login restored" else ""
@@ -1901,8 +1977,9 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
             listOf("QR code", "Pairing code").forEachIndexed { i, label ->
                 val sel = mode == i
                 Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(999.dp))
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp))
                         .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .a11yButton(label + if (sel) ", selected" else "")
                         .clickable { mode = i }.padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -2037,7 +2114,7 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
 @Composable
 fun AccountManager(
     accounts: List<Acc>, selected: Int,
-    onSelect: (Int) -> Unit, onAdd: (String) -> Unit, onRename: (Int, String) -> Unit,
+    onSelect: (Int) -> Unit, onAdd: suspend (String) -> Int, onRename: (Int, String) -> Unit,
     onToggle: (Int, String, Boolean) -> Unit,
     onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onProfile: (Int) -> Unit, onClose: () -> Unit,
     onPairing: suspend (Int, String) -> String, onRestore: () -> Unit = {}
@@ -2045,6 +2122,12 @@ fun AccountManager(
     var adding by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var addedName by remember { mutableStateOf("") }
+    // The NEW account is tracked by id, never by name: a same-named old
+    // account used to be shown (its QR/state) as if it were the new one,
+    // and a failed create spun "Creating account…" forever.
+    var addedId by remember { mutableStateOf<Int?>(null) }
+    var addError by remember { mutableStateOf("") }
+    val addScope = rememberCoroutineScope()
     var renaming by remember { mutableStateOf<Acc?>(null) }
     var renameText by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<Acc?>(null) }
@@ -2061,7 +2144,7 @@ fun AccountManager(
             // ---- Add account screen (design) ----
             Column(Modifier.fillMaxSize().imePadding()) {
                 DesignHeader("Add account", accountName = cur?.name ?: "", onAccount = { adding = false },
-                    onBack = { adding = false; newName = ""; addedName = "" })
+                    onBack = { adding = false; newName = ""; addedName = ""; addedId = null; addError = "" })
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp)) {
                     val nameFocus = remember { FocusRequester() }
                     LaunchedEffect(Unit) { if (addedName.isEmpty()) try { nameFocus.requestFocus() } catch (e: Exception) { } }
@@ -2076,11 +2159,27 @@ fun AccountManager(
                         modifier = Modifier.fillMaxWidth().focusRequester(nameFocus)
                     )
                     if (addedName.isEmpty()) {
+                        val dup = accounts.firstOrNull {
+                            it.name.equals(newName.trim(), ignoreCase = true) && newName.isNotBlank()
+                        }
+                        if (dup != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("An account named \"${dup.name}\" already exists. This creates a separate new account with the same name.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
+                        }
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = {
                                 val nm = newName.trim().ifEmpty { "MultiWA " + (accounts.size + 1) }
-                                addedName = nm; onAdd(nm)
+                                addedName = nm; addedId = null; addError = ""
+                                addScope.launch {
+                                    try { addedId = onAdd(nm) }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) {
+                                        addError = e.message ?: "Could not add the account"
+                                    }
+                                }
                             },
                             modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))
@@ -2090,18 +2189,47 @@ fun AccountManager(
                             Text("Add account", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                         }
                     } else {
-                        val acc = accounts.lastOrNull { it.name == addedName }
+                        val acc = accounts.find { it.id == addedId }
+                        // Never spin forever: if the new account does not
+                        // appear in 30s, say so and offer a way out.
+                        LaunchedEffect(addedName, addedId, addError) {
+                            if (addedId == null && addError.isEmpty()) {
+                                delay(30000)
+                                if (addedId == null && addError.isEmpty())
+                                    addError = "The account did not appear. Check the account list first - it may already be created - then try again."
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
-                        if (acc == null) {
+                        if (acc == null && addError.isNotEmpty()) {
+                            Text("Could not add the account: $addError",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { addedName = ""; addedId = null; addError = "" },
+                                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp)); Text("Try again", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(onClick = { adding = false; addedName = ""; addedId = null; addError = "" },
+                                modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp)) {
+                                Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp)); Text("See accounts", maxLines = 1, softWrap = false)
+                            }
+                        } else if (acc == null) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Text("Creating account…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         } else {
+                            Text("New account: ${acc.name} - link it below. This is separate from any older account with the same name.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                             LinkSection(acc, onPairing)
                             if (acc.state == "online") {
-                                Button(onClick = { adding = false; newName = ""; addedName = ""; onClose() },
+                                Button(onClick = { adding = false; newName = ""; addedName = ""; addedId = null; addError = ""; onClose() },
                                     modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(999.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
                                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Done", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
@@ -2125,7 +2253,7 @@ fun AccountManager(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Button(onClick = { adding = true; newName = ""; addedName = "" },
+                        Button(onClick = { adding = true; newName = ""; addedName = ""; addedId = null; addError = "" },
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2210,16 +2338,16 @@ fun AccountManager(
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         UnreadBadge(a.unread)
-                                        IconButton(onClick = { renaming = a; renameText = a.name }, modifier = Modifier.size(36.dp)) {
+                                        IconButton(onClick = { renaming = a; renameText = a.name }) {
                                             Icon(Icons.Filled.Edit, contentDescription = "Rename ${a.name}",
                                                 modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        IconButton(onClick = { confirmDelete = a }, modifier = Modifier.size(36.dp)) {
+                                        IconButton(onClick = { confirmDelete = a }) {
                                             Icon(Icons.Filled.Delete, contentDescription = "Delete ${a.name}",
                                                 modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         Box {
-                                            IconButton(onClick = { menuFor = a.id }, modifier = Modifier.size(36.dp)) {
+                                            IconButton(onClick = { menuFor = a.id }) {
                                                 Icon(Icons.Filled.MoreVert, contentDescription = "Account options",
                                                     modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
@@ -2255,7 +2383,7 @@ fun AccountManager(
                     }
                 }
                 GreenFab(Icons.Filled.PersonAdd, "Add account",
-                    onClick = { adding = true; newName = ""; addedName = "" },
+                    onClick = { adding = true; newName = ""; addedName = ""; addedId = null; addError = "" },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding())
             }
         }
@@ -2450,6 +2578,38 @@ fun MessengerScreen() {
             chatToDelete = null; msgToDelete = null; msgToRevoke = null
             actionMsg = null; forwardMsg = null; promptKind = ""; tool = ""
             attachMenu = false; menuOpen = false; listMenu = false
+        }
+    }
+
+    // Permission prompts (item 28): only AFTER PIN unlock, at most once a
+    // week each, dismissal remembered in prefs. Before v1.41 the
+    // notification permission was requested on every launch and the
+    // battery screen opened by itself 3s after every launch - over the
+    // PIN screen. Settings keeps permanent buttons for both.
+    var showBatteryPrompt by remember { mutableStateOf(false) }
+    val notifPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(locked) {
+        if (locked) { showBatteryPrompt = false; return@LaunchedEffect }
+        delay(1500)
+        if (locked) return@LaunchedEffect
+        val weekMs = 7L * 24 * 3600 * 1000
+        val nowMs = System.currentTimeMillis()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            nowMs - prefs.getLong("perm_notif_asked_at", 0) > weekMs) {
+            prefs.edit().putLong("perm_notif_asked_at", nowMs).apply()
+            try { notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } catch (e: Exception) { }
+            return@LaunchedEffect // battery prompt waits for a later launch
+        }
+        val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(ctx.packageName) &&
+            nowMs - prefs.getLong("perm_battery_asked_at", 0) > weekMs) {
+            // Record at show time: dismissing (or killing the app) still
+            // counts as asked, so it cannot nag on the next launch.
+            prefs.edit().putLong("perm_battery_asked_at", nowMs).apply()
+            showBatteryPrompt = true
         }
     }
 
@@ -2805,7 +2965,9 @@ fun MessengerScreen() {
                         onClick = { if (isGroup(openNumber!!)) showGroupInfo = true
                             else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) })
                     Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f).clickable {
+                    Column(Modifier.weight(1f)
+                        .a11yButton(if (isGroup(openNumber!!)) "Group info" else "Contact info")
+                        .clickable {
                         if (isGroup(openNumber!!)) showGroupInfo = true else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar)
                     }) {
                         Text(convTitle(openNumber!!, threadName), color = topBarText(),
@@ -3551,13 +3713,10 @@ fun MessengerScreen() {
                 sel = id; prefs.edit().putInt("sel", id).apply(); showAccounts = false
             },
             onAdd = { name ->
-                scope.launch {
-                    try {
-                        val r = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/accounts", JSONObject().put("name", name))) }
-                        resetForAccountSwitch()
-                        sel = r.getInt("id"); prefs.edit().putInt("sel", sel).apply(); tick++
-                    } catch (e: Exception) { error = e.message ?: "Could not add account" }
-                }
+                val r = withContext(Dispatchers.IO) { JSONObject(call(url, key, "POST", "/api/accounts", JSONObject().put("name", name))) }
+                resetForAccountSwitch()
+                sel = r.getInt("id"); prefs.edit().putInt("sel", sel).apply(); tick++
+                sel
             },
             onRename = { id, name ->
                 scope.launch {
@@ -3824,6 +3983,28 @@ fun MessengerScreen() {
                 }) { Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { msgToDelete = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
+        )
+    }
+
+    if (showBatteryPrompt && !locked) {
+        AlertDialog(
+            onDismissRequest = { showBatteryPrompt = false },
+            icon = { Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Allow background running?") },
+            text = { Text("Without this, Android stops MultiWA in the background and messages arrive late. Tap Allow, then choose Allow / Unrestricted on the next screen. You can also do this anytime in Settings -> Background running.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBatteryPrompt = false
+                    try {
+                        ctx.startActivity(android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:" + ctx.packageName)))
+                    } catch (ignored: Throwable) { }
+                }) { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Allow") }
+            },
+            dismissButton = { TextButton(onClick = { showBatteryPrompt = false }) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp)); Text("Not now") } }
         )
     }
 

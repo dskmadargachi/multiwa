@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
@@ -94,6 +95,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -401,7 +403,10 @@ fun PollDialog(onSend: (String, List<String>, Boolean) -> Unit, onClose: () -> U
         icon = { Icon(Icons.Filled.Poll, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("Create a poll") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Scrollable: 12 options overflowed the dialog with no way to
+            // reach the lower fields or the Send button.
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).imePadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(question, { question = it }, label = { Text("Question") }, modifier = Modifier.fillMaxWidth())
                 options.forEachIndexed { i, o ->
                     OutlinedTextField(o, { options[i] = it }, label = { Text("Option ${i + 1}") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -440,7 +445,7 @@ fun NewGroupDialog(url: String, key: String, sel: Int, accountName: String = "",
         filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) || it.number.contains(filter.trim())
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().imePadding()) {
             Column(Modifier.fillMaxSize()) {
                 DesignHeader("New Group", subtitle = "${all.size} of 1024 selected",
                     accountName = accountName, onAccount = onAccount, onBack = onClose)
@@ -833,6 +838,8 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var about by remember { mutableStateOf("") }
     var number by remember { mutableStateOf("") }
+    var avatarKey by remember { mutableStateOf("") }
+    var pickedPreview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
@@ -841,7 +848,8 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
     LaunchedEffect(account) {
         try {
             val r = runCommand(url, key, account, "profile_get")
-            name = r.optString("name", ""); about = r.optString("about", ""); number = r.optString("number", "")
+            name = r.optString("name", "").take(25); about = r.optString("about", "").take(139)
+            number = r.optString("number", ""); avatarKey = r.optString("avatar", "")
             loaded = true
         } catch (e: CancellationException) {
             throw e
@@ -866,6 +874,7 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
                 busy = true; err = ""; msg = ""
                 try {
                     val bytes = readUriCapped(ctx, uri, 5L * 1024 * 1024)
+                    pickedPreview = decodeScaled(bytes, 320)
                     val mkey = withContext(Dispatchers.IO) { uploadBytes(url, key, "profile.jpg", ctx.contentResolver.getType(uri) ?: "image/jpeg", bytes) }
                     runCommand(url, key, account, "profile_picture", JSONObject().put("media_key", mkey))
                     msg = "Profile picture updated."
@@ -884,13 +893,38 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
         icon = { Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         title = { Text("My profile") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).imePadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!loaded && err.isEmpty()) Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (number.isNotBlank()) Text("Phone number: +$number", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(name, { name = it }, label = { Text("Name (max 25)") }, singleLine = true, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())
+                // Current profile picture preview (picked photo previews
+                // immediately, before WhatsApp confirms the change).
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val prev = pickedPreview
+                    if (prev != null) {
+                        androidx.compose.foundation.Image(prev.asImageBitmap(),
+                            contentDescription = "New profile picture preview",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.size(72.dp).clip(CircleShape))
+                    } else if (number.isNotBlank()) {
+                        Avatar(number, avatarKey, url, key, size = 72.dp,
+                            initials = initialsOf(name.ifBlank { number }))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(name.ifBlank { "My profile" }, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (number.isNotBlank()) Text("Phone number: +$number",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                OutlinedTextField(name, { name = it.take(25) }, label = { Text("Name") }, singleLine = true,
+                    enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("${name.length}/25") })
                 Row { TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = { save("profile_name", JSONObject().put("name", name), "Name updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save name") } }
-                OutlinedTextField(about, { about = it }, label = { Text("About") }, enabled = loaded && !busy, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(about, { about = it.take(139) }, label = { Text("About") },
+                    enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("${about.length}/139") })
                 Row { TextButton(enabled = loaded && !busy, onClick = { save("profile_status", JSONObject().put("text", about), "About updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save about") } }
                 TextButton(enabled = loaded && !busy, onClick = { try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } catch (e: Exception) { err = "Photo picker could not open." } }) { Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change profile picture") }
                 if (busy) Text("Working...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

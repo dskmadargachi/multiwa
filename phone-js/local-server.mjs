@@ -61,7 +61,13 @@ function save() {
   saveTimer = setTimeout(() => {
     try {
       lastSaveWrite = Date.now()
-      fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE)
+      // QR strings and pairing codes are NEVER written to disk: they live
+      // in memory only and expire in minutes. (Before v1.41 a QR/pairing
+      // code sat in db.json until something overwrote it.)
+      const snapshot = { ...db,
+        accounts: db.accounts.map((a) => ({ ...a, qr: null })),
+        commands: db.commands.map((c) => c.kind === 'pairing_code' ? { ...c, result: null, payload: {} } : c) }
+      fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(snapshot)); fs.renameSync(DB_FILE + '.tmp', DB_FILE)
       if (Date.now() - lastBak > 60000) { lastBak = Date.now(); fs.copyFileSync(DB_FILE, DB_FILE + '.bak') }
     } catch (e) { console.log('db save error:', e.message) }
   }, wait)
@@ -84,6 +90,9 @@ const isTombstoned = (uid, waId, accUid) => db.tombstones.some((t) =>
   (uid && t.uid === uid) || (waId && t.wa_id === waId && (!accUid || !t.account_uid || t.account_uid === accUid)))
 const nextId = (t) => (db.seq[t] = (db.seq[t] || 0) + 1)
 for (const a of db.accounts) if (!/^[0-9a-f-]{36}$/i.test(a.uuid || '')) a.uuid = newAccountUuid()
+// Wipe any QR / pairing code an older version left in db.json.
+for (const a of db.accounts) a.qr = null
+for (const c of db.commands || []) if (c.kind === 'pairing_code') { c.result = null; c.payload = {} }
 if (db.accounts.length) save() // persist any orphan recovery above
 
 // Per-install random local secret: the old fixed 'local-app'/'local-relay'
