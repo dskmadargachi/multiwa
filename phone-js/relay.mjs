@@ -282,7 +282,7 @@ async function startSession(id, name, opts = {}) {
   if (opts.hideDoubleTick !== undefined) s.hideDoubleTick = !!opts.hideDoubleTick
   if (s.paused) { s.status = 'paused'; return } // restore in progress: do not touch auth folder
   if (s.starting) return
-  s.starting = true; s.status = 'connecting'; s.error = ''
+  s.starting = true; s.status = 'connecting'; s.error = ''; s.connectingSince = Date.now()
   if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
   if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
   // End the previous socket first: two live sockets for one account fight
@@ -383,7 +383,7 @@ async function startSession(id, name, opts = {}) {
       const code = lastDisconnect?.error?.output?.statusCode
       const detail = 'code ' + code + (lastDisconnect?.error?.message ? ': ' + lastDisconnect.error.message : '')
       console.log(`[${id}] connection closed - ${detail}`)
-      s.status = 'connecting'; s.qr = null; s.error = detail
+      s.status = 'connecting'; s.qr = null; s.error = detail; s.connectingSince = Date.now()
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
       if (s.stopped) { s.status = 'offline'; return }
       if (code === DisconnectReason.loggedOut) {
@@ -958,6 +958,21 @@ const sendQueues = new Map() // account -> ordered job queue
 
 while (true) {
   try {
+    // Connecting watchdog: a half-open socket can sit in 'connecting'
+    // forever with no connection.update (screen-off freeze, network
+    // switch). After 90s, end it and reconnect - the saved session
+    // re-links itself, no QR needed. QR state is left alone (waiting
+    // for the owner to scan is not stuck).
+    for (const [id, s] of sessions) {
+      if (s.status === 'connecting' && s.sock && !s.reconnectTimer && !s.stopped &&
+          s.connectingSince && Date.now() - s.connectingSince > 90000) {
+        console.log(`[${id}] connecting for over 90s with no answer - restarting socket`)
+        s.error = 'Connection timed out'
+        const old = s.sock; s.sock = null
+        try { old.end(undefined) } catch {}
+        scheduleReconnect(id, s, undefined)
+      }
+    }
     const states = {}
     for (const [id, s] of sessions) states[id] = { status: s.status, qr: s.status === 'qr' ? s.qr : null, error: s.error || '', me: s.sock?.user?.id || null }
 

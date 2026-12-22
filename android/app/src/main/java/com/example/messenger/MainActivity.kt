@@ -168,7 +168,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.Calendar
 
-data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true)
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true, val linked: Boolean = false)
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
@@ -481,13 +481,18 @@ class MainActivity : ComponentActivity() {
 
 // ---------- pieces ----------
 @Composable
-fun Notice(text: String) {
+fun Notice(text: String, topInset: Boolean = false, onClick: (() -> Unit)? = null) {
     val dark = isSystemInDarkTheme()
     Surface(
         color = if (dark) Color(0xFF2A2415) else Color(0xFFFFF4D6),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, if (dark) Color(0xFF5A4A1F) else Color(0xFFF0D48A)),
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()
+        // Settings tab has no Scaffold topBar (its own DesignHeader sits
+        // below this banner), so without the status-bar inset the banner
+        // slid under the clock/status icons.
+        modifier = Modifier.then(if (topInset) Modifier.statusBarsPadding() else Modifier)
+            .padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -1765,7 +1770,7 @@ fun LinkSection(a: Acc, onPairing: suspend (Int, String) -> String) {
                 } else {
                     CircularProgressIndicator(Modifier.size(28.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Connecting to WhatsApp… QR coming. Or use Pairing code.",
+                    Text(if (a.linked) "Reconnecting… your link is saved, no QR needed." else "Connecting to WhatsApp… QR coming. Or use Pairing code.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(16.dp))
@@ -2252,7 +2257,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 val newAccounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true)) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true), it.optBoolean("linked", false)) }
                 }.distinctBy { it.id }
                 if (newAccounts != accounts) accounts = newAccounts
                 if (accounts.none { it.id == sel }) {
@@ -2651,10 +2656,20 @@ fun MessengerScreen() {
                     (it.mediaType.isEmpty() && it.body.contains(query, ignoreCase = true))
             }).filter { if (archivedOpen) it.archived else !it.archived }
                 .sortedWith(compareByDescending<Conv> { it.pinned }.thenByDescending { it.ts })
+            val bannerTopInset = !inThread && tab == 2
             when (cur?.state) {
-                "qr" -> Notice("This account needs linking. Tap the account name at the top, then Link, and scan the QR code.")
-                "connecting" -> Notice("Connecting to WhatsApp… QR code is coming. Tap the account name at the top to see it.")
-                "offline" -> Notice("This account is offline. Messages wait in the queue until the relay is running.")
+                "qr" -> Notice(
+                    (if (cur.error.isNotEmpty()) cur.error + " " else "") +
+                        "Tap here to scan the QR code or use phone-number login.",
+                    topInset = bannerTopInset) { showAccounts = true }
+                "connecting" -> Notice(
+                    if (cur.linked)
+                        "Reconnecting to WhatsApp… your link is saved, no QR code needed." +
+                            if (cur.error.isNotEmpty()) " (" + cur.error + ")" else ""
+                    else "Linking… QR code is coming. Tap here to see it.",
+                    topInset = bannerTopInset) { showAccounts = true }
+                "offline" -> Notice("This account is offline. Messages wait in the queue until the relay is running.",
+                    topInset = bannerTopInset)
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {

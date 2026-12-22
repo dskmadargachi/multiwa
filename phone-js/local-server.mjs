@@ -143,7 +143,7 @@ async function handle(req, res, url, raw) {
     return json({ accounts: db.accounts.slice().sort((a, b) => a.id - b.id).map((a) => {
       const state = a.relay_seen && now - a.relay_seen < LIVE_MS ? a.status : 'offline'
       const meId = localCreds(a)?.me?.id || a.last_me_id || ''
-      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '',
+      return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', linked: localLinked(a),
         number: String(meId).split('@')[0].split(':')[0].replace(/\D/g, ''),
         unread: db.messages.filter((m) => m.account_id === a.id && m.direction === 'in' && !m.read_at && m.number !== 'status').length,
         hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online,
