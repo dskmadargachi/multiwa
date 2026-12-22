@@ -38,7 +38,7 @@ fun ChatOptionsSheet(c: Conv, onPin: () -> Unit, onArchive: () -> Unit,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(12.dp))
             @Composable
-            fun Row(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+            fun OptionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
                     danger: Boolean = false, act: () -> Unit) {
                 Row(Modifier.fillMaxWidth().clickable { act() }.padding(vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -49,10 +49,10 @@ fun ChatOptionsSheet(c: Conv, onPin: () -> Unit, onArchive: () -> Unit,
                         color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                 }
             }
-            Row(Icons.Filled.PushPin, if (c.pinned) "Unpin chat" else "Pin chat") { onPin() }
-            Row(Icons.Filled.Archive, if (c.archived) "Unarchive chat" else "Archive chat") { onArchive() }
-            Row(Icons.Filled.VisibilityOff, if (c.muted) "Unmute notifications" else "Mute notifications") { onMute() }
-            Row(Icons.Filled.Delete, "Delete chat", danger = true) { onDelete() }
+            OptionRow(Icons.Filled.PushPin, if (c.pinned) "Unpin chat" else "Pin chat") { onPin() }
+            OptionRow(Icons.Filled.Archive, if (c.archived) "Unarchive chat" else "Archive chat") { onArchive() }
+            OptionRow(Icons.Filled.VisibilityOff, if (c.muted) "Unmute notifications" else "Mute notifications") { onMute() }
+            OptionRow(Icons.Filled.Delete, "Delete chat", danger = true) { onDelete() }
         }
     }
 }
@@ -60,7 +60,7 @@ fun ChatOptionsSheet(c: Conv, onPin: () -> Unit, onArchive: () -> Unit,
 @Composable
 fun StarredScreen(url: String, key: String, account: Int, accountName: String,
     onAccount: () -> Unit, onBack: () -> Unit, onOpen: (Msg) -> Unit) {
-    var items by remember(account) { mutableStateOf<List<Pair<Msg, String>>?>(null) }
+    var starred by remember(account) { mutableStateOf<List<Pair<Msg, String>>?>(null) }
     var err by remember { mutableStateOf("") }
     LaunchedEffect(account) {
         try {
@@ -68,16 +68,16 @@ fun StarredScreen(url: String, key: String, account: Int, accountName: String,
                 JSONObject(call(url, key, "GET", "/api/starred?account=$account"))
             }
             val a = j.optJSONArray("messages") ?: JSONArray()
-            items = List(a.length()) { i ->
+            starred = List(a.length()) { i ->
                 val o = a.getJSONObject(i); parseMsg(o) to o.optString("chat_name", "")
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { err = e.message ?: "Could not load starred messages"; items = emptyList() }
+        catch (e: Exception) { err = e.message ?: "Could not load starred messages"; starred = emptyList() }
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             DesignHeader("Starred messages", accountName = accountName, onAccount = onAccount, onBack = onBack)
-            val list = items
+            val list = starred
             when {
                 list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = WaGreen)
