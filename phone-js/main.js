@@ -3,6 +3,11 @@
  * dynamic ESM import after tmpdir/crypto patches). Multi-account Baileys
  * + local API server inside embedded Node 18.20.4. No external server. */
 const fs = require('fs'); const path = require('path');
+// v1.44: owner Log showed WhatsApp connects dying on IPv6 ETIMEDOUT
+// (408) while IPv4 worked. Prefer IPv4 and race families so a broken
+// IPv6 route on the phone network cannot stall every reconnect.
+try { require('dns').setDefaultResultOrder('ipv4first'); } catch {}
+try { require('net').setDefaultAutoSelectFamily(true); } catch {}
 const CONFIG_PATH = process.argv[2] || path.join(__dirname, 'config.json');
 const DIR = path.dirname(path.resolve(CONFIG_PATH)); // filesDir/node-bridge
 const DATA = process.env.DATA_DIR || path.join(DIR, 'wa-data');

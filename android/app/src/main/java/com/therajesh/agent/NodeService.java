@@ -187,7 +187,7 @@ public class NodeService extends Service {
       java.net.HttpURLConnection c = null;
       try {
         c = (java.net.HttpURLConnection) new java.net.URL("http://127.0.0.1:18765/").openConnection();
-        c.setConnectTimeout(3000); c.setReadTimeout(3000);
+        c.setConnectTimeout(3000); c.setReadTimeout(8000); // v1.44: 3s read timeout flagged a busy-but-alive Node (backup/history sync) as hung
         ok = c.getResponseCode() == 200;
       } catch (Exception ignored) {
       } finally { if (c != null) c.disconnect(); }

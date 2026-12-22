@@ -66,12 +66,16 @@ const toJid = (num) => {
   return `${n}@s.whatsapp.net`
 }
 
-async function relay(path, body = {}) {
+async function relay(path, body = {}, retried = false) {
   let r
   try {
     r = await fetch(WORKER_URL + path, {
       method: 'POST',
-      headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/json' },
+      // v1.44: undici pooled a keep-alive socket the local server had
+      // already closed -> repeated ECONNRESET/UND_ERR_SOCKET sync errors
+      // in the owner Log. One short local call every 3s does not need
+      // pooling; a fresh socket cannot be stale.
+      headers: { 'x-api-key': RELAY_KEY, 'content-type': 'application/json', connection: 'close' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(15000),
     })
@@ -81,6 +85,14 @@ async function relay(path, body = {}) {
     // means the event loop was blocked (timeout) or the server died
     // (ECONNREFUSED) - say which.
     const cause = e?.cause?.code || e?.cause?.message || ''
+    // The 3s sync is a lease heartbeat: retrying it once after a reset
+    // is safe (server dedupes jobs) and stops one stale socket from
+    // looking like a dead local server in the Log.
+    if (!retried && path === '/api/relay/sync' &&
+        ['ECONNRESET', 'UND_ERR_SOCKET', 'EPIPE'].includes(cause)) {
+      await sleep(300)
+      return relay(path, body, true)
+    }
     const msg = e?.name === 'TimeoutError' ? 'local server timed out (event loop busy?)'
       : (e?.message || String(e))
     throw new Error(cause && !msg.includes(cause) ? `${msg} (${cause})` : msg)
@@ -438,7 +450,8 @@ function reconnectDelay(s, code) {
   // again is exactly the churn that earns restrictions; start at 15s
   // and grow to 5 minutes. Messages are not lost meanwhile: WhatsApp
   // re-delivers offline messages on the next connect.
-  if (code === 428) return jitter(Math.min(5 * 60 * 1000, 15000 * 2 ** att))
+  if (code === 428) return jitter(Math.min(5 * 60 * 1000, 30000 * 2 ** att))
+  if (code === 408) return jitter(Math.min(3 * 60 * 1000, 10000 * 2 ** att))
   return jitter(Math.min(2 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
 }
 function scheduleReconnect(id, s, code, opts = {}) {
@@ -539,7 +552,8 @@ async function startSession(id, name, opts = {}) {
       : (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
     getMessage: async (key) => recentMessages.get(key?.id),
     markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
-    printQRInTerminal: false, syncFullHistory: true, // full history = full contacts sync (append age cap protects the DB) generateHighQualityLinkPreview: false,
+    printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
+    generateHighQualityLinkPreview: false,
     connectTimeoutMs: 60000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock
@@ -590,7 +604,7 @@ async function startSession(id, name, opts = {}) {
       }
     }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; s.qrCount = 0; s.consecutive428 = 0; s.loggingOut = false
+      s.status = 'online'; s.qr = null; s.qrCount = 0; s.loggingOut = false // consecutive428 resets only after a stable >5min connection (below), not on a flap-open
       s.meId = sock.user?.id || s.meId || ''
       s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
       // Restored session: upload a fresh batch of pre-keys so peers never
@@ -636,6 +650,7 @@ async function startSession(id, name, opts = {}) {
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
+      s.lastCloseCode = code; s.lastCloseAt = Date.now()
       const detail = 'code ' + code + (lastDisconnect?.error?.message ? ': ' + lastDisconnect.error.message : '')
       logOnce(`close-${id}-${code}`, `[${id}] connection closed - ${detail}`, 120000)
       // Drop the dead socket reference: leaving it set made the
@@ -654,7 +669,7 @@ async function startSession(id, name, opts = {}) {
       // showed "attempt 1" forever and reconnects never slowed down
       // (428 churn, battery, restriction risk). A 1-5 min connection
       // only earns one step back.
-      if (s.onlineSince && Date.now() - s.onlineSince > 5 * 60000) s.attempts = 0
+      if (s.onlineSince && Date.now() - s.onlineSince > 5 * 60000) { s.attempts = 0; s.consecutive428 = 0 }
       else if (s.onlineSince && Date.now() - s.onlineSince > 60000)
         s.attempts = Math.max(0, (s.attempts || 0) - 1)
       s.onlineSince = 0
@@ -1464,8 +1479,17 @@ while (true) {
             if (Date.now() - (s.lastNetworkForceAt || 0) < 90000) continue
             if (s.reconnectTimer && (s.reconnectAt || 0) - Date.now() < 20000) continue
             s.lastNetworkForceAt = Date.now()
-            console.log(`[${id}] network back - reconnecting now`)
-            scheduleReconnect(id, s, DisconnectReason.restartRequired, { force: true })
+            // v1.44: network-back used restartRequired (800ms), bypassing
+            // the 428/408 backoff entirely - Log showed reconnect in 1s
+            // right after a termination. Respect the last close code:
+            // after 428/408 wait at least 30s/15s from that close.
+            const floor = s.lastCloseCode === 428 ? 30000 : s.lastCloseCode === 408 ? 15000 : 0
+            const waited = Date.now() - (s.lastCloseAt || 0)
+            if (floor && waited < floor) {
+              s.forceDelay = floor - waited
+              console.log(`[${id}] network back - reconnecting in ${Math.round(s.forceDelay / 1000)}s (respecting ${s.lastCloseCode} backoff)`)
+            } else console.log(`[${id}] network back - reconnecting now`)
+            scheduleReconnect(id, s, s.lastCloseCode || DisconnectReason.restartRequired, { force: true })
           }
         }
       }

@@ -266,6 +266,32 @@ fun callBytes(base: String, key: String, path: String): ByteArray {
     }
 }
 
+/** v1.44: media download with real progress (owner: click showed blank/black
+ * until loaded). Streams chunk by chunk and reports 0-100% from
+ * Content-Length; -1 when the server gives no length. */
+fun callBytesProgress(base: String, key: String, path: String, onProgress: (Int) -> Unit): ByteArray {
+    val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
+    c.connectTimeout = 15000; c.readTimeout = 60000
+    c.setRequestProperty("x-api-key", key)
+    if (c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}")
+    val total = c.contentLengthLong
+    val cap = 30 * 1024 * 1024
+    return c.inputStream.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var lastPct = -2
+        while (true) {
+            val n = input.read(buf); if (n < 0) break
+            if (out.size() + n > cap) throw Exception("File too large (max 30 MB)")
+            out.write(buf, 0, n)
+            val pct = if (total > 0) ((out.size() * 100L) / total).toInt().coerceIn(0, 100) else -1
+            if (pct != lastPct) { lastPct = pct; onProgress(pct) }
+        }
+        onProgress(100)
+        out.toByteArray()
+    }
+}
+
 /** Read a picked file with the size checked BEFORE loading it into RAM. */
 fun readUriCapped(ctx: Context, uri: Uri, maxBytes: Long): ByteArray {
     val size = try {

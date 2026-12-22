@@ -9,6 +9,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -115,7 +118,8 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     val scope = rememberCoroutineScope()
     var items by remember(account) { mutableStateOf(listOf<StatusItem>()) }
     var error by remember { mutableStateOf("") }
-    var viewing by remember { mutableStateOf<List<StatusItem>?>(null) }
+    var viewing by remember { mutableStateOf<List<List<StatusItem>>?>(null) }
+    var viewingStart by remember { mutableIntStateOf(0) }
     var posting by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
 
@@ -159,7 +163,11 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     val recent = others.filter { !isViewed(it) }
     val viewed = others.filter { isViewed(it) }
     fun openStatus(list: List<StatusItem>) {
-        viewing = list
+        // v1.44: viewer gets ALL contact groups (recent then viewed) so
+        // swipe / auto-advance moves to the NEXT CONTACT, WhatsApp-style.
+        val groups = recent + viewed
+        viewingStart = groups.indexOf(list).coerceAtLeast(0)
+        viewing = groups.ifEmpty { listOf(list) }
         if (!list.first().mine) {
             val prefs = ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
@@ -174,7 +182,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Row(
-                    Modifier.fillMaxWidth().clickable { if (mine.isNotEmpty()) viewing = mine else posting = true }
+                    Modifier.fillMaxWidth().clickable { if (mine.isNotEmpty()) { viewingStart = 0; viewing = listOf(mine) } else posting = true }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -270,9 +278,9 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
             }
         }
     }
-    viewing?.let { list ->
-        StatusViewerDialog(list, url, key, account,
-            onDelete = if (list.first().mine) deleteStatus else null, onClose = { viewing = null },
+    viewing?.let { groups ->
+        StatusViewerDialog(groups, viewingStart, url, key, account,
+            onDelete = if (groups.firstOrNull()?.firstOrNull()?.mine == true) deleteStatus else null, onClose = { viewing = null },
             onProfile = { num, name, av -> viewing = null; onProfile(num, name, av) })
     }
     if (posting) PostStatusDialog(url, key, account, onDone = { posting = false; tick++ }, onClose = { posting = false })
@@ -312,12 +320,25 @@ private fun StatusRow(list: List<StatusItem>, url: String, key: String, viewed: 
 // ------------------------------------------------------------------ viewer (story style)
 
 @Composable
-fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account: Int = 0, onDelete: ((StatusItem) -> Unit)?, onClose: () -> Unit,
+fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url: String, key: String, account: Int = 0, onDelete: ((StatusItem) -> Unit)?, onClose: () -> Unit,
     onProfile: (String, String, String) -> Unit = { _, _, _ -> }) {
-    var index by remember { mutableIntStateOf(0) }
+    var groupIndex by remember { mutableIntStateOf(startGroup.coerceIn(0, (groups.size - 1).coerceAtLeast(0))) }
+    val list = groups[groupIndex.coerceIn(0, groups.size - 1)]
+    var index by remember(groupIndex) { mutableIntStateOf(0) }
     val item = list[index.coerceIn(0, list.size - 1)]
-    fun next() { if (index < list.size - 1) index++ else onClose() }
-    fun prev() { if (index > 0) index-- }
+    // Next/prev cross contact boundaries (owner order): finishing one
+    // contact's statuses flows into the next contact, swipe included.
+    fun next() {
+        if (index < list.size - 1) index++
+        else if (groupIndex < groups.size - 1) { groupIndex++; index = 0 }
+        else onClose()
+    }
+    fun prev() {
+        if (index > 0) index--
+        else if (groupIndex > 0) { groupIndex--; index = (groups[groupIndex].size - 1).coerceAtLeast(0) }
+    }
+    fun nextContact() { if (groupIndex < groups.size - 1) { groupIndex++; index = 0 } else onClose() }
+    fun prevContact() { if (groupIndex > 0) { groupIndex--; index = 0 } }
 
     // Photos/text stay 5s; video moves on when it ends. Auto-advance
     // pauses while a reply is being typed so the text is not lost.
@@ -333,7 +354,18 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Box(Modifier.fillMaxSize().background(if (item.mediaKey.isEmpty()) bgColor(item.bg) else Color.Black)) {
+        Box(Modifier.fillMaxSize().background(if (item.mediaKey.isEmpty()) bgColor(item.bg) else Color.Black)
+            .pointerInput(groupIndex) {
+                var drag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { drag = 0f },
+                    onHorizontalDrag = { _, amount -> drag += amount },
+                    onDragEnd = {
+                        // Swipe left = next contact, right = previous contact.
+                        if (drag < -90f) nextContact() else if (drag > 90f) prevContact()
+                    }
+                )
+            }) {
             StatusContent(item, url, key, onDone = { next() })
 
             val none = remember { MutableInteractionSource() }
@@ -397,7 +429,7 @@ fun StatusViewerDialog(list: List<StatusItem>, url: String, key: String, account
                                     android.widget.Toast.makeText(dlCtx, "Could not save status", android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }
-                        }) { Icon(Icons.Filled.Download, contentDescription = if (savedStatus) "Status saved" else "Download status", tint = Color.White) }
+                        }) { Icon(if (savedStatus) Icons.Filled.CheckCircle else Icons.Filled.Download, contentDescription = if (savedStatus) "Status saved" else "Download status", tint = Color.White) }
                     }
                     if (onDelete != null) {
                         IconButton(onClick = { onDelete(item) }) { Icon(Icons.Filled.Delete, contentDescription = "Delete status", tint = Color.White) }
@@ -468,9 +500,10 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                 var file by remember(item.mediaKey) { mutableStateOf<File?>(null) }
                 var failed by remember(item.mediaKey) { mutableStateOf(false) }
                 var attempt by remember(item.mediaKey) { mutableIntStateOf(0) }
+                var loadPct by remember(item.mediaKey) { mutableIntStateOf(0) }
                 LaunchedEffect(item.mediaKey, attempt) {
                     try {
-                        file = downloadToCache(ctx, url, key, item.mediaKey, "mp4")
+                        file = downloadToCache(ctx, url, key, item.mediaKey, "mp4") { loadPct = it }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -484,14 +517,16 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                     file = null
                     if (attempt == 0) attempt = 1 else failed = true
                 })
-                else Text(if (failed) "This status video expired or could not be loaded" else "Loading...", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                else if (failed) Text("This status video expired or could not be loaded", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                else MediaLoading("Loading status", loadPct, Modifier.align(Alignment.Center))
             }
             else -> {
                 var bmp by remember(item.mediaKey) { mutableStateOf<Bitmap?>(null) }
+                var loadPct by remember(item.mediaKey) { mutableIntStateOf(0) }
                 var failed by remember(item.mediaKey) { mutableStateOf(false) }
                 LaunchedEffect(item.mediaKey) {
                     try {
-                        val b = withContext(Dispatchers.IO) { decodeScaled(callBytes(url, key, "/api/media/" + item.mediaKey), 1600) }
+                        val b = withContext(Dispatchers.IO) { decodeScaled(callBytesProgress(url, key, "/api/media/" + item.mediaKey) { loadPct = it }, 1600) }
                         if (b != null) bmp = b else failed = true
                     } catch (e: CancellationException) {
                         throw e
@@ -504,7 +539,8 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                     contentDescription = "Status photo from " + item.title +
                         (if (item.body.isNotBlank()) ". Caption: " + item.body else ""),
                     contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                else Text(if (failed) "Photo unavailable" else "Loading...", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                else if (failed) Text("Photo unavailable", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                else MediaLoading("Loading status", loadPct, Modifier.align(Alignment.Center))
             }
         }
         if (item.mediaKey.isNotEmpty() && item.body.isNotBlank()) {

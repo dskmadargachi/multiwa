@@ -52,39 +52,48 @@ try {
   }
 } catch {}
 let saveTimer = null, lastBak = 0, lastSaveWrite = 0
+// v1.44: db writes are async and coalesced. The old save()/saveNow()
+// JSON-stringified + writeFileSync + copyFileSync the WHOLE db on the
+// single Node event loop that also runs the WhatsApp keepalive and
+// this API - with 262 contacts and growing history that blocked the
+// loop, producing "sync error ECONNRESET", watchdog "local server
+// not answering" and missed keepalives (428/408). Snapshot is taken
+// at write time (latest state), writes never overlap, and a trailing
+// write always persists the newest state.
+let saveWriting = false, saveDirty = false
+function dbSnapshot() {
+  // QR strings and pairing codes are NEVER written to disk.
+  return JSON.stringify({ ...db,
+    accounts: db.accounts.map((a) => ({ ...a, qr: null })),
+    commands: db.commands.map((c) => c.kind === 'pairing_code' ? { ...c, result: null, payload: {} } : c) })
+}
+async function writeDb() {
+  if (saveWriting) { saveDirty = true; return }
+  saveWriting = true
+  try {
+    do {
+      saveDirty = false
+      lastSaveWrite = Date.now()
+      await fs.promises.writeFile(DB_FILE + '.tmp', dbSnapshot())
+      await fs.promises.rename(DB_FILE + '.tmp', DB_FILE)
+      if (Date.now() - lastBak > 60000) {
+        lastBak = Date.now()
+        await fs.promises.copyFile(DB_FILE, DB_FILE + '.bak').catch(() => {})
+      }
+    } while (saveDirty)
+  } catch (e) { console.log('db save error:', e.message) }
+  finally { saveWriting = false }
+}
 function save() {
-  // Coalesce bursts AND cap full-file writes to one per 1.5s: the relay
-  // syncs every 3s and used to rewrite the whole db.json every time.
-  // The trailing timer always persists the latest state.
   clearTimeout(saveTimer)
   const wait = Math.max(150, lastSaveWrite + 1500 - Date.now())
-  saveTimer = setTimeout(() => {
-    try {
-      lastSaveWrite = Date.now()
-      // QR strings and pairing codes are NEVER written to disk: they live
-      // in memory only and expire in minutes. (Before v1.41 a QR/pairing
-      // code sat in db.json until something overwrote it.)
-      const snapshot = { ...db,
-        accounts: db.accounts.map((a) => ({ ...a, qr: null })),
-        commands: db.commands.map((c) => c.kind === 'pairing_code' ? { ...c, result: null, payload: {} } : c) }
-      fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(snapshot)); fs.renameSync(DB_FILE + '.tmp', DB_FILE)
-      if (Date.now() - lastBak > 60000) { lastBak = Date.now(); fs.copyFileSync(DB_FILE, DB_FILE + '.bak') }
-    } catch (e) { console.log('db save error:', e.message) }
-  }, wait)
+  saveTimer = setTimeout(() => { writeDb() }, wait)
 }
-// Immediate flush for incoming messages: the debounced save() could
-// lose a just-arrived message if Honor killed the process inside the
-// 150ms-1.5s window - exactly the background-miss complaint.
+// Immediate flush for incoming messages (async write starts now, does
+// not block the loop; coalesces if a write is already in flight).
 function saveNow() {
   clearTimeout(saveTimer)
-  try {
-    lastSaveWrite = Date.now()
-    const snapshot = { ...db,
-      accounts: db.accounts.map((a) => ({ ...a, qr: null })),
-      commands: db.commands.map((c) => c.kind === 'pairing_code' ? { ...c, result: null, payload: {} } : c) }
-    fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(snapshot)); fs.renameSync(DB_FILE + '.tmp', DB_FILE)
-    if (Date.now() - lastBak > 60000) { lastBak = Date.now(); fs.copyFileSync(DB_FILE, DB_FILE + '.bak') }
-  } catch (e) { console.log('db save error:', e.message) }
+  writeDb()
 }
 const MAX_TEXT = 16384
 // Deletion tombstones: a chat/message deleted here must stay deleted
@@ -1307,16 +1316,16 @@ async function decryptSession(blob, passphrase) {
   const plain = Buffer.concat([decipher.update(Buffer.from(j.data, 'base64')), decipher.final()])
   return JSON.parse(plain.toString('utf8'))
 }
-function collectAuthOnce(acc) {
+async function collectAuthOnce(acc) {
   const dir = path.join(AUTH_ROOT, String(acc.id))
   let names
-  try { names = fs.readdirSync(dir) } catch { return null }
+  try { names = await fs.promises.readdir(dir) } catch { return null }
   const files = {}
   let total = 0, creds = null
   for (const name of names) {
     if (!/^[A-Za-z0-9._-]+\.json$/.test(name)) continue
     let content
-    try { content = fs.readFileSync(path.join(dir, name), 'utf8') } catch { return null }
+    try { content = await fs.promises.readFile(path.join(dir, name), 'utf8') } catch { return null }
     total += content.length
     if (total > MAX_SESSION_PLAIN) return null
     if (name === 'creds.json') {
@@ -1345,13 +1354,13 @@ function collectAuthOnce(acc) {
       accountSyncCounter: creds.accountSyncCounter || 0 },
     files }
 }
-function collectAuth(acc) {
+async function collectAuth(acc) {
   // Baileys writes auth files one by one (atomic per file, not per set).
   // Read twice; only back up a snapshot whose file set is stable, so
   // creds and Signal keys in the blob belong to the same moment.
-  const a = collectAuthOnce(acc)
+  const a = await collectAuthOnce(acc)
   if (!a) return null
-  const b = collectAuthOnce(acc)
+  const b = await collectAuthOnce(acc)
   if (!b) return null
   const ha = crypto.createHash('sha256').update(JSON.stringify(a.files)).digest('hex')
   const hb = crypto.createHash('sha256').update(JSON.stringify(b.files)).digest('hex')
@@ -1367,7 +1376,7 @@ async function pushSessions(b, manual) {
   b.session_state = b.session_state || {}
   let pushed = 0
   for (const acc of db.accounts) {
-    const plain = collectAuth(acc)
+    const plain = await collectAuth(acc)
     if (!plain) continue
     const hash = crypto.createHash('sha256')
       .update(JSON.stringify(plain.files) + JSON.stringify(plain.contacts || []) +
@@ -1899,7 +1908,7 @@ setInterval(() => { const b = db.backup; if (b?.enabled && b.key) syncBackup().c
 let webOutboxBusy=false
 let webOutboxFails=0, webOutboxNextAt=0
 async function pollWebOutbox(){
-  const b=backupCfg(); if(!b.enabled||!b.key||webOutboxBusy) return
+  const b=backupCfg(); if(!b.enabled||!b.key||webOutboxBusy||backupBusy) return // v1.44: don't fight a running backup sync for bandwidth/loop; next 10s tick retries, no failure counted
   // Failure backoff: polling the Worker every 10s through a network
   // outage hammered it and filled the Log ("web outbox poll failed:
   // timed out" again and again). Back off to 5 minutes; queued web
@@ -1907,7 +1916,7 @@ async function pollWebOutbox(){
   if(Date.now()<webOutboxNextAt) return
   webOutboxBusy=true
   try{
-    const r=await backupFetch(b,'/api/backup/outbox',{retries:0,timeoutMs:20000}); const j=await r.json()
+    const r=await backupFetch(b,'/api/backup/outbox',{retries:0,timeoutMs:30000}); const j=await r.json()
     const done=[], failed=[]
     for(const o of (j.outbox||[])){
       const kind=o.kind||'text', pl=o.payload||{}
@@ -2001,6 +2010,10 @@ export function startLocalServer(port) {
           if (!res.headersSent) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: e.message })) } })
     })
   })
+  // v1.44: default 5s keep-alive closed pooled sockets under the relay
+  // and the Android UI (ECONNRESET). Hold them well past poll intervals.
+  server.keepAliveTimeout = 75000
+  server.headersTimeout = 80000
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => {
     console.log(`local server on 127.0.0.1:${port}, data=${DATA}`)
     resolve(server)

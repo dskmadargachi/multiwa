@@ -37,6 +37,9 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -80,19 +83,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Downloads a stored file once into the app cache and returns it (the Worker decrypts it for us). */
-suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String, force: Boolean = false): File =
+suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String, force: Boolean = false,
+    onProgress: (Int) -> Unit = {}): File =
     withContext(Dispatchers.IO) {
         val f = File(ctx.cacheDir, "media_$mediaKey.$ext")
         if (force) { try { f.delete() } catch (e: Exception) { } }
         if (!f.exists() || f.length() < 1024L) {
-            val bytes = callBytes(url, key, "/api/media/$mediaKey")
+            val bytes = callBytesProgress(url, key, "/api/media/$mediaKey", onProgress)
             if (bytes.size < 1024) throw Exception("media file too small (${bytes.size} bytes)")
             val tmp = File(ctx.cacheDir, "media_$mediaKey.tmp")
             tmp.writeBytes(bytes)
             if (!tmp.renameTo(f)) { f.writeBytes(bytes); tmp.delete() }
-        }
+        } else onProgress(100)
         f
     }
+
+/** Loading state with real % (never a blank/black screen after a tap). */
+@Composable
+fun MediaLoading(label: String, pct: Int, modifier: Modifier = Modifier) {
+    Column(modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (pct in 0..99) {
+            CircularProgressIndicator(progress = { pct / 100f }, color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.25f), modifier = Modifier.size(56.dp), strokeWidth = 5.dp)
+            Spacer(Modifier.height(12.dp))
+            Text("$label $pct%", color = Color.White, fontWeight = FontWeight.SemiBold)
+        } else {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(48.dp), strokeWidth = 4.dp)
+            Spacer(Modifier.height(12.dp))
+            Text(label, color = Color.White)
+        }
+    }
+}
 
 /**
  * Ask the on-phone server to re-download this message's media from WhatsApp
@@ -152,6 +173,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
     var failed by remember(mediaKey) { mutableStateOf(false) }
     var attempt by remember(mediaKey) { mutableIntStateOf(0) }
     var saved by remember(mediaKey) { mutableStateOf(false) }
+    var loadPct by remember(mediaKey) { mutableIntStateOf(0) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
@@ -166,7 +188,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
         var mk = mediaKey
         for (tryNo in 0..2) {
             try {
-                val b = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/$mk") }
+                val b = withContext(Dispatchers.IO) { callBytesProgress(url, key, "/api/media/$mk") { loadPct = it } }
                 val d = withContext(Dispatchers.IO) { decodeScaled(b, 2048) }
                 if (d != null) { bytes = b; bmp = d; return@LaunchedEffect }
                 throw Exception("photo decode failed")
@@ -236,10 +258,8 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                 )
             } else {
                 Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        if (failed) "This photo could not be loaded. It may have expired on WhatsApp." else "Loading photo...",
-                        color = Color.White
-                    )
+                    if (failed) Text("This photo could not be loaded. It may have expired on WhatsApp.", color = Color.White)
+                    else MediaLoading("Loading photo", loadPct)
                     if (failed) TextButton(onClick = { attempt++ }) { Text("Try again", color = Color.White) }
                 }
             }
@@ -381,14 +401,14 @@ fun MediaGalleryDialog(items: List<Msg>, startId: Int, url: String, key: String,
                 IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                     modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
                         .background(Color.Black.copy(alpha = 0.45f), CircleShape)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous", tint = Color.White)
+                    Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous", tint = Color.White)
                 }
             }
             if (items.size > 1 && pager.currentPage < items.lastIndex) {
                 IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
                     modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
                         .background(Color.Black.copy(alpha = 0.45f), CircleShape)) {
-                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Next", tint = Color.White)
+                    Icon(Icons.Filled.ChevronRight, contentDescription = "Next", tint = Color.White)
                 }
             }
             // Bottom bar: counter, caption, Forward / Save / Delete (current item)
@@ -428,6 +448,7 @@ private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolea
     var bmp by remember(m.id) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(m.id) { mutableStateOf(false) }
     var attempt by remember(m.id) { mutableIntStateOf(0) }
+    var loadPct by remember(m.id) { mutableIntStateOf(0) }
     var scale by remember(m.id) { mutableFloatStateOf(1f) }
     var offset by remember(m.id) { mutableStateOf(Offset.Zero) }
     LaunchedEffect(m.id, attempt) {
@@ -437,7 +458,7 @@ private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolea
         for (tryNo in 0..2) {
             if (mk.isEmpty()) break
             try {
-                val b = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/$mk") }
+                val b = withContext(Dispatchers.IO) { callBytesProgress(url, key, "/api/media/$mk") { loadPct = it } }
                 val d = withContext(Dispatchers.IO) { decodeScaled(b, 2048) }
                 if (d != null) { bmp = d; return@LaunchedEffect }
                 throw Exception("photo decode failed")
@@ -478,8 +499,8 @@ private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolea
                     translationX = offset.x, translationY = offset.y))
         } else {
             Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (failed) "This photo could not be loaded. It may have expired on WhatsApp."
-                     else "Loading photo...", color = Color.White)
+                if (failed) Text("This photo could not be loaded. It may have expired on WhatsApp.", color = Color.White)
+                else MediaLoading("Loading photo", loadPct)
                 if (failed) TextButton(onClick = { attempt++ }) { Text("Try again", color = Color.White) }
             }
         }
@@ -492,6 +513,7 @@ private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) 
     var file by remember(m.id) { mutableStateOf<File?>(null) }
     var failed by remember(m.id) { mutableStateOf(false) }
     var attempt by remember(m.id) { mutableIntStateOf(0) }
+    var loadPct by remember(m.id) { mutableIntStateOf(0) }
     LaunchedEffect(m.id, attempt, active) {
         if (!active) return@LaunchedEffect
         failed = false
@@ -500,7 +522,7 @@ private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) 
         for (tryNo in 0..2) {
             if (mk.isEmpty()) break
             try {
-                file = downloadToCache(ctx, url, key, mk, extFor(m.mediaMime, "mp4"), force = tryNo > 0)
+                file = downloadToCache(ctx, url, key, mk, extFor(m.mediaMime, "mp4"), force = tryNo > 0) { loadPct = it }
                 return@LaunchedEffect
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 if (tryNo == 1) refetchMedia(url, key, m.id)?.let { mk = it }
@@ -523,11 +545,7 @@ private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) 
                 TextButton(onClick = { file = null; attempt++ }) { Text("Try again", color = Color.White) }
             }
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White,
-                    modifier = Modifier.size(64.dp))
-                Text("Loading video...", color = Color.White)
-            }
+            MediaLoading("Loading video", loadPct)
         }
     }
 }
@@ -570,6 +588,7 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
     var file by remember(mediaKey) { mutableStateOf<File?>(null) }
     var failed by remember(mediaKey) { mutableStateOf(false) }
     var attempt by remember(mediaKey) { mutableIntStateOf(0) }
+    var loadPct by remember(mediaKey) { mutableIntStateOf(0) }
 
     // Same care as status video: a corrupt/partial cache file must not fail
     // forever - drop it, fetch fresh; if the local file is gone, one Baileys
@@ -579,7 +598,7 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
         var mk = mediaKey
         for (tryNo in 0..2) {
             try {
-                file = downloadToCache(ctx, url, key, mk, extFor(mime, "mp4"), force = tryNo > 0)
+                file = downloadToCache(ctx, url, key, mk, extFor(mime, "mp4"), force = tryNo > 0) { loadPct = it }
                 return@LaunchedEffect
             } catch (e: CancellationException) {
                 throw e
@@ -618,7 +637,7 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
                     }
                 }
             } else {
-                Text("Loading video...", color = Color.White, modifier = Modifier.align(Alignment.Center))
+                MediaLoading("Loading video", loadPct, Modifier.align(Alignment.Center))
             }
             IconButton(onClick = onClose, modifier = Modifier.statusBarsPadding().align(Alignment.TopStart)) {
                 Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
@@ -656,6 +675,7 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
     var dur by remember(mediaKey) { mutableIntStateOf(0) }
     var speed by remember(mediaKey) { mutableFloatStateOf(1f) }
     var cachedFile by remember(mediaKey) { mutableStateOf<File?>(null) }
+    var loadPct by remember(mediaKey) { mutableIntStateOf(0) }
 
     fun pauseSelf() {
         try { if (player?.isPlaying == true) player?.pause() } catch (e: Exception) { }
@@ -706,7 +726,7 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
         scope.launch {
             loading = true; failed = false
             try {
-                val f = downloadToCache(ctx, url, key, mediaKey, extFor(mime, "m4a"))
+                val f = downloadToCache(ctx, url, key, mediaKey, extFor(mime, "m4a")) { loadPct = it }
                 cachedFile = f
                 val mp = MediaPlayer()
                 mp.setDataSource(f.absolutePath)
@@ -743,7 +763,11 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
                 .combinedClickable(enabled = !loading, onClick = { toggle() }, onLongClick = onLong),
             contentAlignment = Alignment.Center
         ) {
-            Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            if (loading) CircularProgressIndicator(
+                progress = { (loadPct.coerceIn(0, 100)) / 100f },
+                color = Color(0xFF002109), trackColor = Color(0xFF002109).copy(alpha = 0.25f),
+                modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
+            else Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = null,
                 tint = Color(0xFF002109), modifier = Modifier.size(25.dp))
         }
@@ -760,7 +784,7 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
             Text(
                 when {
                     failed -> "Cannot play - tap play to retry"
-                    loading -> "Loading..."
+                    loading -> if (loadPct in 1..99) "Loading $loadPct%" else "Loading..."
                     dur > 0 -> fmtMs(pos) + " / " + fmtMs(dur)
                     else -> if (isVoice) "Voice message" else "Audio"
                 },
