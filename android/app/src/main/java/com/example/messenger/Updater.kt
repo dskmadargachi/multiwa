@@ -371,14 +371,6 @@ fun UpdateDialog(onClose: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Text(if (downloading) "Downloading…" else "Download & install")
                     }
-                    if (downloading) OutlinedButton(
-                        onClick = { downloadJob?.cancel() },
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp)); Text("Cancel download")
-                    }
                     update != null && downloaded != null -> Button(
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(999.dp),
@@ -405,6 +397,14 @@ fun UpdateDialog(onClose: () -> Unit) {
                         Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp)); Text("Install")
                     }
+                }
+                if (downloading) OutlinedButton(
+                    onClick = { downloadJob?.cancel() },
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Cancel download")
                 }
                 // "Later" only makes sense when an update is actually waiting.
                 // Checking / error / up-to-date states get a plain Close.
