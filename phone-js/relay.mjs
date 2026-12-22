@@ -43,6 +43,7 @@ if (!WORKER_URL || !RELAY_KEY) {
 if (!console.__mwTs) { console.__mwTs = true; const _log = console.log.bind(console)
   console.log = (...a) => _log(new Date().toISOString(), ...a) }
 const sessions = new Map() // id (string) -> { sock, status, qr, stopped }
+const pairingCooldown = new Map() // account id -> next allowed pairing request ms (failure cooldown, anti-restriction)
 // Recent messages by wa_id for Baileys getMessage (retry/decrypt requests).
 // Without it, retry receipts and view-once re-downloads silently fail.
 const recentMessages = new Map()
@@ -1183,9 +1184,16 @@ async function doCommand(c) {
     // (status qr/connecting), so it must not require 'online'.
     if (!s) throw new Error('Account is still starting. Wait a few seconds and try again.')
     if (s.status === 'online' || s.sock?.authState?.creds?.registered) throw new Error('This account is already linked.')
+    const id0 = String(c.account_id)
+    // Digits only, 91+10 for India, no '+', no duplicated 91.
     let num = String(c.payload?.number || '').replace(/\D/g, '')
-    if (num.length === 10) num = '91' + num // default India country code
-    if (num.length < 11 || num.length > 15) throw new Error('Enter the full mobile number with country code.')
+    if (num.length === 10) num = '91' + num
+    if (num.startsWith('9191') && num.length === 14) num = num.slice(2)
+    if (!/^91\d{10}$/.test(num) && (num.length < 11 || num.length > 15))
+      throw new Error('Enter the 10-digit mobile number (91 is added automatically).')
+    const coolUntil = pairingCooldown.get(id0) || 0
+    if (Date.now() < coolUntil)
+      throw new Error(`Too many pairing tries. Wait ${Math.ceil((coolUntil - Date.now()) / 1000)}s, then try once.`)
     // Android companion + pairing code = WhatsApp 400 (see startSession).
     // Switch this unregistered account to web identity and restart its
     // socket, then wait for the QR event (socket ready) before asking.
@@ -1209,12 +1217,16 @@ async function doCommand(c) {
     if (!s.sock) throw new Error('Account is still starting. Wait a few seconds and try again.')
     try {
       const code = await s.sock.requestPairingCode(num)
+      pairingCooldown.delete(id)
       console.log(`[${id}] pairing code requested (web identity; one-view needs QR re-link)`)
       return { code: String(code) }
     } catch (e) {
       const m = String(e?.message || e)
       const code2 = e?.output?.statusCode || e?.data?.statusCode || ''
-      console.log(`[${id}] pairing code failed: ${m}${code2 ? ' (' + code2 + ')' : ''}`)
+      const raw = JSON.stringify({ message: m, statusCode: code2 || undefined,
+        data: e?.data, output: e?.output?.payload }).replace(/\d{7,}/g, '***')
+      console.log(`[${id}] pairing code failed raw: ${raw}`)
+      pairingCooldown.set(id, Date.now() + (/rate|overlimit|too many/i.test(m) ? 10 : 3) * 60 * 1000)
       if (/rate|overlimit|too many/i.test(m)) throw new Error('WhatsApp refused: too many tries. Wait a few minutes, then request a new code.')
       throw new Error('WhatsApp refused the pairing code. Wait a few minutes and try once, or link with the QR code tab instead.')
     }
