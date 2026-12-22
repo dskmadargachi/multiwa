@@ -279,12 +279,26 @@ async function handle(req, res, url, raw) {
     save(); return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/messages/revoke') {
+    // Delete for everyone ANYTIME, any age (Rajesh, 2026-12-22): no app-side
+    // time or status limit. WhatsApp's server may still refuse very old
+    // messages; then action-done restores the message with the reason
+    // (undo snapshot below) instead of faking success.
     const m = db.messages.find((x) => x.id === Number(body.id))
     if (!m || m.direction !== 'out') return json({ error: 'only your own messages can be deleted for everyone' }, 400)
-    if (!['sent', 'delivered', 'read'].includes(m.status)) return json({ error: 'message is not sent yet' }, 400)
-    delMedia(m.media_key)
+    if (m.deleted) return json({ ok: true, already: true })
+    if (!m.wa_id) {
+      // Never reached WhatsApp (pending/failed) or no WhatsApp id stored:
+      // removing it here is the whole job, nothing to revoke remotely.
+      if (['pending', 'sending', 'failed'].includes(m.status)) {
+        delMedia(m.media_key)
+        Object.assign(m, { deleted: 1, body: '', media_key: null, media_type: null, reply_text: null, status: 'failed', error: '' })
+        save(); return json({ ok: true, local_only: true })
+      }
+      return json({ error: 'This old message has no WhatsApp id stored, so WhatsApp cannot be asked to delete it for everyone. Delete for me still works.' }, 400)
+    }
+    const undo = { body: m.body, media_key: m.media_key, media_type: m.media_type, reply_text: m.reply_text }
     Object.assign(m, { deleted: 1, body: '', media_key: null, media_type: null, reply_text: null })
-    db.actions.push({ id: nextId('actions'), account_id: m.account_id, number: m.number, kind: 'revoke', target_id: m.id, text: null, status: 'pending', created_at: now })
+    db.actions.push({ id: nextId('actions'), account_id: m.account_id, number: m.number, kind: 'revoke', target_id: m.id, text: null, status: 'pending', created_at: now, undo })
     save(); return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/messages/delete') {
@@ -762,7 +776,22 @@ async function handle(req, res, url, raw) {
   }
   if (req.method === 'POST' && p === '/api/relay/action-done') {
     const a = db.actions.find((x) => x.id === Number(body.id))
-    if (a) { a.status = body.ok ? 'done' : 'failed'; a.error = body.error ? String(body.error).slice(0, 300) : null; save() }
+    if (a) {
+      a.status = body.ok ? 'done' : 'failed'; a.error = body.error ? String(body.error).slice(0, 300) : null
+      if (a.kind === 'revoke' && a.undo) {
+        const m = db.messages.find((x) => x.id === a.target_id)
+        if (body.ok) { delMedia(a.undo.media_key) }
+        else if (m) {
+          // WhatsApp refused (e.g. too old): bring the message back with
+          // the honest reason instead of pretending it was deleted.
+          Object.assign(m, { deleted: 0, body: a.undo.body, media_key: a.undo.media_key,
+            media_type: a.undo.media_type, reply_text: a.undo.reply_text,
+            error: 'Delete for everyone failed: ' + (a.error || 'WhatsApp refused') })
+        }
+        delete a.undo
+      }
+      save()
+    }
     return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/event') {
@@ -1236,8 +1265,9 @@ async function pollWebOutbox(){
             m.body=o.body||''; m.edited=1; m.updated_at=Date.now()
             db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'edit',target_id:m.id,text:o.body||'',status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
           else { if(m.direction!=='out') continue
-            delMedia(m.media_key); Object.assign(m,{deleted:1,body:'',media_key:null,media_type:null,reply_text:null,updated_at:Date.now()})
-            db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'revoke',target_id:m.id,text:null,status:'pending',created_at:Date.now(),web_outbox_id:o.id}) }
+            const undo={body:m.body,media_key:m.media_key,media_type:m.media_type,reply_text:m.reply_text}
+            Object.assign(m,{deleted:1,body:'',media_key:null,media_type:null,reply_text:null,updated_at:Date.now()})
+            db.actions.push({id:nextId('actions'),account_id:acc.id,number:m.number,kind:'revoke',target_id:m.id,text:null,status:'pending',created_at:Date.now(),web_outbox_id:o.id,undo}) }
           done.push(o.id); continue
         }
         if(db.messages.some(m=>m.web_outbox_id===o.id)){done.push(o.id);continue}

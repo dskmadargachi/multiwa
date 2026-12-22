@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
@@ -284,6 +288,239 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
     }
 }
 
+
+// ---------------------------------------------------------------- gallery
+
+/**
+ * Swipe gallery for one chat (Rajesh, 2026-12-22): opening any photo/video
+ * lets him slide through every photo and video of that chat, with a
+ * counter. Zoomed photo (double-tap) pauses paging so pan works; at normal
+ * size swipe moves to the next item. Only the settled video page plays.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MediaGalleryDialog(items: List<Msg>, startId: Int, url: String, key: String,
+    title: String = "", onForward: (Msg) -> Unit = {}, onDelete: (Msg) -> Unit = {},
+    onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val start = items.indexOfFirst { it.id == startId }.coerceAtLeast(0)
+    val pager = rememberPagerState(initialPage = start) { items.size }
+    var zoomed by remember { mutableStateOf(false) }
+    var savedId by remember { mutableIntStateOf(0) }
+    val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
+
+    fun saveCurrent() {
+        val m = cur
+        scope.launch {
+            try {
+                var mk = m.mediaKey
+                if (mk.isEmpty()) mk = refetchMedia(url, key, m.id) ?: throw Exception("no file")
+                val bytes = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/$mk") }
+                val isVideo = m.mediaType == "video"
+                withContext(Dispatchers.IO) {
+                    val name = "multiwa_" + System.currentTimeMillis() + if (isVideo) ".mp4" else ".jpg"
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        val values = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, if (isVideo) "video/mp4" else "image/jpeg")
+                            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, if (isVideo) "Movies/MultiWA" else "Pictures/MultiWA")
+                        }
+                        val uri = ctx.contentResolver.insert(
+                            if (isVideo) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw Exception("save failed")
+                        ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    } else {
+                        openFileBytes(ctx, bytes, name, if (isVideo) "video/mp4" else "image/jpeg")
+                    }
+                }
+                savedId = m.id
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { savedId = -m.id }
+        }
+    }
+
+    Dialog(onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(state = pager, userScrollEnabled = !zoomed,
+                modifier = Modifier.fillMaxSize()) { page ->
+                val m = items[page]
+                if (m.mediaType == "video") {
+                    GalleryVideoPage(m, url, key, active = pager.settledPage == page)
+                } else {
+                    GalleryImagePage(m, url, key) { z -> if (pager.currentPage == page) zoomed = z }
+                }
+            }
+            // Top bar
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f)).statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title.ifBlank { "Media" }, color = Color.White, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(dayLabel(cur.ts) + ", " + timeFmt.format(java.util.Date(cur.ts)),
+                        color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                Text("${pager.currentPage + 1} of ${items.size}", color = Color.White,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 10.dp))
+            }
+            // Prev/next arrows: swipe works, arrows help on video pages too
+            if (items.size > 1 && pager.currentPage > 0) {
+                IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous", tint = Color.White)
+                }
+            }
+            if (items.size > 1 && pager.currentPage < items.lastIndex) {
+                IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)) {
+                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Next", tint = Color.White)
+                }
+            }
+            // Bottom bar: counter, caption, Forward / Save / Delete (current item)
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f)).navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text("${pager.currentPage + 1} of ${items.size}" +
+                    if (savedId == cur.id) " · Saved to gallery"
+                    else if (savedId == -cur.id) " · Could not save" else "",
+                    color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
+                if (cur.body.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(cur.body, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { onForward(cur) }) {
+                        Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Forward", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = { saveCurrent() }) {
+                        Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Save", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = { onDelete(cur) }) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Delete", color = Color.White, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolean) -> Unit) {
+    var bmp by remember(m.id) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(m.id) { mutableStateOf(false) }
+    var attempt by remember(m.id) { mutableIntStateOf(0) }
+    var scale by remember(m.id) { mutableFloatStateOf(1f) }
+    var offset by remember(m.id) { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(m.id, attempt) {
+        failed = false
+        var mk = m.mediaKey
+        if (mk.isEmpty()) mk = refetchMedia(url, key, m.id) ?: ""
+        for (tryNo in 0..2) {
+            if (mk.isEmpty()) break
+            try {
+                val b = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/$mk") }
+                val d = withContext(Dispatchers.IO) { decodeScaled(b, 2048) }
+                if (d != null) { bmp = d; return@LaunchedEffect }
+                throw Exception("photo decode failed")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                if (tryNo == 1) refetchMedia(url, key, m.id)?.let { mk = it }
+                if (tryNo < 2) delay(800)
+            }
+        }
+        failed = true
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val b = bmp
+        if (b != null) {
+            var mod = Modifier.fillMaxSize()
+                .pointerInput(m.id) {
+                    detectTapGestures(onDoubleTap = {
+                        scale = if (scale > 1f) 1f else 2.5f
+                        if (scale <= 1f) offset = Offset.Zero
+                        onZoomed(scale > 1f)
+                    })
+                }
+            // Pan/pinch only while zoomed, otherwise it would eat the
+            // pager swipe (the old viewer had no pager, so this was free).
+            if (scale > 1f) mod = mod.pointerInput(m.id, scale > 1f) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 6f)
+                    offset = if (scale <= 1f) Offset.Zero else offset + pan
+                    onZoomed(scale > 1f)
+                }
+            }
+            Image(b.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit,
+                modifier = mod.graphicsLayer(scaleX = scale, scaleY = scale,
+                    translationX = offset.x, translationY = offset.y))
+        } else {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(if (failed) "This photo could not be loaded. It may have expired on WhatsApp."
+                     else "Loading photo...", color = Color.White)
+                if (failed) TextButton(onClick = { attempt++ }) { Text("Try again", color = Color.White) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) {
+    val ctx = LocalContext.current
+    var file by remember(m.id) { mutableStateOf<File?>(null) }
+    var failed by remember(m.id) { mutableStateOf(false) }
+    var attempt by remember(m.id) { mutableIntStateOf(0) }
+    LaunchedEffect(m.id, attempt, active) {
+        if (!active) return@LaunchedEffect
+        failed = false
+        var mk = m.mediaKey
+        if (mk.isEmpty()) mk = refetchMedia(url, key, m.id) ?: ""
+        for (tryNo in 0..2) {
+            if (mk.isEmpty()) break
+            try {
+                file = downloadToCache(ctx, url, key, mk, extFor(m.mediaMime, "mp4"), force = tryNo > 0)
+                return@LaunchedEffect
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                if (tryNo == 1) refetchMedia(url, key, m.id)?.let { mk = it }
+                if (tryNo < 2) delay(800)
+            }
+        }
+        failed = true
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val f = file
+        if (active && f != null && !failed) {
+            VideoSurface(f, Modifier.fillMaxSize(), controls = true, onError = {
+                try { f.delete() } catch (e: Exception) { }
+                file = null
+                if (attempt == 0) attempt = 1 else failed = true
+            })
+        } else if (failed) {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("This video could not be loaded. It may have expired on WhatsApp.", color = Color.White)
+                TextButton(onClick = { file = null; attempt++ }) { Text("Try again", color = Color.White) }
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White,
+                    modifier = Modifier.size(64.dp))
+                Text("Loading video...", color = Color.White)
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- video
 
 /** A video from a local file. [onDone] is called when it ends, [onError] when it cannot be played. */
@@ -376,8 +613,9 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
 
 // ---------------------------------------------------------------- audio
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, key: String) {
+fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, key: String, onLong: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var player by remember(mediaKey) { mutableStateOf<MediaPlayer?>(null) }
@@ -427,11 +665,11 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
         }
     }
 
-    Row(Modifier.widthIn(min = 240.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.widthIn(min = 240.dp).combinedClickable(onClick = {}, onLongClick = onLong), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(46.dp).clip(CircleShape)
                 .background(WaGreen)
-                .clickable(enabled = !loading) { toggle() },
+                .combinedClickable(enabled = !loading, onClick = { toggle() }, onLongClick = onLong),
             contentAlignment = Alignment.Center
         ) {
             Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,

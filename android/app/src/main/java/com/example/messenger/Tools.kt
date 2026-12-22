@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -148,8 +150,9 @@ private fun SpecialHeader(icon: androidx.compose.ui.graphics.vector.ImageVector,
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
+fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit, onLong: () -> Unit = {}) {
     val ctx = LocalContext.current
     val data = remember(m.body) { try { JSONObject(m.body) } catch (e: Exception) { JSONObject() } }
     when (m.mediaType) {
@@ -160,13 +163,18 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
             Column {
                 SpecialHeader(Icons.Filled.LocationOn, Color(0xFFD32F2F),
                     name.ifBlank { "Location" }, "%.5f, %.5f".format(Locale.US, lat, lng))
-                TextButton(onClick = {
+                // combinedClickable, not TextButton: a button eats the
+                // bubble long-press over its area.
+                Row(Modifier.combinedClickable(onClick = {
                     try {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + Uri.encode(name.ifBlank { "Location" }) + ")")))
                     } catch (e: Exception) {
                         try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=$lat,$lng"))) } catch (e2: Exception) { }
                     }
-                }) { Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open in Maps") }
+                }, onLongClick = onLong).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(6.dp))
+                    Text("Open in Maps", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
         "contact" -> {
@@ -174,7 +182,10 @@ fun SpecialCard(m: Msg, onOpenChat: (String) -> Unit) {
             val num = Regex("TEL[^:]*:([+\\d\\s-]+)").find(data.optString("vcard", ""))?.groupValues?.get(1)?.trim() ?: ""
             Column {
                 SpecialHeader(Icons.Filled.Person, Color(0xFF1565C0), name, num)
-                if (digitsOf(num).length >= 10) TextButton(onClick = { onOpenChat(digitsOf(num)) }) { Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Message") }
+                if (digitsOf(num).length >= 10) Row(Modifier.combinedClickable(onClick = { onOpenChat(digitsOf(num)) }, onLongClick = onLong).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(6.dp))
+                    Text("Message", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
         "poll" -> {

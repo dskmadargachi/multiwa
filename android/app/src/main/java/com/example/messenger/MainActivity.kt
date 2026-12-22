@@ -65,7 +65,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -438,7 +440,7 @@ fun StatusDot(state: String, size: Dp = 10.dp) {
     Box(Modifier.size(size).clip(CircleShape).background(stateColor(state)))
 }
 
-private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -577,7 +579,7 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
 
 
 @Composable
-fun LinkifiedText(body: String, onOpenChat: (String) -> Unit) {
+fun LinkifiedText(body: String, onOpenChat: (String) -> Unit, onLong: () -> Unit = {}) {
     val ctx = LocalContext.current
     var phoneChoice by remember { mutableStateOf<String?>(null) }
     val linkColor = MaterialTheme.colorScheme.primary
@@ -597,18 +599,31 @@ fun LinkifiedText(body: String, onOpenChat: (String) -> Unit) {
             if (last < body.length) append(body.substring(last))
         }
     }
-    ClickableText(
+    // NOT ClickableText: it eats the long-press over the message text (the
+    // top/main part of the bubble), so bubble options only opened from the
+    // small meta row below (Rajesh, 2026-12-22). Plain Text + our own tap
+    // detector: tap still opens link/number, long-press anywhere on the
+    // text opens the message options.
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
         text = annotated,
         style = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-        onClick = { offset ->
-            annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { ann ->
-                val u = if (ann.item.startsWith("www.")) "https://" + ann.item else ann.item
-                try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))) } catch (e: Exception) { }
-                return@ClickableText
-            }
-            annotated.getStringAnnotations("PHONE", offset, offset).firstOrNull()?.let { ann ->
-                phoneChoice = ann.item
-            }
+        onTextLayout = { layout = it },
+        modifier = Modifier.pointerInput(annotated) {
+            detectTapGestures(
+                onLongPress = { onLong() },
+                onTap = { pos ->
+                    val offset = layout?.getOffsetForPosition(pos) ?: return@detectTapGestures
+                    annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { ann ->
+                        val u = if (ann.item.startsWith("www.")) "https://" + ann.item else ann.item
+                        try { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))) } catch (e: Exception) { }
+                        return@detectTapGestures
+                    }
+                    annotated.getStringAnnotations("PHONE", offset, offset).firstOrNull()?.let { ann ->
+                        phoneChoice = ann.item
+                    }
+                }
+            )
         }
     )
     val phone = phoneChoice
@@ -641,7 +656,7 @@ fun LinkifiedText(body: String, onOpenChat: (String) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}, onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, chatTitle: String = "") {
+fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}, onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, chatTitle: String = "", gallery: List<Msg> = emptyList(), onForwardItem: (Msg) -> Unit = {}, onDeleteItem: (Msg) -> Unit = {}) {
     val out = m.dir == "out"
     // WhatsApp draws a small "tail" on the top corner on the sender's side
     val shape = RoundedCornerShape(
@@ -721,15 +736,15 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         Text(m.body, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     }
                 } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
-                    SpecialCard(m, onOpenChat)
+                    SpecialCard(m, onOpenChat, onLong)
                 } else {
                     if (m.mediaKey.isNotEmpty() || m.mediaType in listOf("image", "video", "audio", "document", "sticker"))
-                        MediaView(m, url, key, chatTitle, onForward, onDeleteMsg)
+                        MediaView(m, url, key, chatTitle, onForward, onDeleteMsg, onLong, gallery, onForwardItem, onDeleteItem)
                     if (m.body.isNotEmpty()) {
                         // Full text always: no maxLines, soft wrap, full bubble
                         // width. The old inline time row (text weight + meta)
                         // squeezed/clipped the text, visibly on tap.
-                        LinkifiedText(m.body, onOpenChat)
+                        LinkifiedText(m.body, onOpenChat, onLong)
                     }
                 }
                 val rx = listOf(m.reaction, m.myReaction).filter { it.isNotEmpty() }.distinct()
@@ -755,8 +770,9 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
 }
 
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}) {
+fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, onLong: () -> Unit = {}, gallery: List<Msg> = emptyList(), onForwardItem: (Msg) -> Unit = {}, onDeleteItem: (Msg) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var mediaKey by remember(m.id, m.mediaKey) { mutableStateOf(m.mediaKey) }
@@ -793,7 +809,7 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
         val label = when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; "image", "sticker" -> "Photo"; else -> "File" }
         Surface(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.padding(vertical = 4.dp).clickable(enabled = !busy) { redownload() }
+            modifier = Modifier.padding(vertical = 4.dp).combinedClickable(enabled = !busy, onClick = { redownload() }, onLongClick = onLong)
         ) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
@@ -825,22 +841,22 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
                 b.asImageBitmap(), contentDescription = "Photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.padding(top = 4.dp, bottom = 4.dp).widthIn(max = 260.dp).heightIn(max = 320.dp)
-                    .clip(RoundedCornerShape(12.dp)).clickable { viewer = true }
+                    .clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = { viewer = true }, onLongClick = onLong)
             )
         } else {
             Text(
                 if (failed) "Photo could not be loaded - tap to try again" else "Loading photo...",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp).clickable(enabled = failed && !busy) { redownload() }
+                modifier = Modifier.padding(vertical = 8.dp).combinedClickable(enabled = failed && !busy, onClick = { redownload() }, onLongClick = onLong)
             )
         }
     } else if (m.mediaType == "audio") {
-        AudioPlayer(mediaKey, m.mediaMime, m.ptt, url, key)
+        AudioPlayer(mediaKey, m.mediaMime, m.ptt, url, key, onLong)
     } else {
         val label = if (m.ptt) "Voice message" else when (m.mediaType) { "video" -> "Video"; "audio" -> "Audio"; else -> "File" }
         Surface(
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.padding(vertical = 4.dp).clickable(enabled = !busy) { if (m.mediaType == "video") video = true else open() }
+            modifier = Modifier.padding(vertical = 4.dp).combinedClickable(enabled = !busy, onClick = { if (m.mediaType == "video") video = true else open() }, onLongClick = onLong)
         ) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -863,8 +879,20 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
             }
         }
     }
-    if (viewer) ImageViewerDialog(mediaKey, url, key, title = chatTitle, subtitle = dayLabel(m.ts) + ", " + timeFmt.format(Date(m.ts)), caption = m.body, onForward = { viewer = false; onForward() }, onDelete = { viewer = false; onDeleteMsg() }, fallback = bmp, messageId = m.id) { viewer = false }
-    if (video) VideoPlayerDialog(mediaKey, m.mediaMime, url, key, messageId = m.id) { video = false }
+    // Swipe gallery: every photo/video of this chat, counter included
+    // (Rajesh, 2026-12-22: many photos sent, viewer showed only one).
+    if (viewer || video) {
+        if (gallery.any { it.id == m.id }) {
+            MediaGalleryDialog(gallery, m.id, url, key, title = chatTitle,
+                onForward = { item -> viewer = false; video = false; onForwardItem(item) },
+                onDelete = { item -> viewer = false; video = false; onDeleteItem(item) },
+                onClose = { viewer = false; video = false })
+        } else if (viewer) {
+            ImageViewerDialog(mediaKey, url, key, title = chatTitle, subtitle = dayLabel(m.ts) + ", " + timeFmt.format(Date(m.ts)), caption = m.body, onForward = { viewer = false; onForward() }, onDelete = { viewer = false; onDeleteMsg() }, fallback = bmp, messageId = m.id) { viewer = false }
+        } else {
+            VideoPlayerDialog(mediaKey, m.mediaMime, url, key, messageId = m.id) { video = false }
+        }
+    }
 }
 
 @Composable
@@ -1027,9 +1055,10 @@ fun Composer(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Avatar(number: String, avatarKey: String, url: String, key: String, size: androidx.compose.ui.unit.Dp = 44.dp, initials: String = number.takeLast(2),
-    onClick: (() -> Unit)? = null, openFullOnTap: Boolean = false) {
+    onClick: (() -> Unit)? = null, openFullOnTap: Boolean = false, onLongClick: (() -> Unit)? = null) {
     // WhatsApp rule (Rajesh): avatar tap opens the profile page, never the
     // big picture directly. Only the profile page's own picture
     // (openFullOnTap) opens the full photo. No onClick = row handles tap.
@@ -1053,6 +1082,7 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape)
                 .then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
+                      else if (onClick != null && onLongClick != null) Modifier.combinedClickable(onClick = { onClick() }, onLongClick = { onLongClick() })
                       else if (onClick != null) Modifier.clickable { onClick() } else Modifier)
         )
     } else {
@@ -1061,6 +1091,7 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
             Modifier.size(size).clip(CircleShape).background(
                 Brush.linearGradient(listOf(bg.copy(alpha = 0.82f), bg))
             ).then(if (openFullOnTap && avatarKey.isNotEmpty()) Modifier.clickable { showFull = true }
+                  else if (onClick != null && onLongClick != null) Modifier.combinedClickable(onClick = { onClick() }, onLongClick = { onLongClick() })
                   else if (onClick != null) Modifier.clickable { onClick() } else Modifier),
             contentAlignment = Alignment.Center
         ) {
@@ -1085,7 +1116,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
     ) {
         Avatar(c.number, c.avatar, url, key, size = 48.dp,
             initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2),
-            onClick = onAvatar)
+            onClick = onAvatar, onLongClick = onLong)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2137,6 +2168,7 @@ fun MessengerScreen() {
     var recName by remember { mutableStateOf("voice.m4a") }
     var chatToDelete by remember { mutableStateOf<String?>(null) }
     var msgToDelete by remember { mutableStateOf<Msg?>(null) }
+    var msgToRevoke by remember { mutableStateOf<Msg?>(null) }
     var showAccounts by remember { mutableStateOf(false) }
     var showFirstRestore by remember { mutableStateOf(false) }
     var showPin by remember { mutableStateOf(false) }
@@ -2814,6 +2846,7 @@ fun MessengerScreen() {
                                 }
                             }
                         }
+                        val galleryMsgs = msgs.filter { it.mediaType == "image" || it.mediaType == "video" }.reversed()
                         items(rows, key = { if (it is Msg) "m" + it.id else "d$it" }) { r ->
                             if (r is Msg) {
                                 Bubble(r, url, key, showSender = isGroup(openNumber ?: ""),
@@ -2821,7 +2854,10 @@ fun MessengerScreen() {
                                     onLong = { actionMsg = r },
                                     onForward = { forwardMsg = r },
                                     onDeleteMsg = { msgToDelete = r },
-                                    chatTitle = convTitle(openNumber ?: "", threadName))
+                                    chatTitle = convTitle(openNumber ?: "", threadName),
+                                    gallery = galleryMsgs,
+                                    onForwardItem = { forwardMsg = it },
+                                    onDeleteItem = { msgToDelete = it })
                             } else DayChip(dayLabel(r as Long))
                         }
                     }
@@ -3300,15 +3336,13 @@ fun MessengerScreen() {
                             MenuRow(Icons.Filled.ContentCopy, "Copy") { try { clip.setText(AnnotatedString(m.body)) } catch (e: Exception) { }; actionMsg = null }
                         }
                         MenuRow(Icons.Filled.Delete, "Delete for me", danger = true) { actionMsg = null; msgToDelete = m }
-                        if (mine && sentOk && !m.deleted) {
+                        // Anytime, any age (Rajesh, 2026-12-22): no app-side
+                        // time/status limit on delete-for-everyone. WhatsApp
+                        // itself may refuse very old messages - the confirm
+                        // dialog says so honestly, we still try.
+                        if (mine && !m.deleted) {
                             MenuRow(Icons.Filled.DeleteSweep, "Delete for everyone", danger = true) {
-                                actionMsg = null
-                                scope.launch {
-                                    try {
-                                        withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/revoke", JSONObject().put("id", m.id)) }
-                                        tick++
-                                    } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
-                                }
+                                actionMsg = null; msgToRevoke = m
                             }
                         }
                     }
@@ -3351,6 +3385,26 @@ fun MessengerScreen() {
                 } catch (ex: Exception) { error = ex.message ?: "Failed" } }
             }) { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Done") } },
             dismissButton = { TextButton(onClick = { promptKind = "" }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } })
+    }
+    msgToRevoke?.let { m ->
+        AlertDialog(
+            onDismissRequest = { msgToRevoke = null },
+            icon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Delete for everyone?") },
+            text = { Text("MultiWA will ask WhatsApp to remove this message for everyone, however old it is. WhatsApp may refuse very old messages - if it does, the message comes back here with the reason, it is not faked.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    msgToRevoke = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { call(url, key, "POST", "/api/messages/revoke", JSONObject().put("id", m.id)) }
+                            tick++
+                        } catch (ex: Exception) { error = ex.message ?: "Could not delete for everyone" }
+                    }
+                }) { Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)); Text("Delete for everyone", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { msgToRevoke = null }) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
+        )
     }
     msgToDelete?.let { m ->
         AlertDialog(
