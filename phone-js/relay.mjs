@@ -579,15 +579,42 @@ async function startSession(id, name, opts = {}) {
   // stays Android. Only an explicit pairing-code request on an
   // UNREGISTERED account switches that account to web identity (marker
   // below); already-registered Android accounts are never touched.
-  // Trade-off, told to the owner: a pairing-code-linked account is
-  // web-class, so one-view is withheld until re-linked by QR.
+  // v1.48 (owner's idea, proven on his Bijay Das account: paired as
+  // Chrome Ubuntu, identity changed in code, reconnect became Android,
+  // session survived, one-view works): a pairing-code account links as
+  // web, then on the first REGISTERED reconnect we TRIAL Android
+  // identity. Trial state lives in marker files so it survives restarts:
+  //   .identity-android-trial  JSON {starts, closes} while trialling
+  //   .identity-web-fallback   trial failed -> stay web, never retry
+  // Commit only after 90s stable online (write .identity-android,
+  // drop web-pairing + trial). On 401, or 2x 428 before stable, revert
+  // to web WITHOUT wiping auth (see close handler) - the session gets
+  // its proven identity back. Already-Android accounts (marker, no
+  // web-pairing) never enter this path and are never touched.
+  const trialMarker = `${authDir(id)}/.identity-android-trial`
+  const fallbackMarker = `${authDir(id)}/.identity-web-fallback`
+  const readTrial = () => { try { return JSON.parse(fs.readFileSync(trialMarker, 'utf8')) } catch { return null } }
   let androidIdentity = fs.existsSync(identityMarker) && !fs.existsSync(webPairingMarker)
+  s.identityTrial = false
   if (!registered && !androidIdentity && !fs.existsSync(webPairingMarker)) {
     androidIdentity = true
     try { fs.writeFileSync(identityMarker, 'android\n') } catch {}
   }
+  if (registered && fs.existsSync(webPairingMarker) && !fs.existsSync(fallbackMarker)) {
+    const trial = readTrial() || { starts: 0, closes: 0 }
+    if (trial.starts >= 3) {
+      // Three trial starts never reached stable online: give up safely.
+      try { fs.writeFileSync(fallbackMarker, 'web-fallback\n'); fs.rmSync(trialMarker, { force: true }) } catch {}
+      console.log(`[${id}] identity trial gave up after ${trial.starts} starts - staying Web (one-view withheld; QR re-link to fix)`)
+    } else {
+      trial.starts += 1
+      try { fs.writeFileSync(trialMarker, JSON.stringify(trial)) } catch {}
+      androidIdentity = true; s.identityTrial = true
+      console.log(`[${id}] pairing-linked account: trialling Android identity (start ${trial.starts}/3) for one-view`)
+    }
+  }
   s.androidIdentity = androidIdentity
-  logOnce(`identity-${id}-${androidIdentity}`, `[${id}] companion identity: ${androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`, 3600000)
+  logOnce(`identity-${id}-${androidIdentity}-${s.identityTrial}`, `[${id}] companion identity: ${s.identityTrial ? 'Android trial after pairing-code link' : androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`, 3600000)
   const sock = makeWASocket({
     ...(version ? { version } : {}),
     auth: state,
@@ -654,7 +681,35 @@ async function startSession(id, name, opts = {}) {
     if (connection === 'open') {
       s.status = 'online'; s.qr = null; s.qrCount = 0; s.loggingOut = false // consecutive428 resets only after a stable >5min connection (below), not on a flap-open
       s.meId = sock.user?.id || s.meId || ''
-      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this old web link. Menu: Log out and re-link once to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
+      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this web link. Menu: Log out and re-link by QR to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
+      // Identity trial commit: 90s stable online as Android = proven.
+      if (s.identityTrial) {
+        if (s.identityTrialTimer) clearTimeout(s.identityTrialTimer)
+        s.identityTrialTimer = setTimeout(() => {
+          s.identityTrialTimer = null
+          if (s.sock !== sock || s.status !== 'online' || !s.identityTrial) return
+          try {
+            fs.writeFileSync(`${authDir(id)}/.identity-android`, 'android\n')
+            fs.rmSync(`${authDir(id)}/.identity-web-pairing`, { force: true })
+            fs.rmSync(`${authDir(id)}/.identity-android-trial`, { force: true })
+          } catch {}
+          s.identityTrial = false; s.error = ''
+          console.log(`[${id}] identity switch committed: Android (one-view delivered), session kept`)
+        }, 90000)
+      } else if (!s.androidIdentity && state.creds?.registered &&
+          fs.existsSync(`${authDir(id)}/.identity-web-pairing`) &&
+          !fs.existsSync(`${authDir(id)}/.identity-web-fallback`)) {
+        // Just linked by pairing code and WhatsApp kept this web socket
+        // open (no 515 restart): reconnect once so the Android trial
+        // above runs. Delay lets creds/history settle first.
+        if (s.identitySwitchTimer) clearTimeout(s.identitySwitchTimer)
+        s.identitySwitchTimer = setTimeout(() => {
+          s.identitySwitchTimer = null
+          if (s.sock !== sock || s.status !== 'online' || s.paused || s.stopped) return
+          console.log(`[${id}] pairing link done - reconnecting to trial Android identity`)
+          startSession(id, s.name, { force: true }).catch(() => {})
+        }, 15000)
+      }
       // Restored session: upload a fresh batch of pre-keys so peers never
       // reuse pre-keys the pre-restore session may already have consumed.
       try {
@@ -721,7 +776,34 @@ async function startSession(id, name, opts = {}) {
       else if (s.onlineSince && Date.now() - s.onlineSince > 60000)
         s.attempts = Math.max(0, (s.attempts || 0) - 1)
       s.onlineSince = 0
+      if (s.identityTrialTimer) { clearTimeout(s.identityTrialTimer); s.identityTrialTimer = null }
+      if (s.identitySwitchTimer) { clearTimeout(s.identitySwitchTimer); s.identitySwitchTimer = null }
       if (s.stopped) { s.status = 'offline'; return }
+      // Identity trial fallback: 401, or a second 428 before 90s stable,
+      // means WhatsApp rejected the Android identity for this session.
+      // Revert to the proven web identity and reconnect WITHOUT wiping
+      // auth - never let a trial destroy a working pairing-code link.
+      // If web then also 401s, the normal loggedOut path below wipes.
+      if (s.identityTrial && (code === DisconnectReason.loggedOut || code === 428)) {
+        let trial = { starts: 1, closes: 0 }
+        try { trial = JSON.parse(fs.readFileSync(`${authDir(id)}/.identity-android-trial`, 'utf8')) } catch {}
+        trial.closes = (trial.closes || 0) + 1
+        if (code === DisconnectReason.loggedOut || trial.closes >= 2) {
+          try {
+            fs.writeFileSync(`${authDir(id)}/.identity-web-fallback`, 'web-fallback\n')
+            fs.rmSync(`${authDir(id)}/.identity-android-trial`, { force: true })
+            fs.rmSync(`${authDir(id)}/.identity-android`, { force: true })
+          } catch {}
+          s.identityTrial = false; s.androidIdentity = false
+          s.error = 'One-view media is withheld from this web link. Menu: Log out and re-link by QR to receive one-view.'
+          console.log(`[${id}] identity trial reverted to Web after code ${code} - session kept, one-view withheld`)
+          s.forceDelay = 5000
+          scheduleReconnect(id, s, undefined, { force: true })
+          return
+        }
+        try { fs.writeFileSync(`${authDir(id)}/.identity-android-trial`, JSON.stringify(trial)) } catch {}
+        console.log(`[${id}] identity trial close ${trial.closes} (code ${code}) - one more try before reverting`)
+      }
       if (code === DisconnectReason.loggedOut) {
         // 401 loggedOut: WhatsApp has invalidated this device session
         // (unlinked from the phone, or a stale/duplicate session was
@@ -1204,6 +1286,8 @@ async function doCommand(c) {
         fs.mkdirSync(authDir(id), { recursive: true })
         fs.writeFileSync(`${authDir(id)}/.identity-web-pairing`, 'web-pairing\n')
         fs.rmSync(`${authDir(id)}/.identity-android`, { force: true })
+        fs.rmSync(`${authDir(id)}/.identity-android-trial`, { force: true })
+        fs.rmSync(`${authDir(id)}/.identity-web-fallback`, { force: true })
       } catch {}
       s.androidIdentity = false
       await startSession(id, s.name, { force: true })
@@ -1218,7 +1302,7 @@ async function doCommand(c) {
     try {
       const code = await s.sock.requestPairingCode(num)
       pairingCooldown.delete(id)
-      console.log(`[${id}] pairing code requested (web identity; one-view needs QR re-link)`)
+      console.log(`[${id}] pairing code requested (web identity for code; Android trial after link for one-view)`)
       return { code: String(code) }
     } catch (e) {
       const m = String(e?.message || e)
