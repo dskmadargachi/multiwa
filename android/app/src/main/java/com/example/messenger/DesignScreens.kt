@@ -109,7 +109,7 @@ fun DesignHeader(
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (accountName.isNotEmpty() && onAccount != null) {
-            AccountPill(accountName, onAccount)
+            AccountPill(accountName, onClick = onAccount)
             Spacer(Modifier.width(4.dp))
         }
         actions()
@@ -289,6 +289,21 @@ fun ContactInfoScreen(
     var serverMedia by remember(number) { mutableStateOf<List<Msg>?>(null) }
     var mediaCount by remember(number) { mutableIntStateOf(-1) }
     var isBlocked by remember(number) { mutableStateOf<Boolean?>(null) }
+    var presence by remember(number) { mutableStateOf("unknown") }
+    var lastSeen by remember(number) { mutableStateOf(0L) }
+    LaunchedEffect(number) {
+        while (true) {
+            try {
+                val pj = withContext(Dispatchers.IO) {
+                    JSONObject(call(url, key, "GET", "/api/presence?account=$account&number=$number"))
+                }
+                presence = pj.optString("state", "unknown")
+                lastSeen = if (pj.isNull("last_seen")) 0L else pj.optLong("last_seen", 0L)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { /* presence is best-effort */ }
+            kotlinx.coroutines.delay(10000)
+        }
+    }
     val media = serverMedia ?: msgs.filter { it.mediaKey.isNotEmpty() }
     LaunchedEffect(number) {
         try {
@@ -330,6 +345,25 @@ fun ContactInfoScreen(
                 Text(title, style = MaterialTheme.typography.headlineLarge)
                 Text(prettyNumber(number), fontFamily = FontFamily.Monospace, fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val presenceLine = when {
+                    presence == "composing" -> "typing…"
+                    presence == "recording" -> "recording audio…"
+                    presence == "available" -> "online"
+                    presence == "offline" && lastSeen > 0 -> lastSeenText(lastSeen)
+                    else -> ""
+                }
+                if (presenceLine.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (presence == "available" || presence == "composing" || presence == "recording") {
+                            Box(Modifier.size(9.dp).clip(CircleShape).background(WaGreen))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(presenceLine, style = MaterialTheme.typography.bodyMedium,
+                            color = if (presence == "available") WaGreen
+                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = onMessage, shape = RoundedCornerShape(999.dp),

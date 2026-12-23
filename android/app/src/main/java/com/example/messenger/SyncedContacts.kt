@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -80,7 +81,8 @@ fun contactsCsv(contacts: List<SyncedContact>): String {
 // (messaging-history.set, contacts.upsert/update). MultiWA never reads the
 // phone address book and needs no contacts permission.
 
-data class SyncedContact(val name: String, val number: String, val avatar: String)
+data class SyncedContact(val name: String, val number: String, val avatar: String,
+    val presence: String = "unknown", val lastSeen: Long = 0L)
 
 /** Display-name priority: saved name > push/notify name > number. */
 fun contactDisplayName(saved: String, notify: String, number: String): String = when {
@@ -101,7 +103,9 @@ suspend fun fetchSyncedContacts(url: String, key: String, sel: Int): List<Synced
         val name = contactDisplayName(
             o.optString("saved_name"), o.optString("notify_name"), number
         )
-        out += SyncedContact(name, number, if (o.isNull("avatar")) "" else o.optString("avatar"))
+        out += SyncedContact(name, number, if (o.isNull("avatar")) "" else o.optString("avatar"),
+            o.optString("presence", "unknown"),
+            if (o.isNull("last_seen")) 0L else o.optLong("last_seen", 0L))
     }
     return out.distinctBy { it.number }.sortedBy { it.name.lowercase() }
 }
@@ -130,7 +134,38 @@ fun SelectContactScreen(
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { emptyList() }
     }
-    val list = contacts ?: emptyList()
+    var presenceMap by remember(sel) { mutableStateOf<Map<String, Pair<String, Long>>>(emptyMap()) }
+    LaunchedEffect(sel, contacts) {
+        val nums = (contacts ?: emptyList()).map { it.number }
+        if (nums.isEmpty()) return@LaunchedEffect
+        while (true) {
+            try {
+                val j = withContext(Dispatchers.IO) {
+                    JSONObject(call(url, key, "GET",
+                        "/api/presence?account=$sel&numbers=" + nums.joinToString(",")))
+                }
+                val po = j.optJSONObject("presence")
+                if (po != null) {
+                    val m = mutableMapOf<String, Pair<String, Long>>()
+                    val keys = po.keys()
+                    while (keys.hasNext()) {
+                        val n = keys.next(); val o = po.optJSONObject(n) ?: continue
+                        m[n] = o.optString("state", "unknown") to
+                            (if (o.isNull("last_seen")) 0L else o.optLong("last_seen", 0L))
+                    }
+                    presenceMap = m
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { /* presence is best-effort */ }
+            delay(15000)
+        }
+    }
+    val list = (contacts ?: emptyList()).map { c ->
+        val p = presenceMap[c.number]
+        if (p == null) c else c.copy(presence = p.first, lastSeen = p.second)
+    }.sortedWith(compareBy<SyncedContact> {
+        if (it.presence == "available" || it.presence == "composing" || it.presence == "recording") 0 else 1
+    }.thenBy { it.name.lowercase() })
     val shown = list.filter {
         filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) || it.number.contains(filter.trim())
     }
@@ -323,8 +358,19 @@ fun SelectContactScreen(
                         Column(Modifier.weight(1f)) {
                             Text(c.name, style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(prettyNumber(c.number), style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+                            val online = c.presence == "available" || c.presence == "composing" || c.presence == "recording"
+                            Text(when {
+                                    online -> "online"
+                                    c.presence == "offline" && c.lastSeen > 0 -> lastSeenText(c.lastSeen)
+                                    else -> prettyNumber(c.number)
+                                }, style = MaterialTheme.typography.bodyMedium,
+                                color = if (online) WaGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (c.presence == "available" || c.presence == "composing" || c.presence == "recording") {
+                            Spacer(Modifier.width(10.dp))
+                            Box(Modifier.size(11.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(WaGreen))
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,

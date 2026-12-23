@@ -450,7 +450,7 @@ fun KeptBadge() {
 
 // Account switcher pill shown in headers (design: avatar + name + expand).
 @Composable
-fun AccountPill(name: String, onClick: () -> Unit) {
+fun AccountPill(name: String, compact: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
@@ -465,7 +465,7 @@ fun AccountPill(name: String, onClick: () -> Unit) {
         }
         Spacer(Modifier.width(6.dp))
         Text(name, color = topBarText(), style = MaterialTheme.typography.labelLarge,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = if (compact) 56.dp else 110.dp))
         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch account",
             tint = topBarText(), modifier = Modifier.size(18.dp))
     }
@@ -830,15 +830,18 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                     // incoming-call notice only (no call buttons: Baileys cannot call)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.size(38.dp).clip(CircleShape)
+                            Modifier.size(30.dp).clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.PhoneMissed, contentDescription = null, modifier = Modifier.size(20.dp),
+                            Icon(Icons.Filled.PhoneMissed, contentDescription = null, modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.error)
                         }
+                        Spacer(Modifier.width(8.dp))
+                        Text(m.body.ifBlank { "Incoming call" }, style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         Spacer(Modifier.width(10.dp))
-                        Text(m.body, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        MsgMeta(m, out)
                     }
                 } else if (m.mediaType == "location" || m.mediaType == "contact" || m.mediaType == "poll") {
                     SpecialCard(m, onOpenChat, onLong, url, key)
@@ -861,7 +864,8 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
                         modifier = Modifier.padding(top = 5.dp)
                     ) { Text(rx.joinToString(" "), modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)) }
                 }
-                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) { MsgMeta(m, out) }
+                if (m.mediaType != "call")
+                    Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) { MsgMeta(m, out) }
                 if (out && m.status == "failed") {
                     Text(
                         "Not sent: " + m.error.ifEmpty { "unknown error" },
@@ -3172,7 +3176,7 @@ fun MessengerScreen() {
                         if (isGroup(openNumber!!)) showGroupInfo = true else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar)
                     }) {
                         Text(convTitle(openNumber!!, threadName), color = topBarText(),
-                            style = MaterialTheme.typography.headlineMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val sub = when {
                             isGroup(openNumber!!) -> "Group"
@@ -3180,17 +3184,17 @@ fun MessengerScreen() {
                             presence == "recording" -> "recording audio…"
                             presence == "available" -> "online"
                             presence == "offline" && lastSeen > 0 -> lastSeenText(lastSeen)
-                            else -> ""
+                            else -> prettyNumber(openNumber!!)
                         }
                         if (sub.isNotEmpty()) Text(sub, color = topBarText().copy(alpha = 0.85f),
                             style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    AccountPill(cur?.name ?: "Account") { showAccounts = true }
-                    IconButton(onClick = { showMsgSearch = true }) {
+                    AccountPill(cur?.name ?: "Account", compact = true) { showAccounts = true }
+                    IconButton(onClick = { showMsgSearch = true }, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Filled.Search, contentDescription = "Search messages", tint = topBarText())
                     }
                     Box {
-                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             if (isGroup(openNumber!!)) {
                                 DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },

@@ -1985,11 +1985,22 @@ while (true) {
       if (Date.now() - s.missingSince > 15000) await stopSession(id)
     }
 
-    for (const w of watch || []) {
+    // Presence subscriptions (chat header, profile, contacts screen).
+    // Throttled: at most 25 subscribes per 3s sync cycle, stalest first,
+    // re-subscribe every 2 minutes (WhatsApp answers each subscribe with
+    // the current presence, which keeps "online" fresh and honest).
+    // Subscribing never changes OUR visibility: hide-online / hide-last-
+    // seen privacy is applied separately and stays exactly as set.
+    let subBudget = 25
+    const watchSorted = [...(watch || [])].sort((a, b) =>
+      (subscribed.get(a.account_id + ':' + a.number) || 0) -
+      (subscribed.get(b.account_id + ':' + b.number) || 0))
+    for (const w of watchSorted) {
+      if (subBudget <= 0) break
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
-      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 240000) continue
-      subscribed.set(k, Date.now())
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 120000) continue
+      subscribed.set(k, Date.now()); subBudget--
       s.sock.presenceSubscribe(toJid(w.number)).catch(() => {})
     }
 

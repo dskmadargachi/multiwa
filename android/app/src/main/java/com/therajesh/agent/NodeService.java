@@ -98,8 +98,10 @@ public class NodeService extends Service {
         int mode = android.net.wifi.WifiManager.WIFI_MODE_FULL;
         wifi = wm.createWifiLock(mode, "rajesh:whatsapp");
         wifi.setReferenceCounted(false);
-        // Timed like the wake lock, refreshed in refreshNote().
-        if (!wifi.isHeld()) wifi.acquire(10 * 60 * 1000L);
+        // WifiLock has no timed acquire (that is WakeLock only); held
+        // while the service runs, released in onDestroy, re-checked in
+        // refreshNote().
+        if (!wifi.isHeld()) wifi.acquire();
       }
     } catch (Exception ignored) {}
     NodeBridge.start(this);
@@ -214,7 +216,7 @@ public class NodeService extends Service {
 
   private void refreshNote() {
     try { if (wake != null && !wake.isHeld()) wake.acquire(10 * 60 * 1000L); } catch (Exception ignored) {}
-    try { if (wifi != null && !wifi.isHeld()) wifi.acquire(10 * 60 * 1000L); } catch (Exception ignored) {}
+    try { if (wifi != null && !wifi.isHeld()) wifi.acquire(); } catch (Exception ignored) {}
     JSONObject s = NodeBridge.readStatus(this);
     String state = s == null ? "starting" : s.optString("state", "starting");
     String err = s == null ? "" : s.optString("error", "");

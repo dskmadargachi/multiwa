@@ -496,20 +496,41 @@ async function handle(req, res, url, raw) {
   }
   if (req.method === 'GET' && p === '/api/presence') {
     const acc = Number(url.searchParams.get('account')) || 0
-    const num = norm(url.searchParams.get('number'))
-    if (!acc || !num) return json({ error: 'account and number required' }, 400)
-    const watch = db.presence_watch.find((w) => w.account_id === acc && w.number === num)
-    if (watch) { if (watch.until - now < 60000) { watch.until = now + 90000; save() } }
-    else { db.presence_watch.push({ account_id: acc, number: num, until: now + 90000 }); save() }
-    const r = db.presence.find((x) => x.account_id === acc && x.number === num)
-    let state = 'unknown'
-    if (r) {
-      const age = now - r.updated_at
-      if (r.state === 'composing' || r.state === 'recording') state = age < 12000 ? r.state : 'available'
-      else if (r.state === 'available' || r.state === 'paused') state = 'available'
-      else if (r.state === 'unavailable') state = 'offline'
+    // Single number (chat header / profile) or batch numbers=a,b,c
+    // (contacts screen: online contacts sorted to the top with a dot).
+    const nums = [...new Set(String(url.searchParams.get('numbers') || url.searchParams.get('number') || '')
+      .split(',').map((s) => norm(s)).filter(Boolean))].slice(0, 400)
+    if (!acc || !nums.length) return json({ error: 'account and number required' }, 400)
+    let changed = false
+    for (const num of nums) {
+      const watch = db.presence_watch.find((w) => w.account_id === acc && w.number === num)
+      if (watch) { if (watch.until - now < 60000) { watch.until = now + 90000; changed = true } }
+      else { db.presence_watch.push({ account_id: acc, number: num, until: now + 90000 }); changed = true }
     }
-    return json({ state, last_seen: r?.last_seen || null })
+    if (changed) save()
+    const one = (num) => {
+      const r = db.presence.find((x) => x.account_id === acc && x.number === num)
+      let state = 'unknown'
+      if (r) {
+        const age = now - r.updated_at
+        // 'available' is only trusted while fresh: the relay re-subscribes
+        // watched numbers every 2 minutes and WhatsApp answers with the
+        // current presence, so a stale 'available' means the subscription
+        // lapsed - never show a wrong green dot / "online".
+        if (r.state === 'composing' || r.state === 'recording')
+          state = age < 12000 ? r.state : (age < 600000 ? 'available' : 'unknown')
+        else if (r.state === 'available' || r.state === 'paused')
+          state = age < 600000 ? 'available' : 'unknown'
+        else if (r.state === 'unavailable') state = 'offline'
+      }
+      return { state, last_seen: r?.last_seen || null }
+    }
+    if (url.searchParams.get('numbers')) {
+      const presence = {}
+      for (const num of nums) presence[num] = one(num)
+      return json({ presence })
+    }
+    return json(one(nums[0]))
   }
   if (req.method === 'GET' && p === '/api/groups') {
     const acc = Number(url.searchParams.get('account')) || 0
@@ -536,7 +557,16 @@ async function handle(req, res, url, raw) {
     // Nameless contacts stay (UI shows +number): filtering them out hid
     // every contact whose name WhatsApp had not synced yet.
     const contacts = [...byNum.values()]
-      .map((c) => ({ ...c, avatar: db.avatars.find((a) => a.account_id === acc && a.number === c.number)?.media_key || null }))
+      .map((c) => {
+        const r = db.presence.find((x) => x.account_id === acc && x.number === c.number)
+        const age = r ? now - r.updated_at : Infinity
+        const presence = !r ? 'unknown'
+          : (r.state === 'composing' || r.state === 'recording') ? (age < 600000 ? 'available' : 'unknown')
+          : (r.state === 'available' || r.state === 'paused') ? (age < 600000 ? 'available' : 'unknown')
+          : r.state === 'unavailable' ? 'offline' : 'unknown'
+        return { ...c, avatar: db.avatars.find((a) => a.account_id === acc && a.number === c.number)?.media_key || null,
+          presence, last_seen: r?.last_seen || null }
+      })
       .sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) ||
         String(a.name || a.number).localeCompare(String(b.name || b.number)))
     return json({ contacts })
