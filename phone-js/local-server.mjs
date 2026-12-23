@@ -92,10 +92,7 @@ function save() {
 }
 // Immediate flush for incoming messages (async write starts now, does
 // not block the loop; coalesces if a write is already in flight).
-function saveNow() {
-  clearTimeout(saveTimer)
-  writeDb()
-}
+function saveNow() { save() } // v1.51: per-message full-DB stringify stalled loop; coalesced save max ~1/1.5s
 // Awaitable durable flush (web outbox must not report done before the
 // row it created survives a kill).
 async function flushDb() {
@@ -520,7 +517,7 @@ async function handle(req, res, url, raw) {
         if (r.state === 'composing' || r.state === 'recording')
           state = age < 12000 ? r.state : (age < 600000 ? 'available' : 'unknown')
         else if (r.state === 'available' || r.state === 'paused')
-          state = age < 600000 ? 'available' : 'unknown'
+          state = age < 150000 ? 'available' : 'unknown'
         else if (r.state === 'unavailable') state = 'offline'
       }
       return { state, last_seen: r?.last_seen || null }
@@ -1099,9 +1096,9 @@ async function handle(req, res, url, raw) {
     const prev = db.presence.find((x) => x.account_id === Number(body.account) && x.number === num)
     const st = String(body.state).slice(0, 20)
     const ls = body.last_seen ? Number(body.last_seen) * (Number(body.last_seen) < 1e11 ? 1000 : 1)
-      : (st === 'unavailable' ? now : prev?.last_seen ?? null)
+      : (prev?.last_seen ?? null) // never fabricate last_seen
     db.presence = db.presence.filter((x) => !(x.account_id === Number(body.account) && x.number === num))
-    db.presence.push({ account_id: Number(body.account), number: num, state: st, updated_at: now, last_seen: ls }); save()
+    db.presence.push({ account_id: Number(body.account), number: num, state: st, updated_at: now, last_seen: ls }) // volatile: no full-DB save per presence
     return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/status') {

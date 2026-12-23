@@ -75,7 +75,7 @@ public class NodeBridge {
           setEnv("TMPDIR", tmpDir.getAbsolutePath());
           setEnv("TEMP", tmpDir.getAbsolutePath());
           setEnv("TMP", tmpDir.getAbsolutePath());
-          setEnv("UV_THREADPOOL_SIZE", "2");
+          setEnv("UV_THREADPOOL_SIZE", "4");
           File data = new File(bridgeDir(c), "wa-data"); data.mkdirs();
           setEnv("DATA_DIR", data.getAbsolutePath());
           boolean redirected = false;

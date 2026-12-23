@@ -434,7 +434,7 @@ async function applyPresenceInner(id, s, attempt = 0) {
       if (s.sock !== sockAtStart) return // replaced mid-write: new socket reapplies
       await sockAtStart.updateOnlinePrivacy(s.hideOnline ? 'match_last_seen' : 'all')
       if (s.sock !== sockAtStart) return
-      s.appliedHide = hideKey
+      s.appliedHide = hideKey; try { fs.writeFileSync(`${authDir(id)}/.applied-hide`, hideKey) } catch {}
       s.privacyError = ''
       console.log(`[${id}] last-seen privacy -> ${s.hideLastSeen ? 'none (hidden)' : 'all'}, online -> ${s.hideOnline ? 'match_last_seen' : 'all'}`)
     } catch (e) {
@@ -609,7 +609,7 @@ async function startSession(id, name, opts = {}) {
     // appliedHide starts false (= last-seen visible, WhatsApp default) so
     // first connect does NOT push updateLastSeenPrivacy('all') and undo a
     // hide choice made in WhatsApp itself / before a restore.
-    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, hideLastSeen: false, keepViewOnce: true, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0, appliedHide: '00', logoutCount: 0 }
+    s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, hideLastSeen: false, keepViewOnce: true, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0, appliedHide: (() => { try { return fs.readFileSync(`${authDir(id)}/.applied-hide`,'utf8').trim() || '00' } catch { return '00' } })(), logoutCount: 0 }
     sessions.set(id, s)
   }
   // Apply the owner's toggles BEFORE connecting, so a hide-online account
@@ -869,7 +869,7 @@ async function startSession(id, name, opts = {}) {
       // showed "attempt 1" forever and reconnects never slowed down
       // (428 churn, battery, restriction risk). A 1-5 min connection
       // only earns one step back.
-      if (s.onlineSince && Date.now() - s.onlineSince > 5 * 60000) { s.attempts = 0; s.consecutive428 = 0 }
+      if (s.onlineSince && Date.now() - s.onlineSince > 30 * 60000) { s.attempts = 0; s.consecutive428 = 0 } // v1.51: 5min reset made 428 cycle attempt-1 forever
       else if (s.onlineSince && Date.now() - s.onlineSince > 60000)
         s.attempts = Math.max(0, (s.attempts || 0) - 1)
       s.onlineSince = 0
@@ -1885,7 +1885,7 @@ while (true) {
         if (!s) sessions.set(id, { sock: null, status: 'paused', qr: null, stopped: false, paused: true,
           duplicateOf: dupOf, name: a.name, hideOnline: !!a.hide_online, hideLastSeen: !!a.hide_last_seen,
           keepViewOnce: a.keep_view_once !== false, readReceipts: a.read_receipts !== false,
-          hideDoubleTick: !!a.hide_double_tick, attempts: 0, appliedHide: '00', logoutCount: 0,
+          hideDoubleTick: !!a.hide_double_tick, attempts: 0, appliedHide: (() => { try { return fs.readFileSync(`${authDir(id)}/.applied-hide`,'utf8').trim() || '00' } catch { return '00' } })(), logoutCount: 0,
           error: 'Duplicate copy of another account on this phone - delete this copy. The original stays linked.' })
         else if (!s.duplicateOf) {
           s.duplicateOf = dupOf; s.paused = true; s.status = 'paused'; s.qr = null
@@ -1911,7 +1911,7 @@ while (true) {
         if (a.command === 'pause') {
           sessions.set(id, { sock: null, status: 'paused', qr: null, stopped: false, paused: true, name: a.name,
             hideOnline: !!a.hide_online, hideLastSeen: !!a.hide_last_seen, keepViewOnce: a.keep_view_once !== false, readReceipts: a.read_receipts !== false, hideDoubleTick: !!a.hide_double_tick,
-            error: '', attempts: 0, appliedHide: '00', logoutCount: 0 })
+            error: '', attempts: 0, appliedHide: (() => { try { return fs.readFileSync(`${authDir(id)}/.applied-hide`,'utf8').trim() || '00' } catch { return '00' } })(), logoutCount: 0 })
           continue
         }
         startSession(id, a.name, { hideOnline: a.hide_online, hideLastSeen: a.hide_last_seen, keepViewOnce: a.keep_view_once !== false, readReceipts: a.read_receipts, hideDoubleTick: a.hide_double_tick }).catch((e) => console.log(`[${id}] start error:`, e.message)); continue
@@ -2006,8 +2006,7 @@ while (true) {
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
       if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 120000) continue
-      subscribed.set(k, Date.now()); subBudget--
-      s.sock.presenceSubscribe(toJid(w.number)).catch(() => {})
+      subBudget--; const kk=k; s.sock.presenceSubscribe(toJid(w.number)).then(()=>subscribed.set(kk,Date.now())).catch(() => {})
     }
 
     refreshAvatars().catch((e) => logOnce('avatar-error', 'avatar error: ' + e.message, 300000))
