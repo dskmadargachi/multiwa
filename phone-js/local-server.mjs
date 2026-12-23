@@ -1857,9 +1857,13 @@ function stageDue(b, stage, manual) {
   const st = (b.stage_state || {})[stage]
   return !st || Date.now() >= (st.next_try || 0)
 }
+const STAGE_INTERVAL_MS = { messages: 5*60000, pull: 5*60000, profiles: 15*60000, sessions: 5*60000, 'session-push': 5*60000, purge: 60*60000 }
 function stageDone(b, stage) {
+  // v1.54 CPU root cause: success left next_try=0, so EVERY backup stage
+  // (messages/profiles/pull/session crypto) reran every 60s forever -
+  // PowerGenie killed the fg-service for abnormal CPU load.
   b.stage_state = b.stage_state || {}
-  if (b.stage_state[stage]?.fails) { b.stage_state[stage] = { fails: 0, next_try: 0, last_error: '' }; save() }
+  b.stage_state[stage] = { fails: 0, next_try: Date.now() + (STAGE_INTERVAL_MS[stage] || 5*60000), last_error: '' }
 }
 function stageFailed(b, stage, e) {
   b.stage_state = b.stage_state || {}
@@ -2149,7 +2153,7 @@ async function syncBackup(manual = false) {
     return { ok: true, pushed, pulled, sessions_restored: sessionsRestored }
   } finally { backupBusy = false }
 }
-setInterval(() => { const b = db.backup; if (b?.enabled && b.key && !db.accounts.some((a)=>a.status==='connecting')) syncBackup().catch(() => {}) }, 60000) // v1.50: backup crypto/JSON during reconnect flap starved keepalive
+setInterval(() => { const b = db.backup; if (b?.enabled && b.key && !db.accounts.some((a)=>a.status==='connecting')) syncBackup().catch(() => {}) }, 180000) // v1.54 CPU // v1.50: backup crypto/JSON during reconnect flap starved keepalive
 // ---------- MultiWA Web outbox (web -> Worker -> this phone -> Baileys) ----------
 let webOutboxBusy=false
 let webOutboxFails=0, webOutboxNextAt=0
@@ -2318,7 +2322,7 @@ async function pollWebOutbox(){
       ' (retry in '+Math.round((webOutboxNextAt-Date.now())/1000)+'s)')
   } finally{webOutboxBusy=false}
 }
-setInterval(pollWebOutbox,10000)
+setInterval(pollWebOutbox,20000) // v1.54 CPU
 
 
 export function startLocalServer(port) {

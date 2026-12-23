@@ -621,18 +621,28 @@ function reconnectDelay(s, code) {
   // again is exactly the churn that earns restrictions; start at 15s
   // and grow to 5 minutes. Messages are not lost meanwhile: WhatsApp
   // re-delivers offline messages on the next connect.
-  if (code === 428) return jitter(Math.min(2 * 60 * 1000, 20000 * 2 ** att)) // v1.53 cap 2m: freeze closes inflated attempts to 136s+ waits
-  if (code === 408) return jitter(Math.min(60000, 8000 * 2 ** att))
+  if (code === 428) return jitter(Math.min(3 * 60 * 1000, 25000 * 2 ** att)) // v1.54: don't hammer after termination
+  if (code === 408) return jitter(Math.min(2 * 60 * 1000, 15000 * 2 ** att)) // simultaneous 408 = network/freeze, back off
   return jitter(Math.min(2 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
 }
+let closeClusterAt = 0, closeClusterIdx = 0
 function scheduleReconnect(id, s, code, opts = {}) {
   if (s.stopped || s.paused) { if (s.stopped) s.status = 'offline'; return false }
+  // v1.54 duplicate-socket root cause: app-opened/network force timers
+  // fired while a socket was already connecting, then startSession
+  // (fromTimer bypass) ended it and made a second socket, repeatedly.
+  // A live/connecting/QR socket is NEVER replaced by a timer; only
+  // paths that first end+null the socket may schedule.
+  if (s.sock && ['online', 'connecting', 'qr'].includes(s.status)) return false
+  if (s.starting) return false
   // One pending reconnect per account: watchdog + close handler + a
   // command racing each other used to clear/reschedule the timer and
   // inflate attempts, then start overlapping sockets.
   if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
-  const delay = reconnectDelay(s, code) + ((Number(id) - 1) % 5) * 5000 // v1.52: 4s stagger (acct1 vs 6) was no stagger at all
+  let clusterExtra = 0
+  if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 7000; else { closeClusterAt = now; closeClusterIdx = 0 } }
+  const delay = reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 6000 + clusterExtra // v1.54 true stagger + simultaneous-close cluster spread
   if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
     `auto-reconnect in ${Math.round(delay / 1000)}s`
@@ -671,9 +681,9 @@ async function startSession(id, name, opts = {}) {
   // left alone; only an explicit force (restart/logout paths end the
   // socket first) or the reconnect timer may start a new one. A
   // pending reconnect timer also means "already handled".
-  if (!opts.force && !opts.fromTimer) {
+  if (!opts.force) {
     if (s.sock && ['online', 'qr', 'connecting'].includes(s.status)) return
-    if (s.reconnectTimer) return
+    if (s.reconnectTimer && !opts.fromTimer) return
   }
   // Generation token: every start/stop/pause bumps it; handlers and
   // in-flight starts from an older generation must never touch state,
@@ -1391,7 +1401,7 @@ async function startSession(id, name, opts = {}) {
   } catch (e) {
     if (s.generation !== gen || s.paused) { s.status = s.paused ? 'paused' : s.status; return }
     // Never leave a dead session blocking retry: log, mark error, retry.
-    s.status = 'connecting'; s.error = e.message || String(e)
+    s.sock = null; s.status = 'connecting'; s.error = e.message || String(e)
     console.log(`[${id}] start error: ${s.error}`)
     scheduleReconnect(id, s, undefined)
   } finally { if (s.startingGen === gen) { s.starting = false; s.startingGen = 0 } } // an old start must not clear a newer start's guard
@@ -1893,8 +1903,10 @@ while (true) {
         if (!firstFg && Date.now() - fj.at < 120000) {
           let idx = 0
           for (const [id, s] of sessions) {
-            if (s.stopped || s.paused || s.status === 'online' || s.status === 'qr' || s.starting) continue
-            s.attempts = 0; s.forceDelay = (idx++) * 5000
+            if (s.stopped || s.paused || s.sock || s.starting) continue // v1.54: only accounts truly waiting (no socket); connecting socket left alone
+            if (Date.now() - (s.lastForegroundForceAt || 0) < 60000) continue
+            s.lastForegroundForceAt = Date.now()
+            s.attempts = Math.min(s.attempts || 0, 1); s.forceDelay = (idx++) * 7000
             console.log(`[${id}] app opened - reconnecting now`)
             scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
           }
@@ -1911,7 +1923,7 @@ while (true) {
         lastNetworkAt = nj.at
         if (!first && Date.now() - nj.at < 120000) {
           for (const [id, s] of sessions) {
-            if (s.stopped || s.paused || s.status === 'online' || s.status === 'qr') continue
+            if (s.stopped || s.paused || s.sock || s.starting) continue // v1.54 no-sock only
             // A flapping network fired this repeatedly and each time it
             // reset attempts to 1 and force-rescheduled, defeating the
             // backoff entirely (reconnect storm). Now: at most one
@@ -2093,7 +2105,7 @@ while (true) {
     // the current presence, which keeps "online" fresh and honest).
     // Subscribing never changes OUR visibility: hide-online / hide-last-
     // seen privacy is applied separately and stays exactly as set.
-    let subBudget = 12 // v1.50: 25 subscribes/3s x2 accounts flooded the socket after every flap
+    let subBudget = 6 // v1.54 CPU: presence subscribes halved
     const watchSorted = [...(watch || [])].sort((a, b) =>
       (subscribed.get(a.account_id + ':' + a.number) || 0) -
       (subscribed.get(b.account_id + ':' + b.number) || 0))
@@ -2228,5 +2240,5 @@ while (true) {
   // If the local server is unreachable, polling it every 3s forever
   // only burns battery and fills the Log; back off to 15s. Jobs wait
   // safely in the local DB meanwhile.
-  await sleep(syncFails ? Math.min(15000, 3000 * 2 ** Math.min(syncFails, 3)) : Date.now() - relayStartedAt < 60000 ? 700 : 3000) // v1.53 fast first minute: accounts discovered/connected without 3s steps
+  await sleep(syncFails ? Math.min(20000, 4000 * 2 ** Math.min(syncFails, 3)) : Date.now() - relayStartedAt < 60000 ? 1500 : 4000) // v1.54 CPU: 700ms/3s sync loop starved event loop (PowerGenie kill)
 }
