@@ -87,7 +87,7 @@ async function writeDb() {
 }
 function save() {
   clearTimeout(saveTimer)
-  const wait = Math.max(150, lastSaveWrite + 1500 - Date.now())
+  const wait = Math.max(150, lastSaveWrite + 4000 - Date.now()) // v1.55 full-DB stringify max 1/4s
   saveTimer = setTimeout(() => { writeDb() }, wait)
 }
 // Immediate flush for incoming messages (async write starts now, does
@@ -517,7 +517,7 @@ async function handle(req, res, url, raw) {
         if (r.state === 'composing' || r.state === 'recording')
           state = age < 12000 ? r.state : (age < 600000 ? 'available' : 'unknown')
         else if (r.state === 'available' || r.state === 'paused')
-          state = age < 150000 ? 'available' : 'unknown'
+          state = age < 360000 ? 'available' : 'unknown' // v1.55 resubscribe 5m
         else if (r.state === 'unavailable') state = 'offline'
       }
       return { state, last_seen: r?.last_seen || null }

@@ -641,7 +641,7 @@ function scheduleReconnect(id, s, code, opts = {}) {
   if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
   let clusterExtra = 0
-  if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 7000; else { closeClusterAt = now; closeClusterIdx = 0 } }
+  if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 20000; else { closeClusterAt = now; closeClusterIdx = 0 } } // v1.55 spread 20s
   const delay = reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 6000 + clusterExtra // v1.54 true stagger + simultaneous-close cluster spread
   if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
@@ -771,7 +771,7 @@ async function startSession(id, name, opts = {}) {
     printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
     generateHighQualityLinkPreview: false,
     agent: (s.agent = newAccountAgent()), fetchAgent: s.agent,
-    connectTimeoutMs: 20000, keepAliveIntervalMs: 15000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
+    connectTimeoutMs: 20000, keepAliveIntervalMs: 30000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5, // v1.55 keepAlive Baileys default 30s (15s = 408 after 20s silence, all accounts together)
   })
   s.sock = sock; s.connectingSince = Date.now(); s.socketCreatedAt = Date.now()
   s.qrCount = 0; s.versionUsed = version || BUNDLED_VERSION
@@ -871,41 +871,52 @@ async function startSession(id, name, opts = {}) {
         }
       } catch {}
       applyPresence(id, s)
-      // Pull ALL saved contacts, not only incremental updates: WhatsApp
-      // sends the full contact list in app-state sync, but after the
-      // first pairing only 1-by-1 updates arrived ("contacts synced: 1"
-      // dozens of times in the log). A throttled resyncAppState asks
-      // WhatsApp for the regular collections again; Baileys emits the
-      // contacts through contacts.upsert, handled above. At most once
-      // per 6 hours per account (marker file survives restarts), never
-      // on every reconnect flap.
-      try {
-        const marker = `${authDir(id)}/.contacts-resync-at`
-        let last = 0; try { last = Number(fs.readFileSync(marker, 'utf8')) || 0 } catch {} // missing marker = never resynced, must run
-        if (Date.now() - last > 6 * 3600 * 1000 && typeof sock.resyncAppState === 'function') {
-          // Marker written ONLY after success: writing it first meant a
-          // failed/interrupted resync blocked retry for 6 hours.
-          sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
-            .then(() => { try { fs.writeFileSync(marker, String(Date.now())) } catch {}
-              console.log(`[${id}] contacts resync requested from WhatsApp`) })
-            .catch((e) => logOnce('contacts-resync-' + id,
-              `[${id}] contacts resync failed: ${e.message}`, 3600000))
+      // v1.55: heavy on-open work (app-state resync + group fetch for
+      // EVERY account at once) ran immediately on connect and starved
+      // keepalive / flooded WhatsApp in the first minute - exactly
+      // when the Log shows all accounts dying together. Defer until
+      // the socket has been stable 45s, staggered per account; a flap
+      // before that skips it entirely (next stable connect retries).
+      if (s.heavyTimer) clearTimeout(s.heavyTimer)
+      s.heavyTimer = setTimeout(() => {
+        s.heavyTimer = null
+        if (s.sock !== sock || s.status !== 'online' || s.paused || s.stopped) return
+        // Pull ALL saved contacts, not only incremental updates: WhatsApp
+        // sends the full contact list in app-state sync, but after the
+        // first pairing only 1-by-1 updates arrived ("contacts synced: 1"
+        // dozens of times in the log). A throttled resyncAppState asks
+        // WhatsApp for the regular collections again; Baileys emits the
+        // contacts through contacts.upsert, handled above. At most once
+        // per 6 hours per account (marker file survives restarts), never
+        // on every reconnect flap.
+        try {
+          const marker = `${authDir(id)}/.contacts-resync-at`
+          let last = 0; try { last = Number(fs.readFileSync(marker, 'utf8')) || 0 } catch {} // missing marker = never resynced, must run
+          if (Date.now() - last > 6 * 3600 * 1000 && typeof sock.resyncAppState === 'function') {
+            // Marker written ONLY after success: writing it first meant a
+            // failed/interrupted resync blocked retry for 6 hours.
+            sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
+              .then(() => { try { fs.writeFileSync(marker, String(Date.now())) } catch {}
+                console.log(`[${id}] contacts resync requested from WhatsApp`) })
+              .catch((e) => logOnce('contacts-resync-' + id,
+                `[${id}] contacts resync failed: ${e.message}`, 3600000))
+          }
+        } catch {}
+        // groupFetchAllParticipating is heavy: at most once per 30 minutes,
+        // not on every reconnect flap.
+        if (Date.now() - (s.lastGroupSync || 0) > 30 * 60 * 1000) {
+          s.lastGroupSync = Date.now()
+          syncGroups(id, sock).catch(() => {})
         }
-      } catch {}
-      // groupFetchAllParticipating is heavy: at most once per 30 minutes,
-      // not on every reconnect flap.
-      if (Date.now() - (s.lastGroupSync || 0) > 30 * 60 * 1000) {
-        s.lastGroupSync = Date.now()
-        syncGroups(id, sock).catch(() => {})
-      }
-      s.groupTimer && clearInterval(s.groupTimer)
-      s.groupTimer = setInterval(() => { s.lastGroupSync = Date.now(); syncGroups(id, sock).catch(() => {}) }, 30 * 60 * 1000)
+        s.groupTimer && clearInterval(s.groupTimer)
+        s.groupTimer = setInterval(() => { s.lastGroupSync = Date.now(); syncGroups(id, sock).catch(() => {}) }, 30 * 60 * 1000)
+      }, 45000 + (Number(id) % 5) * 10000)
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
       s.lastCloseCode = code; s.lastCloseAt = Date.now()
       const detail = 'code ' + code + (lastDisconnect?.error?.message ? ': ' + lastDisconnect.error.message : '')
-      logOnce(`close-${id}-${code}`, `[${id}] connection closed - ${detail}`, 120000)
+      console.log(`[${id}] connection closed - ${detail} (online ${s.onlineSince ? Math.round((Date.now()-s.onlineSince)/1000)+'s' : 'n/a'}, attempt ${s.attempts || 0})`) // v1.55: every close logged with lifetime, no suppression hiding the pattern
       // Drop the dead socket reference: leaving it set made the
       // single-socket guard (and status reporting) treat a closed
       // socket as live, and later starts ended/replaced it racily.
@@ -917,6 +928,7 @@ async function startSession(id, name, opts = {}) {
         if (s.consecutive428 >= 2) invalidateVersionCache('repeated 428')
       } else if (code !== undefined) s.consecutive428 = 0
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
+      if (s.heavyTimer) { clearTimeout(s.heavyTimer); s.heavyTimer = null }
       for (const k of [...subscribed.keys()]) if (k.startsWith(id + ':')) subscribed.delete(k)
       // Flap guard: only a truly stable (>5 min) connection resets
       // backoff fully. The old 60s rule meant a connection that lived
@@ -928,9 +940,14 @@ async function startSession(id, name, opts = {}) {
       // process every few minutes (attempt 5, 136s wait in owner
       // Log) - the close was the freezer, not WhatsApp refusing.
       // >5m stable = full reset; >45s = back to at most attempt 1.
-      if (s.onlineSince && Date.now() - s.onlineSince > 5 * 60000) { s.attempts = 0; s.consecutive428 = 0 }
-      else if (s.onlineSince && Date.now() - s.onlineSince > 45000)
-        s.attempts = Math.min(s.attempts || 0, 1)
+      // v1.55 root cause of the ~90s loop: connections living 60-90s
+      // reset attempts to <=1 on EVERY close, so backoff never grew and
+      // all accounts reconnected/died on the same ~90s cycle forever.
+      // Only >10m stable resets; >3m earns one step back; a 1-2m flap
+      // keeps its attempts so delay grows and the cycle breaks.
+      if (s.onlineSince && Date.now() - s.onlineSince > 10 * 60000) { s.attempts = 0; s.consecutive428 = 0 }
+      else if (s.onlineSince && Date.now() - s.onlineSince > 3 * 60000)
+        s.attempts = Math.max(0, (s.attempts || 0) - 1)
       s.onlineSince = 0
       if (s.identityTrialTimer) { clearTimeout(s.identityTrialTimer); s.identityTrialTimer = null }
       if (s.identitySwitchTimer) { clearTimeout(s.identitySwitchTimer); s.identitySwitchTimer = null }
@@ -1432,7 +1449,7 @@ async function fetchAvatar(sock, number) {
 
 let avatarBusy = false, avatarLastRun = 0
 async function refreshAvatars() {
-  if (avatarBusy || Date.now() - avatarLastRun < 60000) return
+  if (avatarBusy || Date.now() - avatarLastRun < 300000) return // v1.55: avatar/status queries every 60s forever competed with keepalive
   avatarBusy = true; avatarLastRun = Date.now()
   try { await refreshAvatarsInner() } finally { avatarBusy = false }
 }
@@ -1447,7 +1464,7 @@ async function refreshAvatarsInner() {
       about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
       if (typeof about !== 'string') about = '' } catch { /* about hidden */ }
     await relayQueued('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about })
-    await sleep(1200)
+    await sleep(2500)
   }
 }
 
@@ -1875,6 +1892,11 @@ while (true) {
     // stagger), without counting it as a failed attempt.
     const loopGap = Date.now() - lastLoopAt
     lastLoopAt = Date.now()
+    // v1.55 diagnostic: gaps 20-90s were invisible (threshold was 90s)
+    // yet long enough to 408 every socket. Log them so the next owner
+    // Log proves freeze vs network vs server termination.
+    if (loopGap > 20000 && loopGap <= 90000)
+      console.log(`[relay] event loop gap ${Math.round(loopGap/1000)}s (freeze/CPU stall - sockets may 408)`)
     if (loopGap > 90000) {
       console.log(`[relay] process woke after ${Math.round(loopGap/1000)}s freeze/gap - staggering account reconnects`)
       let idx = 0
@@ -1906,7 +1928,11 @@ while (true) {
             if (s.stopped || s.paused || s.sock || s.starting) continue // v1.54: only accounts truly waiting (no socket); connecting socket left alone
             if (Date.now() - (s.lastForegroundForceAt || 0) < 60000) continue
             s.lastForegroundForceAt = Date.now()
-            s.attempts = Math.min(s.attempts || 0, 1); s.forceDelay = (idx++) * 7000
+            // v1.55: app-open must not bypass 408/428 backoff or reset
+            // attempts (Log: app opened 3s after 408, reconnect churn).
+            const floor = s.lastCloseCode === 428 ? 30000 : s.lastCloseCode === 408 ? 15000 : 0
+            const waited = Date.now() - (s.lastCloseAt || 0)
+            s.forceDelay = Math.max((idx++) * 7000, floor - waited, 1)
             console.log(`[${id}] app opened - reconnecting now`)
             scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
           }
@@ -2105,7 +2131,7 @@ while (true) {
     // the current presence, which keeps "online" fresh and honest).
     // Subscribing never changes OUR visibility: hide-online / hide-last-
     // seen privacy is applied separately and stays exactly as set.
-    let subBudget = 6 // v1.54 CPU: presence subscribes halved
+    let subBudget = 2 // v1.55: 6/4s = 90 subscribes/min flood; 2/cycle is enough for header+contacts
     const watchSorted = [...(watch || [])].sort((a, b) =>
       (subscribed.get(a.account_id + ':' + a.number) || 0) -
       (subscribed.get(b.account_id + ':' + b.number) || 0))
@@ -2113,7 +2139,7 @@ while (true) {
       if (subBudget <= 0) break
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
-      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 120000) continue
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 300000) continue // v1.55 resubscribe 5m
       subBudget--; const kk=k; s.sock.presenceSubscribe(toJid(w.number)).then(()=>subscribed.set(kk,Date.now())).catch(() => {})
     }
 
