@@ -267,6 +267,10 @@ fun SelectContactScreen(
                 }
             }
             SearchPill(filter, { filter = it })
+            Text("Online contacts come first with a green dot. If your own last-seen/online is hidden, WhatsApp may not show other people's online status.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             LazyColumn(Modifier.weight(1f)) {
                 item {
                     @Composable

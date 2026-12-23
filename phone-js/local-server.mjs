@@ -504,8 +504,8 @@ async function handle(req, res, url, raw) {
     let changed = false
     for (const num of nums) {
       const watch = db.presence_watch.find((w) => w.account_id === acc && w.number === num)
-      if (watch) { if (watch.until - now < 60000) { watch.until = now + 90000; changed = true } }
-      else { db.presence_watch.push({ account_id: acc, number: num, until: now + 90000 }); changed = true }
+      if (watch) { const pr = url.searchParams.get('numbers') ? 1 : 2; if ((watch.priority||1) < pr) { watch.priority = pr; changed = true } if (watch.until - now < 60000) { watch.until = now + 90000; changed = true } }
+      else { db.presence_watch.push({ account_id: acc, number: num, until: now + 90000, priority: url.searchParams.get('numbers') ? 1 : 2 }); changed = true }
     }
     if (changed) save()
     const one = (num) => {
@@ -1055,7 +1055,7 @@ async function handle(req, res, url, raw) {
       } catch {}
     }
     if (syncDirty) save()
-    return json({ accounts, jobs, watch: db.presence_watch.map((w) => ({ account_id: w.account_id, number: w.number })), actions, commands })
+    return json({ accounts, jobs, watch: db.presence_watch.slice().sort((a,b)=>(b.priority||1)-(a.priority||1)).map((w) => ({ account_id: w.account_id, number: w.number })), actions, commands })
   }
   if (req.method === 'POST' && p === '/api/relay/avatar-todo') {
     const seen = new Map()
@@ -2148,7 +2148,7 @@ async function syncBackup(manual = false) {
     return { ok: true, pushed, pulled, sessions_restored: sessionsRestored }
   } finally { backupBusy = false }
 }
-setInterval(() => { const b = db.backup; if (b?.enabled && b.key) syncBackup().catch(() => {}) }, 60000)
+setInterval(() => { const b = db.backup; if (b?.enabled && b.key && !db.accounts.some((a)=>a.status==='connecting')) syncBackup().catch(() => {}) }, 60000) // v1.50: backup crypto/JSON during reconnect flap starved keepalive
 // ---------- MultiWA Web outbox (web -> Worker -> this phone -> Baileys) ----------
 let webOutboxBusy=false
 let webOutboxFails=0, webOutboxNextAt=0

@@ -30,6 +30,15 @@ public class NodeService extends Service {
   private long lastNetLogAt = 0;
 
   public IBinder onBind(Intent i) { return null; }
+  public static void startForce(Context c) {
+    try {
+      Intent i = new Intent(c, NodeService.class);
+      i.putExtra("force_restart", true);
+      if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+    } catch (Throwable e) {
+      try { NodeBridge.appendBridgeLog(c, "service force-start failed: " + NodeBridge.errDetail(e)); } catch (Throwable ignored) {}
+    }
+  }
   public static void start(Context c) {
     try {
       Intent i = new Intent(c, NodeService.class);
@@ -68,7 +77,14 @@ public class NodeService extends Service {
       // already run here. If it exited, restart the whole process -
       // Node can start only once per process, and returning STICKY with
       // a dead Node left WhatsApp offline until the watchdog's slow path.
-      if (!NodeBridge.isStarted()
+      boolean force = i != null && i.getBooleanExtra("force_restart", false);
+      JSONObject st0 = NodeBridge.readStatus(this);
+      long age0 = st0 == null ? Long.MAX_VALUE
+          : System.currentTimeMillis() - st0.optLong("updatedAt", 0);
+      // v1.50: isStarted() only means native thread alive; a frozen
+      // event loop kept it true and revival no-opped forever. Force
+      // extra or stale heartbeat (>120s) restarts the process.
+      if ((force || age0 > 120000 || !NodeBridge.isStarted())
           && System.currentTimeMillis() - startedAt > 60000) {
         NodeBridge.appendBridgeLog(this,
             "duplicate start but Node not running - restarting :node process");
@@ -87,7 +103,7 @@ public class NodeService extends Service {
       wake.setReferenceCounted(false);
       // Timed acquire, refreshed every tick: an indefinite lock held by a
       // hung process drains the battery and invites the OEM killer.
-      if (!wake.isHeld()) wake.acquire(10 * 60 * 1000L);
+      wake.acquire(); // indefinite while FGS runs, released onDestroy; timed lock expired during >10min freeze
     } catch (Exception ignored) {}
     try {  // keep WiFi radio awake so the socket is not dropped screen-off
       android.net.wifi.WifiManager wm =

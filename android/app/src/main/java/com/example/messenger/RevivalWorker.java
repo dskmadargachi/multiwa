@@ -27,19 +27,50 @@ public class RevivalWorker extends Worker {
     try {
       conn = (HttpURLConnection) new URL("http://127.0.0.1:18765/").openConnection();
       conn.setConnectTimeout(3000);
-      conn.setReadTimeout(3000);
+      conn.setReadTimeout(8000); // v1.50: match NodeService watchdog; 3s flagged busy-but-alive as dead
       alive = conn.getResponseCode() == 200;
     } catch (Throwable ignored) {
     } finally {
       if (conn != null) conn.disconnect();
     }
     if (!alive) {
+      // Classify: fresh extracting/starting is normal, wait. Stale
+      // status heartbeat = frozen/hung :node (duplicate start no-ops
+      // against it) -> force_restart extra. Battery exemption gates
+      // background FGS start; log it so the owner Log shows the cause.
+      long age = -1; String state = "";
+      try {
+        java.io.File f = new java.io.File(c.getFilesDir(), "node-bridge/status.json");
+        org.json.JSONObject j = new org.json.JSONObject(new String(
+            java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8"));
+        state = j.optString("state", "");
+        age = System.currentTimeMillis() - j.optLong("updatedAt", 0);
+      } catch (Throwable ignored) {}
+      boolean freshStarting = age >= 0 && age < 120000
+          && ("extracting".equals(state) || "starting".equals(state));
+      if (freshStarting) return ListenableWorker.Result.success();
+      boolean batteryOk = false;
+      try { batteryOk = ((android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE))
+          .isIgnoringBatteryOptimizations(c.getPackageName()); } catch (Throwable ignored) {}
       try {
         com.therajesh.agent.NodeBridge.appendBridgeLog(c,
-            "revival worker: on-phone server dead, restarting background service");
+            "revival worker: on-phone server dead (state=" + state
+            + " statusAgeMs=" + age + " batteryUnrestricted=" + batteryOk
+            + "), restarting background service");
       } catch (Throwable ignored) {}
       BackgroundGuard.logLastExit(c);
-      com.therajesh.agent.NodeService.start(c);
+      com.therajesh.agent.NodeService.startForce(c);
+      // Verify instead of blind success: poll up to ~20s, retry work if still dead.
+      for (int i = 0; i < 10; i++) {
+        try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+        HttpURLConnection c2 = null;
+        try {
+          c2 = (HttpURLConnection) new URL("http://127.0.0.1:18765/").openConnection();
+          c2.setConnectTimeout(2000); c2.setReadTimeout(4000);
+          if (c2.getResponseCode() == 200) return ListenableWorker.Result.success();
+        } catch (Throwable ignored) {} finally { if (c2 != null) c2.disconnect(); }
+      }
+      return ListenableWorker.Result.retry();
     }
     return ListenableWorker.Result.success();
   }

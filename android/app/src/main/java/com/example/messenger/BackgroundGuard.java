@@ -48,14 +48,21 @@ public class BackgroundGuard {
   }
 
   public static void enqueueRevival(Context c) {
+    // v1.50: main process only. Initializing WorkManager in :node
+    // without work-multiprocess caused SQLite contention/duplicate
+    // schedulers; MainActivity/BootReceiver/worker already enqueue.
+    try {
+      String proc = "";
+      if (Build.VERSION.SDK_INT >= 28) proc = android.app.Application.getProcessName();
+      if (proc != null && proc.contains(":")) return;
+    } catch (Throwable ignored) {}
     try {
       PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
           RevivalWorker.class, 15, TimeUnit.MINUTES)
-          .setInitialDelay(15, TimeUnit.MINUTES)
           .build();
       workManager(c)
           .enqueueUniquePeriodicWork("multiwa-revival",
-              ExistingPeriodicWorkPolicy.KEEP, req);
+              ExistingPeriodicWorkPolicy.UPDATE, req);
     } catch (Throwable e) {
       try { com.therajesh.agent.NodeBridge.appendBridgeLog(c,
           "revival work enqueue failed: " + e); } catch (Throwable ignored) {}

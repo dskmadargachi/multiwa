@@ -19,7 +19,7 @@ public class BootReceiver extends BroadcastReceiver {
       com.therajesh.agent.NodeBridge.appendBridgeLog(c,
           "boot/update receiver: " + action + " - starting background service");
     } catch (Throwable ignored) {}
+    com.therajesh.agent.NodeService.start(c); // exempt start first, slow work after
     BackgroundGuard.enqueueRevival(c);
-    com.therajesh.agent.NodeService.start(c);
   }
 }

@@ -590,7 +590,7 @@ function scheduleReconnect(id, s, code, opts = {}) {
   // inflate attempts, then start overlapping sockets.
   if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
-  const delay = reconnectDelay(s, code)
+  const delay = reconnectDelay(s, code) + (Number(id) % 5) * 4000 // stagger accounts: both flapping together re-collided
   s.attempts = (s.attempts || 0) + 1
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
     `auto-reconnect in ${Math.round(delay / 1000)}s`
@@ -767,6 +767,7 @@ async function startSession(id, name, opts = {}) {
       }
     }
     if (connection === 'open') {
+      for (const k of [...subscribed.keys()]) if (k.startsWith(id + ':')) subscribed.delete(k) // new socket = old subscriptions gone; resubscribe now, not after 2min
       s.status = 'online'; s.qr = null; s.qrCount = 0; s.qrSince = 0; s.loggingOut = false // consecutive428 resets only after a stable >5min connection (below), not on a flap-open
       s.meId = sock.user?.id || s.meId || ''
       s.error = s.androidIdentity ? '' : 'One-view media is withheld from this web link. Menu: Log out and re-link by QR to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
@@ -954,10 +955,15 @@ async function startSession(id, name, opts = {}) {
   sock.ev.on('presence.update', async ({ id: jid, presences }) => {
     if (s.sock !== sock || s.generation !== gen) return
     if (!jid || jid.endsWith('@g.us')) return
-    const p = presences?.[jid] || Object.values(presences || {})[0]
-    if (!p?.lastKnownPresence) return
-    const number = await pnOf(sock, jid)
-    relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
+    // Baileys keys presences by the participant JID (often @lid), not
+    // always by the chat JID - taking only the first entry dropped /
+    // misattributed online state. Report every entry with its own JID.
+    for (const [pj, p] of Object.entries(presences || {})) {
+      if (!p?.lastKnownPresence) continue
+      const number = await pnOf(sock, pj.includes('@') ? pj : jid)
+      if (!number || number.length < 10) continue
+      relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
+    }
   })
 
   // Baileys synced contacts: WhatsApp itself syncs saved/notify names from
@@ -1986,12 +1992,12 @@ while (true) {
     }
 
     // Presence subscriptions (chat header, profile, contacts screen).
-    // Throttled: at most 25 subscribes per 3s sync cycle, stalest first,
+    // Throttled: at most 12 subscribes per 3s sync cycle, stalest first,
     // re-subscribe every 2 minutes (WhatsApp answers each subscribe with
     // the current presence, which keeps "online" fresh and honest).
     // Subscribing never changes OUR visibility: hide-online / hide-last-
     // seen privacy is applied separately and stays exactly as set.
-    let subBudget = 25
+    let subBudget = 12 // v1.50: 25 subscribes/3s x2 accounts flooded the socket after every flap
     const watchSorted = [...(watch || [])].sort((a, b) =>
       (subscribed.get(a.account_id + ':' + a.number) || 0) -
       (subscribed.get(b.account_id + ':' + b.number) || 0))
