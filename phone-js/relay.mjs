@@ -35,7 +35,7 @@ let lastSocketStartAt = 0
 let startGateChain = Promise.resolve()
 function acquireStartGate(id) {
   const run = async () => {
-    const wait = Math.max(0, lastSocketStartAt + 12000 - Date.now())
+    const wait = Math.max(0, lastSocketStartAt + 5000 - Date.now())
     if (wait > 500) console.log(`[${id}] start gate: waiting ${Math.round(wait/1000)}s so accounts do not connect together`)
     if (wait) await sleep(wait)
     lastSocketStartAt = Date.now()
@@ -518,7 +518,7 @@ async function fetchVersion() {
     // both sources ourselves over https with family 4.
     const httpsGet = (url) => new Promise((resolve, reject) => {
       const req = https.get(url, { agent: ipv4HttpsAgent, family: 4,
-        headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' } }, (res) => {
+        headers: { accept: '*/*', referer: 'https://web.whatsapp.com/', 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' } }, (res) => {
         if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)) }
         let d = ''; res.setEncoding('utf8')
         res.on('data', (c) => { d += c; if (d.length > 2e6) req.destroy(new Error('response too large')) })
@@ -543,6 +543,18 @@ async function fetchVersion() {
         const t = await httpsGet('https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts')
         const m = t.match(/const version = \[(\d+),\s*(\d+),\s*(\d+)\]/)
         return m ? [+m[1], +m[2], +m[3]] : null }),
+      // v1.53 mirrors: owner Log raw.githubusercontent ETIMEDOUT
+      // (185.199.109.133) + web.whatsapp.com/sw.js HTTP 400 together,
+      // so every start fell back and refetched. jsDelivr/statically
+      // serve the same Baileys file from different networks.
+      attempt('Baileys-mirror', async () => {
+        const t = await httpsGet('https://cdn.jsdelivr.net/gh/WhiskeySockets/Baileys@master/src/Defaults/index.ts')
+        const m = t.match(/const version = \[(\d+),\s*(\d+),\s*(\d+)\]/)
+        return m ? [+m[1], +m[2], +m[3]] : null }),
+      attempt('WA Web root', async () => {
+        const t = await httpsGet('https://web.whatsapp.com/')
+        const rev = t.match(/\\?"client_revision\\?":\s*(\d+)/)?.[1]
+        return rev ? [2, 3000, +rev] : null }),
     ])
     // v1.45: fetchLatestBaileysVersion can return the stale bundled
     // version as 'latest' when WA Web fetch fails; accepting it
@@ -579,6 +591,16 @@ async function fetchVersion() {
   })().finally(() => { versionInFlight = null })
   return versionInFlight
 }
+// v1.53 fast connect: never make the socket wait for a version
+// fetch (up to 6s on owner network, every start after a 428
+// invalidation). Connect NOW with best known/bundled; refresh in
+// background for the next reconnect. Only with no version at all
+// wait, capped 2.5s.
+async function versionForConnect() {
+  const known = bestKnownVersion()
+  if (known) { fetchVersion().catch(() => {}); return known }
+  return Promise.race([fetchVersion(), sleep(2500).then(() => bestKnownVersion())])
+}
 // Reconnect pacing: exponential backoff with jitter, capped at 5 minutes.
 // A fixed 3-second retry forever hammers WhatsApp (ban risk), drains the
 // battery, and fights any other session that replaced this one. Every
@@ -599,8 +621,8 @@ function reconnectDelay(s, code) {
   // again is exactly the churn that earns restrictions; start at 15s
   // and grow to 5 minutes. Messages are not lost meanwhile: WhatsApp
   // re-delivers offline messages on the next connect.
-  if (code === 428) return jitter(Math.min(5 * 60 * 1000, 30000 * 2 ** att))
-  if (code === 408) return jitter(Math.min(3 * 60 * 1000, 10000 * 2 ** att))
+  if (code === 428) return jitter(Math.min(2 * 60 * 1000, 20000 * 2 ** att)) // v1.53 cap 2m: freeze closes inflated attempts to 136s+ waits
+  if (code === 408) return jitter(Math.min(60000, 8000 * 2 ** att))
   return jitter(Math.min(2 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
 }
 function scheduleReconnect(id, s, code, opts = {}) {
@@ -610,7 +632,7 @@ function scheduleReconnect(id, s, code, opts = {}) {
   // inflate attempts, then start overlapping sockets.
   if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
-  const delay = reconnectDelay(s, code) + ((Number(id) - 1) % 5) * 12000 // v1.52: 4s stagger (acct1 vs 6) was no stagger at all
+  const delay = reconnectDelay(s, code) + ((Number(id) - 1) % 5) * 5000 // v1.52: 4s stagger (acct1 vs 6) was no stagger at all
   if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
     `auto-reconnect in ${Math.round(delay / 1000)}s`
@@ -668,7 +690,7 @@ async function startSession(id, name, opts = {}) {
   fs.mkdirSync(authDir(id), { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(authDir(id))
   if (stale()) { console.log(`[${id}] start aborted (paused/replaced during auth load)`); return }
-  const version = await fetchVersion()
+  const version = await versionForConnect()
   if (stale()) { console.log(`[${id}] start aborted (paused/replaced during version fetch)`); return }
   // ROOT CAUSE of incoming one-view never arriving (v1.25 log: no trace at
   // all): this session paired as a WEB-class companion (Browsers.ubuntu).
@@ -739,7 +761,7 @@ async function startSession(id, name, opts = {}) {
     printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
     generateHighQualityLinkPreview: false,
     agent: (s.agent = newAccountAgent()), fetchAgent: s.agent,
-    connectTimeoutMs: 30000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
+    connectTimeoutMs: 20000, keepAliveIntervalMs: 15000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
   s.sock = sock; s.connectingSince = Date.now(); s.socketCreatedAt = Date.now()
   s.qrCount = 0; s.versionUsed = version || BUNDLED_VERSION
@@ -892,9 +914,13 @@ async function startSession(id, name, opts = {}) {
       // showed "attempt 1" forever and reconnects never slowed down
       // (428 churn, battery, restriction risk). A 1-5 min connection
       // only earns one step back.
-      if (s.onlineSince && Date.now() - s.onlineSince > 30 * 60000) { s.attempts = 0; s.consecutive428 = 0 } // v1.51: 5min reset made 428 cycle attempt-1 forever
-      else if (s.onlineSince && Date.now() - s.onlineSince > 60000)
-        s.attempts = Math.max(0, (s.attempts || 0) - 1)
+      // v1.53: 30-min reset inflated attempts when Honor froze the
+      // process every few minutes (attempt 5, 136s wait in owner
+      // Log) - the close was the freezer, not WhatsApp refusing.
+      // >5m stable = full reset; >45s = back to at most attempt 1.
+      if (s.onlineSince && Date.now() - s.onlineSince > 5 * 60000) { s.attempts = 0; s.consecutive428 = 0 }
+      else if (s.onlineSince && Date.now() - s.onlineSince > 45000)
+        s.attempts = Math.min(s.attempts || 0, 1)
       s.onlineSince = 0
       if (s.identityTrialTimer) { clearTimeout(s.identityTrialTimer); s.identityTrialTimer = null }
       if (s.identitySwitchTimer) { clearTimeout(s.identitySwitchTimer); s.identitySwitchTimer = null }
@@ -1825,6 +1851,8 @@ function isTransient(e) {
 const sendQueues = new Map() // account -> ordered job queue
 
 let lastNetworkAt = 0
+let lastForegroundAt = 0
+const relayStartedAt = Date.now()
 let syncFails = 0
 let lastLoopAt = Date.now()
 while (true) {
@@ -1849,10 +1877,30 @@ while (true) {
         s.status = 'connecting'; s.connectingSince = Date.now()
         try { old?.end(undefined) } catch {}
         try { s.agent?.destroy() } catch {} s.agent = null
-        s.forceDelay = 2000 + (idx++) * 20000
+        s.attempts = 0; s.forceDelay = 1000 + (idx++) * 8000
         scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
       }
     }
+    // v1.53 owner order: app khulte khulte connect. MainActivity
+    // onResume writes foreground.json (via NodeService); any account
+    // waiting out a reconnect backoff reconnects NOW (5s stagger),
+    // attempts reset. Online accounts untouched.
+    try {
+      const fj = JSON.parse(fs.readFileSync(`${process.env.DATA_DIR || ''}/../foreground.json`, 'utf8'))
+      if (fj.at && fj.at > lastForegroundAt) {
+        const firstFg = lastForegroundAt === 0
+        lastForegroundAt = fj.at
+        if (!firstFg && Date.now() - fj.at < 120000) {
+          let idx = 0
+          for (const [id, s] of sessions) {
+            if (s.stopped || s.paused || s.status === 'online' || s.status === 'qr' || s.starting) continue
+            s.attempts = 0; s.forceDelay = (idx++) * 5000
+            console.log(`[${id}] app opened - reconnecting now`)
+            scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
+          }
+        }
+      }
+    } catch {}
     // Network regain (Android NetworkCallback writes network.json):
     // a socket waiting out reconnect backoff retries at once.
     try {
@@ -2180,5 +2228,5 @@ while (true) {
   // If the local server is unreachable, polling it every 3s forever
   // only burns battery and fills the Log; back off to 15s. Jobs wait
   // safely in the local DB meanwhile.
-  await sleep(syncFails ? Math.min(15000, 3000 * 2 ** Math.min(syncFails, 3)) : 3000)
+  await sleep(syncFails ? Math.min(15000, 3000 * 2 ** Math.min(syncFails, 3)) : Date.now() - relayStartedAt < 60000 ? 700 : 3000) // v1.53 fast first minute: accounts discovered/connected without 3s steps
 }

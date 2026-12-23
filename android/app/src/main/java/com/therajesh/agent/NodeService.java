@@ -39,6 +39,21 @@ public class NodeService extends Service {
       try { NodeBridge.appendBridgeLog(c, "service force-start failed: " + NodeBridge.errDetail(e)); } catch (Throwable ignored) {}
     }
   }
+  // v1.53: app opened/resumed - thaw :node and tell relay to
+  // reconnect waiting accounts at once (foreground.json).
+  public static void startForegroundPing(Context c) {
+    try {
+      java.io.File f = new java.io.File(c.getFilesDir(), "node-bridge/foreground.json");
+      f.getParentFile().mkdirs();
+      java.nio.file.Files.write(f.toPath(),
+          ("{\"at\":" + System.currentTimeMillis() + "}").getBytes("UTF-8"));
+    } catch (Throwable ignored) {}
+    try {
+      Intent i = new Intent(c, NodeService.class);
+      i.putExtra("foreground_ping", true);
+      if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+    } catch (Throwable ignored) {}
+  }
   public static void start(Context c) {
     try {
       Intent i = new Intent(c, NodeService.class);
@@ -53,7 +68,7 @@ public class NodeService extends Service {
   public int onStartCommand(Intent i, int flags, int id) {
     NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
     if (Build.VERSION.SDK_INT >= 26)
-      nm.createNotificationChannel(new NotificationChannel("whatsapp", "WhatsApp (on-phone)", NotificationManager.IMPORTANCE_LOW));
+      nm.createNotificationChannel(new NotificationChannel("whatsapp2", "WhatsApp (on-phone)", NotificationManager.IMPORTANCE_DEFAULT)); // v1.53: LOW channel + Honor freezer froze :node; new id because channel importance cannot be raised after creation
     try {
       String first = startedOnce ? "WhatsApp running on this phone" : "WhatsApp starting on this phone…";
       if (Build.VERSION.SDK_INT >= 29)
@@ -78,13 +93,22 @@ public class NodeService extends Service {
       // Node can start only once per process, and returning STICKY with
       // a dead Node left WhatsApp offline until the watchdog's slow path.
       boolean force = i != null && i.getBooleanExtra("force_restart", false);
+      boolean ping = i != null && (i.getBooleanExtra("wake_ping", false)
+          || i.getBooleanExtra("foreground_ping", false));
+      try { if (wake != null && !wake.isHeld()) wake.acquire(); } catch (Throwable ignored) {}
+      try { if (wifi != null && !wifi.isHeld()) wifi.acquire(); } catch (Throwable ignored) {}
       JSONObject st0 = NodeBridge.readStatus(this);
       long age0 = st0 == null ? Long.MAX_VALUE
           : System.currentTimeMillis() - st0.optLong("updatedAt", 0);
       // v1.50: isStarted() only means native thread alive; a frozen
       // event loop kept it true and revival no-opped forever. Force
       // extra or stale heartbeat (>120s) restarts the process.
-      if ((force || age0 > 120000 || !NodeBridge.isStarted())
+      // v1.53: wake/foreground ping must NEVER kill Node. Owner Log
+      // 06:21/06:31 duplicate-start killed a frozen-but-alive Node
+      // (status stale >120s because Honor froze it), causing the
+      // very disconnect it was meant to cure. Kill only on explicit
+      // force, dead native thread, or >10m stale heartbeat.
+      if (!ping && (force || age0 > 600000 || !NodeBridge.isStarted())
           && System.currentTimeMillis() - startedAt > 60000) {
         NodeBridge.appendBridgeLog(this,
             "duplicate start but Node not running - restarting :node process");
@@ -158,11 +182,12 @@ public class NodeService extends Service {
     }, delayMs);
   }
 
-  // v1.52: Honor froze :node screen-off despite FGS+WakeLock (timers
-  // fired 5+ minutes late, both WhatsApp sockets died together).
-  // A wakeup alarm every 9 minutes thaws the process so keepalive /
-  // reconnect timers run; duplicate-start handler above only restarts
-  // Node if heartbeat is truly stale, so a ping never duplicates it.
+  // v1.52/v1.53: Honor froze :node screen-off despite FGS+WakeLock+
+  // battery-unrestricted (freeze gaps 135/519/233s in owner Log).
+  // setAndAllowWhileIdle is doze-quota'd to ~9m/app - exactly the
+  // 519s gap. setAlarmClock is exempt from doze quotas, so a 4m
+  // alarm-clock ping thaws the process for keepalive/reconnect.
+  // Duplicate-start handler never kills Node on a ping (above).
   private void scheduleWakePing() {
     try {
       Intent i = new Intent(this, NodeService.class);
@@ -173,8 +198,17 @@ public class NodeService extends Service {
           : PendingIntent.getService(this, 12, i,
               PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
       AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
-      if (am != null) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
-          System.currentTimeMillis() + 9 * 60 * 1000L, pi);
+      if (am != null) {
+        long at = System.currentTimeMillis() + 4 * 60 * 1000L;
+        try {
+          Intent show = new Intent(this, MainActivity.class);
+          PendingIntent showPi = PendingIntent.getActivity(this, 13, show,
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+          am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, showPi), pi);
+        } catch (Throwable e) {
+          am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+        }
+      }
     } catch (Throwable ignored) {}
   }
 
@@ -364,7 +398,7 @@ public class NodeService extends Service {
     Intent i = new Intent(this, MainActivity.class);
     PendingIntent p = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE);
     Notification.Builder b = Build.VERSION.SDK_INT >= 26
-        ? new Notification.Builder(this, "whatsapp") : new Notification.Builder(this);
+        ? new Notification.Builder(this, "whatsapp2") : new Notification.Builder(this);
     return b.setContentTitle("MultiWA").setContentText(text)
         .setSmallIcon(com.example.messenger.R.drawable.ic_stat_multiwa).setContentIntent(p)
         .setCategory(Notification.CATEGORY_SERVICE)

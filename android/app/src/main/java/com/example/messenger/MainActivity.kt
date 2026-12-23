@@ -570,7 +570,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         handleOpenIntent(intent)
         // Baileys + local server run inside this phone (embedded Node).
-        window.decorView.postDelayed({ AgentNodeService.start(this) }, 800)
+        AgentNodeService.startForegroundPing(this) // v1.53: connect while opening, no 800ms wait
         // Revival safety net + last-exit reason in Log (v1.42 background fix)
         try { BackgroundGuard.enqueueRevival(this) } catch (ignored: Throwable) { }
         try { BackgroundGuard.logLastExit(this) } catch (ignored: Throwable) { }
@@ -583,7 +583,7 @@ class MainActivity : ComponentActivity() {
         // remembered. (Before v1.41 they fired on every launch, battery
         // jumping straight into Android Settings over the PIN screen.)
     }
-    override fun onResume() { super.onResume() }
+    override fun onResume() { super.onResume(); try { AgentNodeService.startForegroundPing(this) } catch (ignored: Throwable) { } }
 }
 
 // ---------- pieces ----------
