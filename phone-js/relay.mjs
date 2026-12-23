@@ -23,6 +23,26 @@ import http from 'node:http'
 // ETIMEDOUT and version fetch fell back to bundled. Force family 4 at
 // the agent level for socket, media fetch and version fetch.
 const ipv4HttpsAgent = new https.Agent({ family: 4, keepAlive: false })
+// v1.52: each account gets its OWN agent. Both accounts shared one
+// https.Agent pool; when the phone froze/woke or the network flipped,
+// both sockets died in the same millisecond (owner Log 05:04/05:12/
+// 05:32 both 428/408 together) and then reconnected together.
+const newAccountAgent = () => new https.Agent({ family: 4, keepAlive: false, maxSockets: 4 })
+// Global socket-start gate: never create two WhatsApp sockets at once.
+// After a freeze every overdue reconnect timer fires in the same tick;
+// simultaneous starts collided and WhatsApp terminated both (428).
+let lastSocketStartAt = 0
+let startGateChain = Promise.resolve()
+function acquireStartGate(id) {
+  const run = async () => {
+    const wait = Math.max(0, lastSocketStartAt + 12000 - Date.now())
+    if (wait > 500) console.log(`[${id}] start gate: waiting ${Math.round(wait/1000)}s so accounts do not connect together`)
+    if (wait) await sleep(wait)
+    lastSocketStartAt = Date.now()
+  }
+  startGateChain = startGateChain.then(run, run)
+  return startGateChain
+}
 const ipv4HttpAgent = new http.Agent({ family: 4, keepAlive: false })
 
 // Baileys can throw async errors (e.g. 428 "Connection Closed") while a
@@ -436,7 +456,7 @@ async function applyPresenceInner(id, s, attempt = 0) {
       if (s.sock !== sockAtStart) return
       s.appliedHide = hideKey; try { fs.writeFileSync(`${authDir(id)}/.applied-hide`, hideKey) } catch {}
       s.privacyError = ''
-      console.log(`[${id}] last-seen privacy -> ${s.hideLastSeen ? 'none (hidden)' : 'all'}, online -> ${s.hideOnline ? 'match_last_seen' : 'all'}`)
+      console.log(`[${id}] (${s.name || 'account'}) last-seen privacy -> ${s.hideLastSeen ? 'none (hidden)' : 'all'}, online -> ${s.hideOnline ? 'match_last_seen' : 'all'}`)
     } catch (e) {
       // Surface the failure in the app (Privacy screen) and retry with
       // backoff instead of failing silently forever.
@@ -590,8 +610,8 @@ function scheduleReconnect(id, s, code, opts = {}) {
   // inflate attempts, then start overlapping sockets.
   if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
-  const delay = reconnectDelay(s, code) + (Number(id) % 5) * 4000 // stagger accounts: both flapping together re-collided
-  s.attempts = (s.attempts || 0) + 1
+  const delay = reconnectDelay(s, code) + ((Number(id) - 1) % 5) * 12000 // v1.52: 4s stagger (acct1 vs 6) was no stagger at all
+  if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
     `auto-reconnect in ${Math.round(delay / 1000)}s`
   console.log(`[${id}] reconnect in ${Math.round(delay / 1000)}s (attempt ${s.attempts})`)
@@ -702,6 +722,8 @@ async function startSession(id, name, opts = {}) {
     console.log(`[${id}] pairing-linked account: trialling Android identity for one-view`)
   }
   s.androidIdentity = androidIdentity
+  await acquireStartGate(id)
+  if (stale()) { console.log(`[${id}] start aborted (replaced while waiting for start gate)`); return }
   logOnce(`identity-${id}-${androidIdentity}-${s.identityTrial}`, `[${id}] companion identity: ${s.identityTrial ? 'Android trial after pairing-code link' : androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`, 3600000)
   const sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -716,10 +738,10 @@ async function startSession(id, name, opts = {}) {
     markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
     printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
     generateHighQualityLinkPreview: false,
-    agent: ipv4HttpsAgent, fetchAgent: ipv4HttpsAgent,
+    agent: (s.agent = newAccountAgent()), fetchAgent: s.agent,
     connectTimeoutMs: 30000, keepAliveIntervalMs: 20000, retryRequestDelayMs: 2000, maxMsgRetryCount: 5,
   })
-  s.sock = sock
+  s.sock = sock; s.connectingSince = Date.now(); s.socketCreatedAt = Date.now()
   s.qrCount = 0; s.versionUsed = version || BUNDLED_VERSION
   console.log(`[${id}] socket created - ${registered ? 'reconnecting saved session (no QR needed)' : 'waiting for QR/pairing'}`)
 
@@ -856,6 +878,7 @@ async function startSession(id, name, opts = {}) {
       // single-socket guard (and status reporting) treat a closed
       // socket as live, and later starts ended/replaced it racily.
       if (s.sock === sock) s.sock = null
+      try { s.agent?.destroy() } catch {} s.agent = null
       s.status = 'connecting'; s.qr = null; s.error = detail; s.connectingSince = Date.now()
       if (code === 428) {
         s.consecutive428 = (s.consecutive428 || 0) + 1
@@ -1803,8 +1826,33 @@ const sendQueues = new Map() // account -> ordered job queue
 
 let lastNetworkAt = 0
 let syncFails = 0
+let lastLoopAt = Date.now()
 while (true) {
   try {
+    // v1.52 root cause: Honor froze this process screen-off despite
+    // FGS+WakeLock. Evidence: reconnect timer said 13s but the socket
+    // was created 5 minutes later; both accounts then reconnected in
+    // the same tick and WhatsApp 428-terminated both. Detect the
+    // freeze gap on wake and restart sockets ONE at a time (gate +
+    // stagger), without counting it as a failed attempt.
+    const loopGap = Date.now() - lastLoopAt
+    lastLoopAt = Date.now()
+    if (loopGap > 90000) {
+      console.log(`[relay] process woke after ${Math.round(loopGap/1000)}s freeze/gap - staggering account reconnects`)
+      let idx = 0
+      for (const [id, s] of sessions) {
+        if (s.stopped || s.paused || s.reconnectTimer || !s.sock) continue
+        if (!['online', 'connecting'].includes(s.status)) continue
+        if (loopGap < 180000 && s.status === 'online') continue // short gap: socket may have survived
+        const old = s.sock; s.sock = null
+        s.generation = (s.generation || 0) + 1
+        s.status = 'connecting'; s.connectingSince = Date.now()
+        try { old?.end(undefined) } catch {}
+        try { s.agent?.destroy() } catch {} s.agent = null
+        s.forceDelay = 2000 + (idx++) * 20000
+        scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
+      }
+    }
     // Network regain (Android NetworkCallback writes network.json):
     // a socket waiting out reconnect backoff retries at once.
     try {

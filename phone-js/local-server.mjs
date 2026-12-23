@@ -1349,10 +1349,14 @@ async function handle(req, res, url, raw) {
         let q = []
         try { q = JSON.parse(fs.readFileSync(qf, 'utf8')) || [] } catch {}
         if (!Array.isArray(q)) q = []
+        // v1.52: coalesce per chat (reconnect bursts queued 50+ entries
+        // for the same chats and the cap dropped unseen ones). One
+        // pending entry per account+chat, newest wins; cap 200.
+        q = q.filter((e) => !(e.account_id === acc.id && e.number === inNum) && e.id !== newMsg.id)
         q.push({ id: newMsg.id, title, body: text, ts: now,
           account_id: acc.id, account_name: acc.name, number: inNum })
-        if (q.length > 50) logOnce('notify-cap', `notification queue full: dropped ${q.length - 50} oldest`, 3600000)
-        fs.writeFileSync(qf + '.tmp', JSON.stringify(q.slice(-50)))
+        if (q.length > 200) logOnce('notify-cap', `notification queue full: dropped ${q.length - 200} oldest`, 3600000)
+        fs.writeFileSync(qf + '.tmp', JSON.stringify(q.slice(-200)))
         fs.renameSync(qf + '.tmp', qf)
       } catch {}
     }

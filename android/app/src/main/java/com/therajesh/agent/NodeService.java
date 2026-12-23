@@ -90,6 +90,7 @@ public class NodeService extends Service {
             "duplicate start but Node not running - restarting :node process");
         restartProcessSoon(3000);
       }
+      scheduleWakePing();
       return START_STICKY;
     }
     startedOnce = true;
@@ -120,6 +121,7 @@ public class NodeService extends Service {
         if (!wifi.isHeld()) wifi.acquire();
       }
     } catch (Exception ignored) {}
+    scheduleWakePing();
     NodeBridge.start(this);
 
     // 2s tick: message notifications must not wait 5s; the ongoing-note
@@ -154,6 +156,26 @@ public class NodeService extends Service {
     new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
       public void run() { android.os.Process.killProcess(android.os.Process.myPid()); }
     }, delayMs);
+  }
+
+  // v1.52: Honor froze :node screen-off despite FGS+WakeLock (timers
+  // fired 5+ minutes late, both WhatsApp sockets died together).
+  // A wakeup alarm every 9 minutes thaws the process so keepalive /
+  // reconnect timers run; duplicate-start handler above only restarts
+  // Node if heartbeat is truly stale, so a ping never duplicates it.
+  private void scheduleWakePing() {
+    try {
+      Intent i = new Intent(this, NodeService.class);
+      i.putExtra("wake_ping", true);
+      PendingIntent pi = Build.VERSION.SDK_INT >= 26
+          ? PendingIntent.getForegroundService(this, 12, i,
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)
+          : PendingIntent.getService(this, 12, i,
+              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+      AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+      if (am != null) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
+          System.currentTimeMillis() + 9 * 60 * 1000L, pi);
+    } catch (Throwable ignored) {}
   }
 
   // Network regain (Wi-Fi <-> mobile, airplane off): tell the relay at
