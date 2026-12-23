@@ -226,6 +226,21 @@ function rememberDone(uid, result) {
 const activeJobs = new Set(), activeActions = new Set(), activeCommands = new Set()
 const sentWaIds = new Set() // account:wa_id own sends, to skip their fromMe echo
 const incomingInFlight = new Set() // account:wa_id currently processing (dedupe before media download)
+// v1.56: bounded incoming pipeline. An offline/history burst spawned one
+// async task per message, all posting to the local server at once; the
+// resulting db-stringify/CPU storm froze the event loop, keepalive
+// 408'd, and the next catch-up burst repeated it. Max 4 at a time.
+let incomingActive = 0
+const incomingWaiters = []
+async function incomingSlot() {
+  if (incomingActive < 4) { incomingActive++; return }
+  await new Promise((res) => incomingWaiters.push(res)) // slot transferred by releaser
+}
+function incomingRelease() {
+  const next = incomingWaiters.shift()
+  if (next) next() // slot transfers directly, count unchanged
+  else incomingActive--
+}
 const incomingDone = new Map() // account:wa_id -> at, completed (media saved or none needed)
 
 
@@ -1007,7 +1022,12 @@ async function startSession(id, name, opts = {}) {
 
   // delivered / read ticks for messages we sent
   sock.ev.on('messages.update', (updates) => {
-    if (s.sock !== sock || s.generation !== gen) return
+    // v1.56: no generation guard here or on upsert/history below. During
+    // 408/428 churn the old socket receives the offline batch, a new
+    // start bumps generation, and the guard dropped real messages that
+    // WhatsApp had already delivered (never re-sent). Dedupe by wa_id
+    // makes processing an old socket's batch safe.
+    if (s.paused || s.stopped) return
     for (const u of updates) {
       // Poll votes (decrypted by Baileys): selectedOptions are SHA-256
       // hashes of option names; the local server maps them back.
@@ -1127,7 +1147,7 @@ async function startSession(id, name, opts = {}) {
     if (groups.length) await relayQueued('/api/relay/groups', { account: Number(id), groups: groups.slice(0, 300) })
   }
   sock.ev.on('messaging-history.set', ({ contacts, chats, messages }) => {
-    if (s.sock !== sock || s.generation !== gen) return
+    if (s.paused || s.stopped) return // v1.56 catch-up: see messages.update note
     pushContacts(contacts).catch(() => {})
     pushChats(chats).catch(() => {})
     // Missed while background/dead: WhatsApp re-delivers recent messages in
@@ -1182,6 +1202,20 @@ async function startSession(id, name, opts = {}) {
             ts: Number(m.messageTimestamp || 0) * 1000 || undefined, view_once: true,
             body: 'View-once media (WhatsApp did not send it to this link - open WhatsApp, or Log out and re-link in MultiWA to receive one-view here)' })
         }
+        else if (!m.key.fromMe && m.key.remoteJid && m.key.id) {
+          // v1.56: empty envelope (decrypt pending/failed, placeholder
+          // stub). Dropping it made the conversation silently miss a
+          // message. Show an upgradeable placeholder; if WhatsApp
+          // re-delivers the real message it replaces this row.
+          const jid1 = m.key.remoteJid
+          const num1 = jid1 === 'status@broadcast' ? 'status' : jid1.endsWith('@g.us') ? 'g:' + jid1.split('@')[0]
+            : (m.key.remoteJidAlt || jid1).split('@')[0].split(':')[0]
+          relayQueued('/api/relay/incoming', { account: Number(id), number: num1, wa_id: m.key.id,
+            history: !!opts.history, no_notify: true,
+            ts: Number(m.messageTimestamp || 0) * 1000 || undefined,
+            sender_name: m.pushName || undefined,
+            body: 'Message could not be loaded yet (waiting for WhatsApp to re-send it)' })
+        }
         continue
       }
       if (type === 'append') {
@@ -1190,7 +1224,7 @@ async function startSession(id, name, opts = {}) {
         // Background service may have been dead for hours (Honor killing it):
         // view-once/status/media arriving on reconnect must not be dropped
         // just for being over 30 minutes old. Local server dedupes by wa_id.
-        if (!ts || age > 7 * 24 * 3600 * 1000) {
+        if (ts && age > 30 * 24 * 3600 * 1000) { // v1.56: 7d window lost messages after long dead periods; missing ts is accepted
           batch.skippedOld++
           if (ts) batch.oldestSkippedMin = Math.max(batch.oldestSkippedMin, Math.round(age / 60000))
           continue
@@ -1239,11 +1273,13 @@ async function startSession(id, name, opts = {}) {
       let kindKey = deepMedia?.kindKey || null
       const number = isStatus ? 'status' : isGroup ? 'g:' + jid.split('@')[0] : from.split('@')[0]
       const partJid = m.key.participantAlt || m.key.participant
-      const dedupeKey = m.key.id ? id + ':' + m.key.id : ''
+      const dedupeKey = m.key.id ? id + ':' + (m.key.remoteJid || '') + ':' + m.key.id : '' // v1.56 per-chat dedupe
       if (dedupeKey && (incomingInFlight.has(dedupeKey) || incomingDone.has(dedupeKey))) { batch.duplicates++; continue }
       if (dedupeKey) incomingInFlight.add(dedupeKey)
 
       ;(async () => {
+        await incomingSlot()
+        try {
         let chatNumber = number
         if (!isStatus && !isGroup && jid.endsWith('@lid') && !m.key.remoteJidAlt) {
           const pn = await pnOf(sock, jid).catch(() => '')
@@ -1256,7 +1292,7 @@ async function startSession(id, name, opts = {}) {
           // fresh unread. Old append (missed while dead) stays unread so
           // it is not lost, but does not notify en masse either.
           history: !!opts.history,
-          no_notify: !!opts.history || (type === 'append' && tsMs && Date.now() - tsMs > 15 * 60 * 1000) }
+          no_notify: !!opts.history || (type === 'append' && tsMs && Date.now() - tsMs > 2 * 3600 * 1000) } // v1.56 missed messages notify (coalesced per chat), not silent
         if (isStatus || isGroup) payload.sender = fromMe
           ? (sock.user?.id || '').split(':')[0].split('@')[0]
           : await pnOf(sock, partJid)
@@ -1398,6 +1434,7 @@ async function startSession(id, name, opts = {}) {
           incomingDone.set(dedupeKey, Date.now())
           while (incomingDone.size > 2000) incomingDone.delete(incomingDone.keys().next().value)
         }
+        } finally { incomingRelease() }
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
         .finally(() => { if (dedupeKey) incomingInFlight.delete(dedupeKey) })
     }
@@ -1412,7 +1449,7 @@ async function startSession(id, name, opts = {}) {
           (batch.oldestSkippedMin ? ` (oldest ${batch.oldestSkippedMin}m)` : '') : ''))
   }
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (s.sock !== sock || s.generation !== gen) return
+    if (s.paused || s.stopped) return // v1.56 catch-up: see messages.update note
     processUpsert(messages, type)
   })
   } catch (e) {

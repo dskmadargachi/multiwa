@@ -1246,7 +1246,7 @@ async function handle(req, res, url, raw) {
       // A view-once placeholder arrived first and the real media came
       // later: upgrade the placeholder in place instead of dropping
       // the real message as a duplicate.
-      const wasPlaceholder = !existing.media_key && /^(View-once media|.*could not be loaded)/.test(existing.body || '')
+      const wasPlaceholder = !existing.media_key && /^(View-once media|Message could not be loaded|.*could not be loaded)/.test(existing.body || '') // v1.56 decrypt placeholder upgrades too
       // Media arrives in a second report after the text-first report
       // (v1.42): upgrade whenever the file lands, placeholder or not.
       const mediaUpgrade = !existing.media_key && validMediaKey(body.media_key)
@@ -1292,7 +1292,7 @@ async function handle(req, res, url, raw) {
       reply_text: body.reply_text ? String(body.reply_text).slice(0, 120) : null, ptt: body.ptt ? 1 : 0,
       sender: body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null,
       sender_name: body.sender_name ? String(body.sender_name).slice(0, 60) : null, view_once: body.view_once ? 1 : 0,
-      read_at: dir === 'out' ? now : (body.history ? (newMsgTs(body, now)) : null) }
+      read_at: dir === 'out' ? now : (body.history && newMsgTs(body, now) < now - 24 * 3600 * 1000 ? newMsgTs(body, now) : null) } // v1.56 history catch-up <24h stays unread so missed conversation is seen
     db.messages.push(newMsg)
     // Apply any reaction/edit/delete/vote that arrived before this message
     if (newMsg.wa_id) {
