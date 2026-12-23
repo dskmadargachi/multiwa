@@ -221,7 +221,9 @@ public class NodeBridge {
   public static void appendBridgeLog(Context c, String msg) {
     try {
       bridgeDir(c).mkdirs();
-      FileOutputStream fos = new FileOutputStream(new File(bridgeDir(c), "bridge.log"), true);
+      File log = new File(bridgeDir(c), "bridge.log");
+      com.example.messenger.LogUtil.trimLogFile(log);
+      FileOutputStream fos = new FileOutputStream(log, true);
       fos.write((new java.util.Date().toInstant().toString() + " [java] " + msg + "\n").getBytes("UTF-8"));
       fos.close();
     } catch (Exception ignored) {}

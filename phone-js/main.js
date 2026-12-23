@@ -22,7 +22,13 @@ process.env.RELAY_KEY = (() => {
   const file = path.join(DATA, 'local-secret.json');
   for (let i = 0; i < 50; i++) {
     try { const j = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (/^[0-9a-f]{64}$/.test(j.app || '') && /^[0-9a-f]{64}$/.test(j.relay || '')) return j.relay; } catch {}
+      if (/^[0-9a-f]{64}$/.test(j.app || '') && /^[0-9a-f]{64}$/.test(j.relay || '')) return j.relay;
+      throw new Error('bad secret shape'); } catch {
+      // Crash between 'wx' create and write bricked every start: repair
+      // an invalid file older than the grace period.
+      try { const st = fs.statSync(file);
+        if (Date.now() - st.mtimeMs > 10000) fs.renameSync(file, file + '.corrupt-' + Date.now()); } catch {}
+    }
     try { const fresh = { app: crypto.randomBytes(32).toString('hex'), relay: crypto.randomBytes(32).toString('hex') };
       const fd = fs.openSync(file, 'wx', 0o600); fs.writeSync(fd, JSON.stringify(fresh)); fs.closeSync(fd);
       return fresh.relay; } catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -49,8 +55,11 @@ const TMP_DIR = (() => {
 const STATUS = path.join(DIR, 'status.json');
 const LOG = path.join(DIR, 'bridge.log');
 let state = 'starting', lastErr = '';
-function log(...a){ const l=new Date().toISOString()+' '+a.map(x=>x instanceof Error?x.message:String(x)).join(' ');
-  try{console.log(l);}catch{} try{fs.appendFileSync(LOG,l+'\n');}catch{} }
+function log(...a){ const msg=a.map(x=>x instanceof Error?x.message:String(x)).join(' ');
+  const l=new Date().toISOString()+' '+msg;
+  // Console wrapper adds its own timestamp; passing the stamped line
+  // printed the time twice. File keeps the stamp, console gets plain.
+  try{console.log(msg);}catch{} try{fs.appendFileSync(LOG,l+'\n');}catch{} }
 function writeStatus(){ try{ const tmp=STATUS+'.tmp';
   fs.writeFileSync(tmp, JSON.stringify({state,error:lastErr,stage:'messenger',updatedAt:Date.now()}));
   fs.renameSync(tmp,STATUS);}catch{} }
@@ -130,6 +139,13 @@ function installNode18Polyfills(){
   const srv = await import('./local-server.mjs');
   await srv.startLocalServer(18765);
   state = 'ready'; writeStatus(); log('local server ready 127.0.0.1:18765');
-  await import('./relay.mjs');
+  for (let attempt = 1; ; attempt++) {
+    try { await import('./relay.mjs'); break; }
+    catch (e) {
+      if (attempt >= 3) throw e;
+      log('relay import failed (attempt ' + attempt + '), retrying:', e && e.message || e);
+      await new Promise(r => setTimeout(r, 5000 * attempt));
+    }
+  }
   log('relay started (multi-account)');
 })().catch(e=>{ state='error'; lastErr=String(e&&e.stack||e); log('fatal:',lastErr); writeStatus(); });

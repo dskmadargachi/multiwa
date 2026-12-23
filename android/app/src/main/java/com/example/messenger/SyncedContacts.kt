@@ -206,7 +206,9 @@ fun SelectContactScreen(
                     androidx.compose.material3.OutlinedButton(
                         onClick = {
                             try {
-                                val file = java.io.File(dlCtx.cacheDir, "multiwa-contacts.vcf")
+                                val file = java.io.File(
+                                    java.io.File(dlCtx.cacheDir, "shared").apply { mkdirs() },
+                                    "multiwa-contacts.vcf")
                                 file.writeText(contactsVcf(list), Charsets.UTF_8)
                                 val uri = androidx.core.content.FileProvider.getUriForFile(
                                     dlCtx, dlCtx.packageName + ".fileprovider", file)

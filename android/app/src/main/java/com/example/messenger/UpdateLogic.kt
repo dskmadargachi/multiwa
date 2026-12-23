@@ -10,7 +10,8 @@ data class UpdateRelease(
     val versionName: String,
     val apkUrl: String,
     val apkSize: Long,
-    val notes: String
+    val notes: String,
+    val sha256: String = ""
 )
 
 data class ReleaseAsset(val name: String, val url: String, val size: Long)
@@ -24,13 +25,19 @@ fun extractVersionCode(body: String): Int? =
     Regex("""versionCode\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE)
         .find(body)?.groupValues?.get(1)?.toIntOrNull()
 
+/** Release notes carry "SHA-256: <64 hex>" (Actions publish step). */
+fun extractSha256(body: String): String? =
+    Regex("""SHA-256\s*[:=]\s*([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE)
+        .find(body)?.groupValues?.get(1)?.lowercase()
+
 fun isUpdateAvailable(remoteVersionCode: Int, currentVersionCode: Int): Boolean =
     remoteVersionCode > currentVersionCode
 
-/** Pick the installable APK asset: exactly multiwa.apk from the release. */
+/** Pick the installable APK asset: exactly multiwa.apk, HTTPS, real size. */
 fun pickApkAsset(assets: List<ReleaseAsset>): ReleaseAsset? =
     assets.firstOrNull {
-        it.name.equals("multiwa.apk", ignoreCase = true) && it.url.isNotBlank()
+        it.name.equals("multiwa.apk", ignoreCase = true) &&
+            it.url.startsWith("https://github.com/") && it.size > 0
     }
 
 /**
@@ -43,15 +50,20 @@ fun updateFromRelease(
     assets: List<ReleaseAsset>,
     currentVersionCode: Int
 ): UpdateRelease? {
+    if (currentVersionCode <= 0) return null
     val code = extractVersionCode(body) ?: return null
     if (!isUpdateAvailable(code, currentVersionCode)) return null
+    // No published hash = nothing trustworthy to verify against: do not
+    // offer the update (every Actions release carries the SHA line).
+    val sha = extractSha256(body) ?: return null
     val asset = pickApkAsset(assets) ?: return null
     return UpdateRelease(
         versionCode = code,
         versionName = parseTagVersion(tag) ?: code.toString(),
         apkUrl = asset.url,
         apkSize = asset.size,
-        notes = body.trim()
+        notes = body.trim(),
+        sha256 = sha
     )
 }
 

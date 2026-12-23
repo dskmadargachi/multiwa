@@ -97,6 +97,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PhoneMissed
@@ -229,8 +230,8 @@ fun lastSeenText(ts: Long): String {
 }
 
 fun parseMsg(it: JSONObject) = Msg(
-    it.getInt("id"), it.getString("direction"), it.getString("number"),
-    it.getString("body"), it.getString("status"), it.getLong("created_at"),
+    it.optInt("id", 0), it.optString("direction", ""), it.optString("number", ""),
+    it.optString("body", ""), it.optString("status", ""), it.optLong("created_at", 0L),
     if (it.isNull("error")) "" else it.getString("error"),
     if (it.isNull("media_key")) "" else it.getString("media_key"),
     if (it.isNull("media_type")) "" else it.getString("media_type"),
@@ -246,12 +247,23 @@ fun parseMsg(it: JSONObject) = Msg(
     if (it.isNull("my_poll_vote")) "" else it.optString("my_poll_vote", "")
 )
 
+fun parseConv(it: JSONObject) = Conv(
+    it.optString("number", ""), it.optString("body", ""), it.optString("direction", ""),
+    if (it.isNull("media_type")) "" else it.optString("media_type", ""),
+    it.optLong("ts", 0L), it.optInt("unread", 0),
+    if (it.isNull("avatar")) "" else it.optString("avatar", ""),
+    if (it.isNull("name")) "" else it.optString("name", ""),
+    if (it.isNull("status")) "" else it.optString("status", ""),
+    it.optBoolean("pinned", false), it.optBoolean("archived", false),
+    it.optBoolean("muted", false)
+)
+
 // ---------- binary helpers (media) ----------
 fun callBytes(base: String, key: String, path: String): ByteArray {
     val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
     c.connectTimeout = 15000; c.readTimeout = 30000
     c.setRequestProperty("x-api-key", key)
-    if (c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}")
+    if (c.responseCode !in 200..299) { try { c.disconnect() } catch (e: Exception) { }; throw Exception("HTTP ${c.responseCode}") }
     // Stream with a hard cap: a huge file must not OOM the app.
     val cap = 30 * 1024 * 1024
     return c.inputStream.use { input ->
@@ -323,7 +335,9 @@ fun uploadBytes(base: String, key: String, name: String, mime: String, data: Byt
     c.setFixedLengthStreamingMode(data.size)
     c.outputStream.use { it.write(data) }
     val code = c.responseCode
-    val text = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().use { it.readText() }
+    val text = try {
+        (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+    } finally { try { c.disconnect() } catch (e: Exception) { } }
     if (code !in 200..299) throw Exception("HTTP $code: $text")
     return JSONObject(text).getString("key")
 }
@@ -362,7 +376,9 @@ fun call(base: String, key: String, method: String, path: String, body: JSONObje
         c.outputStream.use { it.write(body.toString().toByteArray()) }
     }
     val code = c.responseCode
-    val text = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().use { it.readText() }
+    val text = try {
+        (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+    } finally { try { c.disconnect() } catch (e: Exception) { } }
     if (code !in 200..299) throw Exception("HTTP $code: $text")
     return text
 }
@@ -414,8 +430,9 @@ private val DarkColors = darkColorScheme(
 @Composable fun outBubble() = if (isSystemInDarkTheme()) Color(0xFF005047) else Color(0xFFD9FDD3)
 @Composable fun inBubble() = if (isSystemInDarkTheme()) Color(0xFF202C33) else Color.White
 @Composable fun fabColor() = Color(0xFF25D366)
-@Composable fun unreadGreen() = Color(0xFF25D366)
+@Composable fun unreadGreen() = if (isSystemInDarkTheme()) WaGreen else Color(0xFF008069)
 private val ReadBlue = Color(0xFF53BDEB)
+private val ReadBlueLight = Color(0xFF01579B)
 
 // Accessibility: a clickable row/box announces itself as one button with
 // this label (decorative icons beside visible text stay contentDescription
@@ -458,7 +475,7 @@ fun AccountPill(name: String, onClick: () -> Unit) {
 private val AvatarPalette = listOf(
     Color(0xFF075E54) to Color.White, Color(0xFF6A4C93) to Color.White,
     Color(0xFF1565C0) to Color.White, Color(0xFFAD1457) to Color.White,
-    Color(0xFFEF6C00) to Color.White, Color(0xFF2E7D32) to Color.White,
+    Color(0xFFBF360C) to Color.White, Color(0xFF2E7D32) to Color.White,
     Color(0xFF00838F) to Color.White, Color(0xFF5D4037) to Color.White
 )
 fun avatarColors(seed: String): Pair<Color, Color> =
@@ -523,6 +540,7 @@ object PendingOpen {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object { private var crashHandlerInstalled = false }
     private fun handleOpenIntent(i: Intent?) {
         val num = i?.getStringExtra("open_number") ?: return
         if (num.isBlank()) return
@@ -537,11 +555,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Crash log first: if startup ever crashes again, three-dot Log
         // (and the startup error screen) shows the stack trace.
-        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
-            try { LogUtil.writeCrash(this, e) } catch (ignored: Throwable) {}
-            if (prevHandler != null) prevHandler.uncaughtException(thread, e)
-            else { android.os.Process.killProcess(android.os.Process.myPid()); kotlin.system.exitProcess(10) }
+        // Install once with the application context: re-wrapping on every
+        // onCreate chained handlers and leaked the Activity.
+        if (!crashHandlerInstalled) {
+            crashHandlerInstalled = true
+            val appCtx = applicationContext
+            val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+                try { LogUtil.writeCrash(appCtx, e) } catch (ignored: Throwable) {}
+                if (prevHandler != null) prevHandler.uncaughtException(thread, e)
+                else { android.os.Process.killProcess(android.os.Process.myPid()); kotlin.system.exitProcess(10) }
+            }
         }
         super.onCreate(savedInstanceState)
         handleOpenIntent(intent)
@@ -598,7 +622,7 @@ fun Ticks(status: String) {
     when (status) {
         "sent" -> Icon(Icons.Filled.Check, contentDescription = "Sent", modifier = Modifier.size(14.dp), tint = grey)
         "delivered", "read" -> {
-            val c = if (status == "read") ReadBlue else grey
+            val c = if (status == "read") (if (isSystemInDarkTheme()) ReadBlue else ReadBlueLight) else grey
             Box(Modifier.width(19.dp).height(14.dp)) {
                 Icon(Icons.Filled.Check, contentDescription = if (status == "read") "Read" else "Delivered",
                     modifier = Modifier.size(14.dp), tint = c)
@@ -862,6 +886,7 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
     var busy by remember(mediaKey) { mutableStateOf(false) }
     var viewer by remember(mediaKey) { mutableStateOf(false) }
     var video by remember(mediaKey) { mutableStateOf(false) }
+    var attempt by remember(m.id) { mutableIntStateOf(0) }
 
     suspend fun fetch(): ByteArray = withContext(Dispatchers.IO) { callBytes(url, key, "/api/media/" + mediaKey) }
     // Media file missing on the phone (download failed at arrival): ask
@@ -870,7 +895,12 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
         scope.launch {
             busy = true; failed = false
             val fresh = refetchMedia(url, key, m.id)
-            if (fresh != null) mediaKey = fresh else failed = true
+            if (fresh != null) {
+                // Same key back is common: bump attempt so the load effect
+                // re-runs instead of sticking on "Loading photo...".
+                if (fresh == mediaKey) bmp = null
+                mediaKey = fresh; attempt++
+            } else failed = true
             busy = false
         }
     }
@@ -908,8 +938,9 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
             }
         }
     } else if (m.mediaType == "image" || m.mediaType == "sticker") {
-        LaunchedEffect(mediaKey) {
-            if (bmp == null) {
+        LaunchedEffect(mediaKey, attempt, key) {
+            if (key.isNotBlank() && bmp == null) {
+                failed = false
                 try {
                     val b = withContext(Dispatchers.IO) { decodeScaled(fetch()) }
                     if (b != null) { imageCache.put(mediaKey, b); bmp = b } else failed = true
@@ -1186,8 +1217,8 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
     // big picture directly. Only the profile page's own picture
     // (openFullOnTap) opens the full photo. No onClick = row handles tap.
     var bmp by remember(avatarKey) { mutableStateOf(if (avatarKey.isEmpty()) null else imageCache.get("av:" + avatarKey)) }
-    LaunchedEffect(avatarKey) {
-        if (avatarKey.isNotEmpty() && bmp == null) {
+    LaunchedEffect(avatarKey, key) {
+        if (avatarKey.isNotEmpty() && key.isNotBlank() && bmp == null) {
             try {
                 val b = withContext(Dispatchers.IO) { decodeScaled(callBytes(url, key, "/api/media/" + avatarKey), 160) }
                 if (b != null) { imageCache.put("av:" + avatarKey, b); bmp = b }
@@ -1265,7 +1296,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                 )
                 if (c.muted) {
                     Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Filled.VisibilityOff, contentDescription = "Muted", modifier = Modifier.size(15.dp),
+                    Icon(Icons.Filled.VolumeOff, contentDescription = "Muted", modifier = Modifier.size(15.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (c.pinned) {
@@ -1327,7 +1358,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                 Spacer(Modifier.height(5.dp))
                 Box(
                     Modifier.defaultMinSize(minWidth = 23.dp, minHeight = 23.dp).clip(CircleShape)
-                        .background(unreadGreen()).padding(horizontal = 6.dp),
+                        .background(WaGreen).padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(if (c.unread > 99) "99+" else c.unread.toString(), color = Color(0xFF002109), fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -2490,15 +2521,37 @@ fun localAppKey(ctx: Context): String {
         val app = j.optString("app"); val relay = j.optString("relay")
         if (app.matches(Regex("[0-9a-f]{64}")) && relay.matches(Regex("[0-9a-f]{64}"))) app else null
     } catch (e: Exception) { null }
-    for (i in 0 until 50) {
+    for (i in 0 until 60) {
         read()?.let { return it }
+        // Corrupt/partial file (crash mid-write): it used to brick the app
+        // forever (blank key, polling never ran). After a grace period for
+        // the other process to finish writing, quarantine it and create a
+        // fresh secret. The Node side cannot have started on a corrupt
+        // file (it throws), so a fresh secret cannot split from a running
+        // server in that case; the caller restarts the service after load.
+        try {
+            if (file.isFile() && i >= 20 &&
+                System.currentTimeMillis() - file.lastModified() > 3000) {
+                val bad = File(dir, "local-secret.json.corrupt-" + System.currentTimeMillis())
+                if (file.renameTo(bad)) {
+                    try { LogUtil.appendLog(ctx, "local secret was corrupt - quarantined and regenerated") }
+                    catch (e: Exception) { }
+                    continue
+                }
+            }
+        } catch (e: Exception) { }
         try {
             if (file.createNewFile()) {
                 val rnd = java.security.SecureRandom()
                 fun hex(): String { val b = ByteArray(32); rnd.nextBytes(b)
                     return b.joinToString("") { "%02x".format(it) } }
                 val app = hex()
-                file.writeText(JSONObject().put("app", app).put("relay", hex()).toString())
+                java.io.FileOutputStream(file).use { out ->
+                    out.write(JSONObject().put("app", app).put("relay", hex()).toString()
+                        .toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    try { out.fd.sync() } catch (e: Exception) { }
+                }
                 return app
             }
         } catch (e: Exception) { }
@@ -2514,7 +2567,9 @@ fun MessengerScreen() {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE) }
     val url = "http://127.0.0.1:18765" // on-phone local server only
-    val key = remember { localAppKey(ctx) }
+    // Loaded on IO: file IO + possible repair wait must not block the UI
+    // thread in composition. Polling already waits for a non-blank key.
+    var key by remember { mutableStateOf("") }
     var openNumber by rememberSaveable { mutableStateOf<String?>(null) }   // null = chat list, else thread with this number
     var newChat by remember { mutableStateOf(false) }
     var threadAvatar by remember { mutableStateOf("") }
@@ -2587,6 +2642,19 @@ fun MessengerScreen() {
         while (!serverReady) { delay(1000); startupElapsed++ }
     }
     var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(startupRetry) {
+        if (key.isBlank()) {
+            val loaded = withContext(Dispatchers.IO) { localAppKey(ctx) }
+            if (loaded.isNotBlank()) {
+                key = loaded
+                // If the secret had to be regenerated, Node may have died
+                // on the corrupt file: (re)start it so it reads the new one.
+                try { AgentNodeService.start(ctx) } catch (e: Exception) { }
+            } else error = "Local secret could not be repaired. Tap Retry."
+        }
+    }
+    // Cache hygiene once per launch, off the UI thread.
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { pruneCaches(ctx) } }
     var attUri by remember { mutableStateOf<Uri?>(null) }
     var viewOnceSend by remember { mutableStateOf(false) }
     var attName by remember { mutableStateOf("") }
@@ -2598,21 +2666,52 @@ fun MessengerScreen() {
 
     // PIN lock: lock on open (initial state) and on resume after
     // 1 minute in the background. No PIN set = never locks.
+    var appResumed by remember { mutableStateOf(false) }
     DisposableEffect(ctx) {
         var pausedAt = 0L
         val activity = ctx as? ComponentActivity
+        appResumed = activity?.lifecycle?.currentState
+            ?.isAtLeast(Lifecycle.State.RESUMED) ?: true
+        if (locked) try {
+            activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } catch (e: Exception) { }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> pausedAt = System.currentTimeMillis()
+                Lifecycle.Event.ON_PAUSE -> {
+                    pausedAt = System.currentTimeMillis()
+                    appResumed = false
+                    // Recents snapshot must not show chats when a PIN is set.
+                    // Cleared again on resume while unlocked, so the owner
+                    // can still screenshot faults in the foreground.
+                    if (PinLock.isSet(ctx)) try {
+                        activity?.window?.addFlags(
+                            android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    } catch (e: Exception) { }
+                }
                 Lifecycle.Event.ON_RESUME -> {
+                    appResumed = true
                     if (PinLock.isSet(ctx) && pausedAt > 0 &&
                         System.currentTimeMillis() - pausedAt > PinLock.RESUME_LOCK_MS) locked = true
+                    if (!locked) try {
+                        activity?.window?.clearFlags(
+                            android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    } catch (e: Exception) { }
                 }
                 else -> {}
             }
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    DisposableEffect(locked) {
+        val activity = ctx as? ComponentActivity
+        try {
+            if (locked) activity?.window?.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            else if (appResumed) activity?.window?.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } catch (e: Exception) { }
+        onDispose { }
     }
 
     LaunchedEffect(error) { if (error.isNotEmpty() && !error.contains("127.0.0.1")) snack.showSnackbar(error) }
@@ -2674,11 +2773,16 @@ fun MessengerScreen() {
     }
     // Per-chat draft restore, one-view reset, recording stays bound to
     // the chat it started in (switching chat cancels it).
-    LaunchedEffect(openNumber, sel) {
+    LaunchedEffect(openNumber, sel, locked) {
         viewOnceSend = false
         if (recording && (recAccount != sel || recNumber != (openNumber ?: ""))) cancelRecording()
         if (openNumber != null && editing == null) text = prefs.getString(draftKey(), "") ?: ""
+        // Opening a chat clears its message notification (tap auto-cancel
+        // alone left it sitting there when opened from inside the app).
+        val num = openNumber
+        if (num != null && !locked) LogUtil.cancelChatNotification(ctx, sel, num)
     }
+    LaunchedEffect(locked) { if (locked && recording) cancelRecording() }
     // Account switch must never carry the previous account's open chat,
     // draft, attachment or reply into the new account (Send would go
     // from the wrong account). Reset everything chat-scoped.
@@ -2711,11 +2815,13 @@ fun MessengerScreen() {
     }
     // System Back goes one step back, never straight out of the app
     // (except from the chat list itself).
-    BackHandler(enabled = !locked && (contactInfoTarget != null || showPrivacy || showGroups ||
+    BackHandler(enabled = locked) { /* stay on the PIN screen */ }
+    BackHandler(enabled = !locked && (showFirstRestore || contactInfoTarget != null || showPrivacy || showGroups ||
         showAccounts || showLog || showPin || showGroupInfo || showContacts || newChat ||
         showStarred || showBlocked || showCommunities || showBroadcastLists ||
         archivedOpen || searchOpen || inThread || tab != 0)) {
         when {
+            showFirstRestore -> showFirstRestore = false
             contactInfoTarget != null -> contactInfoTarget = null
             showPrivacy -> showPrivacy = false
             showGroups -> showGroups = false
@@ -2765,8 +2871,8 @@ fun MessengerScreen() {
         val u = cameraUri
         if (ok && u != null) { attUri = u; attName = "photo.jpg" }
     }
-    LaunchedEffect(newChat, sel, url) {
-        if (newChat && sel != 0 && url.isNotBlank()) {
+    LaunchedEffect(newChat, sel, url, key, locked, appResumed) {
+        if (newChat && sel != 0 && url.isNotBlank() && key.isNotBlank() && !locked && appResumed) {
             try {
                 val ga = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/groups?account=$sel")).getJSONArray("groups") }
                 groups = List(ga.length()) { i -> ga.getJSONObject(i).let { it.getString("number") to it.optString("name", "") } }
@@ -2776,8 +2882,12 @@ fun MessengerScreen() {
 
     // Sync every 3 seconds while the app is open (was 2s; equal results
     // are not re-assigned, so an idle chat does not recompose every poll)
-    LaunchedEffect(url, key, tick, sel, openNumber) {
-        if (url.isBlank() || key.isBlank()) return@LaunchedEffect
+    LaunchedEffect(url, key, tick, sel, openNumber, locked, appResumed) {
+        // No polling (and no thread/read receipts) while PIN-locked or
+        // backgrounded; the effect restarts on unlock/resume.
+        if (url.isBlank() || key.isBlank() || locked || !appResumed) return@LaunchedEffect
+        val pollSel = sel
+        val pollNum = openNumber
         var pollN = 0
         while (true) {
             pollN++
@@ -2788,6 +2898,7 @@ fun MessengerScreen() {
                 val newAccounts = List(ra.length()) { i ->
                     ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true), it.optBoolean("linked", false), it.optString("privacy_error", "")) }
                 }.distinctBy { it.id }
+                if (sel != pollSel || openNumber != pollNum) break
                 if (newAccounts != accounts) accounts = newAccounts
                 if (accounts.none { it.id == sel }) {
                     sel = accounts.firstOrNull()?.id ?: 0 // restarts this effect
@@ -2795,31 +2906,22 @@ fun MessengerScreen() {
                     openNumber = null; newChat = false; text = ""; attUri = null; attName = ""
                     replyTo = null; editing = null; viewOnceSend = false
                     threadAvatar = ""; threadName = ""; presence = "unknown"; lastSeen = 0L
-                } else if (openNumber == null) {
+                } else if (pollNum == null) {
                     val r = withContext(Dispatchers.IO) {
-                        JSONObject(call(url, key, "GET", "/api/conversations?account=$sel")).getJSONArray("conversations")
+                        JSONObject(call(url, key, "GET", "/api/conversations?account=$pollSel")).getJSONArray("conversations")
                     }
-                    val newConvs = List(r.length()) { i ->
-                        r.getJSONObject(i).let {
-                            Conv(
-                                it.getString("number"), it.getString("body"), it.getString("direction"),
-                                if (it.isNull("media_type")) "" else it.getString("media_type"),
-                                it.getLong("ts"), it.getInt("unread"),
-                                if (it.isNull("avatar")) "" else it.getString("avatar"),
-                                if (it.isNull("name")) "" else it.optString("name", ""),
-                                if (it.isNull("status")) "" else it.optString("status", ""),
-                                it.optBoolean("pinned", false), it.optBoolean("archived", false), it.optBoolean("muted", false)
-                            )
-                        }
-                    }.distinctBy { it.number }
+                    if (sel != pollSel || openNumber != pollNum) break
+                    val newConvs = List(r.length()) { i -> parseConv(r.getJSONObject(i)) }
+                        .filter { it.number.isNotBlank() }.distinctBy { it.number }
                     if (newConvs != convs) convs = newConvs
                 } else {
-                    val num = openNumber!!
+                    val num = pollNum
                     val r = withContext(Dispatchers.IO) {
-                        val j = JSONObject(call(url, key, "GET", "/api/thread?account=$sel&number=$num&limit=100"))
-                        call(url, key, "POST", "/api/thread/read", JSONObject().put("account", sel).put("number", num))
+                        val j = JSONObject(call(url, key, "GET", "/api/thread?account=$pollSel&number=$num&limit=100"))
+                        call(url, key, "POST", "/api/thread/read", JSONObject().put("account", pollSel).put("number", num))
                         j
                     }
+                    if (sel != pollSel || openNumber != pollNum) break
                     val a = r.getJSONArray("messages")
                     val latest = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }.distinctBy { it.id }
                     val latestIds = latest.map { it.id }.toSet()
@@ -2833,10 +2935,30 @@ fun MessengerScreen() {
                     if (!r.isNull("name")) threadName = r.optString("name", "")
                     if (!isGroup(num) && pollN % 3 == 1) {
                         try {
-                            val pj = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/presence?account=$sel&number=$num")) }
-                            presence = pj.optString("state", "unknown")
-                            lastSeen = if (pj.isNull("last_seen")) 0L else pj.optLong("last_seen", 0L)
+                            val pj = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/presence?account=$pollSel&number=$num")) }
+                            if (sel == pollSel && openNumber == pollNum) {
+                                presence = pj.optString("state", "unknown")
+                                lastSeen = if (pj.isNull("last_seen")) 0L else pj.optLong("last_seen", 0L)
+                            }
                         } catch (e: CancellationException) { throw e } catch (e: Exception) { presence = "unknown" }
+                    }
+                    // Thread pin/archive/mute + forward picker read convs,
+                    // which otherwise goes stale inside a chat: refresh it
+                    // every ~15s (and on the first poll after opening).
+                    if (pollN % 5 == 1) {
+                        try {
+                            val cr = withContext(Dispatchers.IO) {
+                                JSONObject(call(url, key, "GET",
+                                    "/api/conversations?account=$pollSel"))
+                                    .getJSONArray("conversations")
+                            }
+                            if (sel == pollSel && openNumber == pollNum) {
+                                val fresh = List(cr.length()) { i -> parseConv(cr.getJSONObject(i)) }
+                                    .filter { it.number.isNotBlank() }.distinctBy { it.number }
+                                if (fresh != convs) convs = fresh
+                            }
+                        } catch (e: CancellationException) { throw e
+                        } catch (e: Exception) { /* meta refresh is best-effort */ }
                     }
                 }
                 error = ""
@@ -2874,38 +2996,48 @@ fun MessengerScreen() {
                     if (rt != null) body.put("reply_id", rt.id)
                     call(url, key, "POST", "/api/messages", body)
                 }
-                replyTo = null; viewOnceSend = false; tick++
+                if (sel == accId && openNumber == target) {
+                    if (replyTo == rt) replyTo = null
+                    viewOnceSend = false
+                }
+                tick++
             } catch (e: Exception) { error = e.message ?: "Could not send voice message" }
             sending = false
         }
     }
 
     fun startRecording() {
+        var r: MediaRecorder? = null
         try {
             // WhatsApp plays voice notes only as OGG/Opus. Android 10+ can record that directly.
             val ogg = Build.VERSION.SDK_INT >= 29
             recName = if (ogg) "voice.ogg" else "voice.m4a"
             recMime = if (ogg) "audio/ogg; codecs=opus" else "audio/mp4"
-            val f = File(ctx.cacheDir, recName).also { if (it.exists()) it.delete() }
-            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else @Suppress("DEPRECATION") MediaRecorder()
-            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            val f = File(ctx.cacheDir,
+                "voice_" + System.currentTimeMillis() + if (ogg) ".ogg" else ".m4a")
+            val rec = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else @Suppress("DEPRECATION") MediaRecorder()
+            r = rec
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
             if (Build.VERSION.SDK_INT >= 29) {
-                r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-                r.setAudioChannels(1)
-                r.setAudioSamplingRate(16000)
-                r.setAudioEncodingBitRate(32000)
+                rec.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                rec.setAudioChannels(1)
+                rec.setAudioSamplingRate(16000)
+                rec.setAudioEncodingBitRate(32000)
             } else {
-                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                r.setAudioSamplingRate(44100)
-                r.setAudioEncodingBitRate(64000)
+                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                rec.setAudioSamplingRate(44100)
+                rec.setAudioEncodingBitRate(64000)
             }
-            r.setOutputFile(f.absolutePath)
-            r.prepare(); r.start()
-            recorder = r; recFile = f; recording = true
+            rec.setOutputFile(f.absolutePath)
+            rec.prepare(); rec.start()
+            recorder = rec; recFile = f; recording = true
             recAccount = sel; recNumber = openNumber ?: ""
-        } catch (e: Exception) { error = "Could not start recording"; recording = false }
+        } catch (e: Exception) {
+            try { r?.release() } catch (ignored: Exception) { }
+            error = "Could not start recording"; recording = false
+        }
     }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -2933,13 +3065,22 @@ fun MessengerScreen() {
         val ed = editing
         if (ed != null) {
             val newText = text.trim()
+            val rawText = text
+            val accId = sel
             scope.launch {
                 sending = true
                 try {
                     withContext(Dispatchers.IO) {
                         call(url, key, "POST", "/api/messages/edit", JSONObject().put("id", ed.id).put("text", newText))
                     }
-                    text = ""; editing = null; tick++
+                    prefs.edit().remove("draft_${accId}_$target").apply()
+                    // Only clear the composer if it still holds this edit in
+                    // this chat; never wipe another chat's draft.
+                    if (sel == accId && openNumber == target && editing?.id == ed.id) {
+                        editing = null
+                        if (text == rawText) text = ""
+                    }
+                    tick++
                 } catch (e: Exception) { error = e.message ?: "Could not edit" }
                 sending = false
             }
@@ -2974,9 +3115,14 @@ fun MessengerScreen() {
                     }
                     call(url, key, "POST", "/api/messages", body)
                 }
-                if (sel == accId) {
-                    text = ""; prefs.edit().remove("draft_${accId}_$target").apply()
-                    attUri = null; attName = ""; replyTo = null; viewOnceSend = false
+                prefs.edit().remove("draft_${accId}_$target").apply()
+                val stillHere = sel == accId &&
+                    (openNumber == target || (newChat && number == target))
+                if (stillHere) {
+                    if (text == draft) text = ""
+                    if (attUri == att) { attUri = null; attName = "" }
+                    if (replyTo == rt) replyTo = null
+                    viewOnceSend = false
                     if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
                 }
                 tick++
@@ -2986,6 +3132,11 @@ fun MessengerScreen() {
             }
             sending = false
         }
+    }
+
+    if (locked) {
+        PinLockScreen { locked = false }
+        return
     }
 
     Scaffold(
@@ -3050,8 +3201,9 @@ fun MessengerScreen() {
                                 DropdownMenuItem(text = { Text("Block contact") }, onClick = {
                                     menuOpen = false
                                     val num = openNumber ?: return@DropdownMenuItem
+                                    val accId = sel
                                     scope.launch {
-                                        try { runCommand(url, key, sel, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
+                                        try { runCommand(url, key, accId, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
                                         catch (e: CancellationException) { throw e }
                                         catch (e: Exception) { error = e.message ?: "Could not block" }
                                     }
@@ -3059,23 +3211,24 @@ fun MessengerScreen() {
                                 DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
                                     menuOpen = false
                                     val num = openNumber ?: return@DropdownMenuItem
+                                    val accId = sel
                                     scope.launch {
-                                        try { runCommand(url, key, sel, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
+                                        try { runCommand(url, key, accId, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
                                         catch (e: CancellationException) { throw e }
                                         catch (e: Exception) { error = e.message ?: "Could not unblock" }
                                     }
                                 }, leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) })
                             }
                             DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curP = convs.find { it.number == num }?.pinned ?: false
-                                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
+                                val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curA = convs.find { it.number == num }?.archived ?: false
-                                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
+                                val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
                             DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.muted == true) "Unmute notifications" else "Mute notifications") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curM = convs.find { it.number == num }?.muted ?: false
-                                scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", sel).put("number", num).put("muted", !curM)) }; tick++; snack.showSnackbar(if (curM) "Notifications on" else "Muted - no notifications for this chat") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) })
+                                val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("muted", !curM)) }; tick++; snack.showSnackbar(if (curM) "Notifications on" else "Muted - no notifications for this chat") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.VolumeOff, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
-                                scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
+                                val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
-                                scope.launch { try { runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
+                                val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
                                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
@@ -3190,7 +3343,7 @@ fun MessengerScreen() {
                         replyTo != null -> "Replying to: " + replyTo!!.body.ifEmpty { replyTo!!.replyText.ifEmpty { "media" } }
                         else -> ""
                     },
-                    onClearBar = { if (editing != null) text = ""; clearComposeState() },
+                    onClearBar = { if (editing != null) text = if (openNumber != null) prefs.getString(draftKey(), "") ?: "" else ""; clearComposeState() },
                     recording = recording, onCancelRecord = { cancelRecording() },
                     canRecord = openNumber != null && !sending && text.isBlank() && attUri == null && editing == null,
                     onMic = {
@@ -3201,7 +3354,8 @@ fun MessengerScreen() {
                     viewOnce = viewOnceSend, onToggleViewOnce = { viewOnceSend = !viewOnceSend },
                     onCamera = {
                         try {
-                            val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
+                            val f = File(File(ctx.cacheDir, "shared").apply { mkdirs() },
+                                "camera_" + System.currentTimeMillis() + ".jpg")
                             val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
                             cameraUri = u; cameraPicker.launch(u)
                         } catch (e: Exception) { error = "Camera could not open on this phone." }
@@ -3236,6 +3390,7 @@ fun MessengerScreen() {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!inThread && tab == 1 && cur != null) {
                     StatusScreen(url, key, sel, accountName = cur.name,
+                        active = appResumed,
                         onProfile = { num, name, av -> contactInfoTarget = Triple(num, name, av) })
                 } else if (!inThread && tab == 2) {
                     // Settings must work even with no account added.
@@ -3401,21 +3556,31 @@ fun MessengerScreen() {
                                     OutlinedButton(enabled = !loadingOlder, shape = RoundedCornerShape(999.dp),
                                         onClick = {
                                             val num = openNumber ?: return@OutlinedButton
+                                            val accId = sel
                                             val beforeId = msgs.lastOrNull()?.id ?: return@OutlinedButton
                                             loadingOlder = true
                                             scope.launch {
                                                 try {
                                                     val r = withContext(Dispatchers.IO) {
                                                         JSONObject(call(url, key, "GET",
-                                                            "/api/thread?account=$sel&number=$num&limit=100&before_id=$beforeId"))
+                                                            "/api/thread?account=$accId&number=$num&limit=100&before_id=$beforeId"))
                                                     }
-                                                    val a = r.getJSONArray("messages")
-                                                    val older = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }
-                                                    val ids = msgs.map { it.id }.toSet()
-                                                    msgs = msgs + older.filter { it.id !in ids }
-                                                    threadHasMore = r.optBoolean("has_more", false)
-                                                    threadTotal = r.optInt("total", msgs.size)
-                                                } catch (e: Exception) { error = e.message ?: "Could not load older messages" }
+                                                    // Chat/account may have changed during
+                                                    // the load: never inject another
+                                                    // chat's messages into this thread.
+                                                    if (sel == accId && openNumber == num) {
+                                                        val a = r.getJSONArray("messages")
+                                                        val older = List(a.length()) { i -> parseMsg(a.getJSONObject(i)) }
+                                                        val ids = msgs.map { it.id }.toSet()
+                                                        msgs = msgs + older.filter { it.id !in ids }
+                                                        threadHasMore = r.optBoolean("has_more", false)
+                                                        threadTotal = r.optInt("total", msgs.size)
+                                                    }
+                                                } catch (e: CancellationException) { throw e
+                                                } catch (e: Exception) {
+                                                    if (sel == accId && openNumber == num)
+                                                        error = e.message ?: "Could not load older messages"
+                                                }
                                                 loadingOlder = false
                                             }
                                         }) {
@@ -3562,7 +3727,8 @@ fun MessengerScreen() {
                                     try { when (label) {
                                         "Gallery" -> visualPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                                         "Camera" -> {
-                                            val f = File(ctx.cacheDir, "camera_" + System.currentTimeMillis() + ".jpg")
+                                            val f = File(File(ctx.cacheDir, "shared").apply { mkdirs() },
+                                "camera_" + System.currentTimeMillis() + ".jpg")
                                             val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
                                             cameraUri = u; cameraPicker.launch(u)
                                         }
@@ -3612,12 +3778,13 @@ fun MessengerScreen() {
             onAccount = { showAccounts = true },
             onCreate = { nm, nums ->
                 tool = ""
+                val accId = sel
                 scope.launch { snack.showSnackbar("Creating group...", duration = SnackbarDuration.Short) }
                 scope.launch {
                     try {
-                        val r = runCommand(url, key, sel, "group_create", JSONObject().put("name", nm).put("numbers", JSONArray(nums)))
+                        val r = runCommand(url, key, accId, "group_create", JSONObject().put("name", nm).put("numbers", JSONArray(nums)))
                         val id = r.optString("id", "")
-                        if (id.isNotBlank()) { openNumber = id; threadName = nm; threadAvatar = ""; newChat = false; msgs = emptyList() }
+                        if (id.isNotBlank() && sel == accId) { openNumber = id; threadName = nm; threadAvatar = ""; newChat = false; msgs = emptyList() }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -3650,8 +3817,9 @@ fun MessengerScreen() {
     if (showPrivacy && cur != null) {
         PrivacyScreen(cur,
             onToggle = { field, value ->
+                val accId = cur.id
                 scope.launch {
-                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$sel", JSONObject().put(field, value)) }; tick++ }
+                    try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/accounts/$accId", JSONObject().put(field, value)) }; tick++ }
                     catch (e: Exception) { error = e.message ?: "Failed" }
                 }
             },
@@ -3672,9 +3840,10 @@ fun MessengerScreen() {
             onSearch = { contactInfoTarget = null; showMsgSearch = true },
             onBlock = { block ->
                 val num = ciNum
+                val accId = sel
                 scope.launch {
                     try {
-                        runCommand(url, key, sel, if (block) "block" else "unblock", JSONObject().put("number", num))
+                        runCommand(url, key, accId, if (block) "block" else "unblock", JSONObject().put("number", num))
                         snack.showSnackbar(if (block) "+$num blocked" else "+$num unblocked")
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = e.message ?: "Could not update block" }
@@ -3682,9 +3851,10 @@ fun MessengerScreen() {
             },
             onDisappearing = { secs ->
                 val num = ciNum
+                val accId = sel
                 scope.launch {
                     try {
-                        runCommand(url, key, sel, "disappearing", JSONObject().put("number", num).put("seconds", secs))
+                        runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", secs))
                         snack.showSnackbar(if (secs > 0) "Disappearing on (24h)" else "Disappearing off")
                     } catch (e: Exception) { error = e.message ?: "Failed" }
                 }
@@ -3736,10 +3906,12 @@ fun MessengerScreen() {
                 if (normalized.length < 11 || normalized.length > 15) {
                     error = "Enter a valid mobile number."
                 } else scope.launch {
+                    val accId = sel
                     sending = true
                     try {
-                        val r = runCommand(url, key, sel, "check_number", JSONObject().put("number", normalized))
-                        if (r.optBoolean("exists")) {
+                        val r = runCommand(url, key, accId, "check_number", JSONObject().put("number", normalized))
+                        if (sel != accId) { /* account switched: do not open here */ }
+                        else if (r.optBoolean("exists")) {
                             showContacts = false
                             openNumber = r.optString("number", normalized)
                             threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L
@@ -4057,8 +4229,5 @@ fun MessengerScreen() {
                 Spacer(Modifier.width(6.dp)); Text("Not now") } }
         )
     }
-
-    // PIN lock renders LAST so it is always on top of every dialog.
-    if (locked) PinLockScreen() { locked = false }
 
 }

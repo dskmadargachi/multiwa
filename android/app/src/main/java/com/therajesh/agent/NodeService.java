@@ -98,7 +98,8 @@ public class NodeService extends Service {
         int mode = android.net.wifi.WifiManager.WIFI_MODE_FULL;
         wifi = wm.createWifiLock(mode, "rajesh:whatsapp");
         wifi.setReferenceCounted(false);
-        if (!wifi.isHeld()) wifi.acquire();
+        // Timed like the wake lock, refreshed in refreshNote().
+        if (!wifi.isHeld()) wifi.acquire(10 * 60 * 1000L);
       }
     } catch (Exception ignored) {}
     NodeBridge.start(this);
@@ -213,7 +214,7 @@ public class NodeService extends Service {
 
   private void refreshNote() {
     try { if (wake != null && !wake.isHeld()) wake.acquire(10 * 60 * 1000L); } catch (Exception ignored) {}
-    try { if (wifi != null && !wifi.isHeld()) wifi.acquire(); } catch (Exception ignored) {}
+    try { if (wifi != null && !wifi.isHeld()) wifi.acquire(10 * 60 * 1000L); } catch (Exception ignored) {}
     JSONObject s = NodeBridge.readStatus(this);
     String state = s == null ? "starting" : s.optString("state", "starting");
     String err = s == null ? "" : s.optString("error", "");
@@ -226,9 +227,12 @@ public class NodeService extends Service {
         : ("error".equals(state) || "disconnected".equals(state)) && !err.isEmpty()
             ? "WhatsApp " + state + ": " + (err.length() > 90 ? err.substring(0, 90) + "…" : err)
         : "WhatsApp: " + state;
+    if (text.equals(lastNoteText)) return;
+    lastNoteText = text;
     NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
     nm.notify(3, note(text));
   }
+  private String lastNoteText = "";
 
   // New-message notifications: local-server appends every incoming
   // message to notify-queue.json (the old single notify.json was
@@ -238,6 +242,8 @@ public class NodeService extends Service {
   // messages nor drops ones that arrived while this process was dead
   // (recent ones, <30 min, are shown on restart).
   private long lastNotifiedId = -2;
+  private long lastQueueMtime = -1;
+  private long lastQueueLength = -1;
   private long readSeenId() {
     try {
       java.io.File f = new java.io.File(getFilesDir(), "node-bridge/notify-seen.txt");
@@ -257,6 +263,12 @@ public class NodeService extends Service {
     try {
       java.io.File f = new java.io.File(getFilesDir(), "node-bridge/notify-queue.json");
       if (!f.exists()) return;
+      // Skip the parse when the queue file has not changed (2s tick).
+      long mtime = f.lastModified();
+      long length = f.length();
+      if (mtime == lastQueueMtime && length == lastQueueLength) return;
+      lastQueueMtime = mtime;
+      lastQueueLength = length;
       String s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
       org.json.JSONArray arr = new org.json.JSONArray(s);
       if (lastNotifiedId == -2) lastNotifiedId = readSeenId();
@@ -287,7 +299,8 @@ public class NodeService extends Service {
         i.putExtra("open_account", accountId);
         i.putExtra("open_number", number);
         i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int nid = 1000 + Math.abs((accountId + ":" + number).hashCode() % 100000);
+        String tag = com.example.messenger.LogUtil.chatNotificationTag(accountId, number);
+        int nid = com.example.messenger.LogUtil.chatNotificationId(accountId, number);
         PendingIntent pi = PendingIntent.getActivity(this, nid, i,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String title = pinSet ? "MultiWA" : j.optString("title", "MultiWA");
@@ -297,10 +310,11 @@ public class NodeService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
             ? new Notification.Builder(this, "messages") : new Notification.Builder(this);
         if (pinSet) b.setVisibility(Notification.VISIBILITY_SECRET);
-        nm.notify(nid, b.setContentTitle(title).setContentText(body)
+        nm.notify(tag, nid, b.setContentTitle(title).setContentText(body)
             .setStyle(new Notification.BigTextStyle().bigText(body))
             .setSmallIcon(com.example.messenger.R.drawable.ic_stat_multiwa)
             .setCategory(Notification.CATEGORY_MESSAGE)
+            .setWhen(j.optLong("ts", now)).setShowWhen(true)
             .setContentIntent(pi).setAutoCancel(true).build());
       }
     } catch (Throwable ignored) {}

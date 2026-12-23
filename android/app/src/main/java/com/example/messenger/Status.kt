@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -114,6 +115,7 @@ private fun parseStatus(j: JSONObject): StatusItem {
 
 @Composable
 fun StatusScreen(url: String, key: String, account: Int, accountName: String = "",
+    active: Boolean = true,
     onProfile: (number: String, name: String, avatar: String) -> Unit = { _, _, _ -> }) {
     val scope = rememberCoroutineScope()
     var items by remember(account) { mutableStateOf(listOf<StatusItem>()) }
@@ -123,7 +125,8 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     var posting by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(account, url, tick) {
+    LaunchedEffect(account, url, tick, key, active) {
+        if (!active || key.isBlank()) return@LaunchedEffect
         while (true) {
             try {
                 val arr = withContext(Dispatchers.IO) {
@@ -168,14 +171,8 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
         val groups = recent + viewed
         viewingStart = groups.indexOf(list).coerceAtLeast(0)
         viewing = groups.ifEmpty { listOf(list) }
-        if (!list.first().mine) {
-            val prefs = ctx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
-            val now = System.currentTimeMillis()
-            val set = (prefs.getStringSet("viewed_status_items_$account", emptySet()) ?: emptySet()) +
-                list.map { "${it.id}@$now" }
-            prefs.edit().putStringSet("viewed_status_items_$account", set).apply()
-            viewedTick++
-        }
+        // Viewed is marked per item as it is actually shown (viewer), not
+        // for the whole sender on open.
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -239,7 +236,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                         modifier = Modifier.fillMaxWidth())
                 }
             }
-            items(recent, key = { "r" + it.first().sender }) { list ->
+            items(recent, key = { "r" + it.first().sender + "|" + it.first().title }) { list ->
                 StatusRow(list, url, key, viewed = false, onProfile = onProfile) { openStatus(list) }
             }
             if (viewed.isNotEmpty()) {
@@ -248,7 +245,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
-                items(viewed, key = { "v" + it.first().sender }) { list ->
+                items(viewed, key = { "v" + it.first().sender + "|" + it.first().title }) { list ->
                     StatusRow(list, url, key, viewed = true, onProfile = onProfile) { openStatus(list) }
                 }
             }
@@ -280,7 +277,8 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
     }
     viewing?.let { groups ->
         StatusViewerDialog(groups, viewingStart, url, key, account,
-            onDelete = if (groups.firstOrNull()?.firstOrNull()?.mine == true) deleteStatus else null, onClose = { viewing = null },
+            onDelete = if (groups.firstOrNull()?.firstOrNull()?.mine == true) deleteStatus else null,
+            onClose = { viewing = null; viewedTick++ },
             onProfile = { num, name, av -> viewing = null; onProfile(num, name, av) })
     }
     if (posting) PostStatusDialog(url, key, account, onDone = { posting = false; tick++ }, onClose = { posting = false })
@@ -324,7 +322,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
     onProfile: (String, String, String) -> Unit = { _, _, _ -> }) {
     var groupIndex by remember { mutableIntStateOf(startGroup.coerceIn(0, (groups.size - 1).coerceAtLeast(0))) }
     val list = groups[groupIndex.coerceIn(0, groups.size - 1)]
-    var index by remember(groupIndex) { mutableIntStateOf(0) }
+    var index by remember { mutableIntStateOf(0) }
     val item = list[index.coerceIn(0, list.size - 1)]
     // Next/prev cross contact boundaries (owner order): finishing one
     // contact's statuses flows into the next contact, swipe included.
@@ -335,7 +333,11 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
     }
     fun prev() {
         if (index > 0) index--
-        else if (groupIndex > 0) { groupIndex--; index = (groups[groupIndex].size - 1).coerceAtLeast(0) }
+        else if (groupIndex > 0) {
+            val target = groupIndex - 1
+            index = (groups[target].size - 1).coerceAtLeast(0)
+            groupIndex = target
+        }
     }
     fun nextContact() { if (groupIndex < groups.size - 1) { groupIndex++; index = 0 } else onClose() }
     fun prevContact() { if (groupIndex > 0) { groupIndex--; index = 0 } }
@@ -343,8 +345,22 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
     // Photos/text stay 5s; video moves on when it ends. Auto-advance
     // pauses while a reply is being typed so the text is not lost.
     var replyDraft by remember(item.sender) { mutableStateOf("") }
-    LaunchedEffect(index, replyDraft.isBlank()) {
-        if (item.mediaType != "video" && replyDraft.isBlank()) {
+    var contentReady by remember(item.id) { mutableStateOf(item.mediaKey.isEmpty()) }
+    val viewerCtx = LocalContext.current
+    LaunchedEffect(item.id) {
+        if (!item.mine && account != 0) {
+            val prefs = viewerCtx.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val set = (prefs.getStringSet("viewed_status_items_$account", emptySet()) ?: emptySet()) +
+                "${item.id}@$now"
+            prefs.edit().putStringSet("viewed_status_items_$account", set).apply()
+        }
+    }
+    // Keyed by item.id: crossing to the next contact at the same index
+    // must start a fresh timer. Starts only once content is on screen,
+    // pauses while replying or while media is loading/failed.
+    LaunchedEffect(item.id, replyDraft.isBlank(), contentReady) {
+        if (item.mediaType != "video" && replyDraft.isBlank() && contentReady) {
             delay(5000)
             next()
         }
@@ -366,7 +382,9 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
                     }
                 )
             }) {
-            StatusContent(item, url, key, onDone = { next() })
+            val currentItemId by rememberUpdatedState(item.id)
+            StatusContent(item, url, key, onDone = { next() },
+                onReady = { id -> if (id == currentItemId) contentReady = true })
 
             val none = remember { MutableInteractionSource() }
             Row(Modifier.fillMaxSize()) {
@@ -418,7 +436,8 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
                                                 else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                                             val uri = dlCtx.contentResolver.insert(collection, values)
                                                 ?: throw Exception("save failed")
-                                            dlCtx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                                            (dlCtx.contentResolver.openOutputStream(uri)
+                                                ?: throw Exception("save failed")).use { it.write(bytes) }
                                         } else {
                                             openFileBytes(dlCtx, bytes, name, mime)
                                         }
@@ -438,7 +457,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
             }
             if (!item.mine && item.sender.isNotBlank() && account != 0) {
                 var reply by remember(item.sender) { mutableStateOf(replyDraft) }
-                var sent by remember(item.sender) { mutableStateOf(false) }
+                var sent by remember(item.id) { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 Row(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -471,7 +490,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
                                                 JSONObject().put("account", account).put("number", item.sender).put("message", text))
                                         }
                                         sent = true
-                                    } catch (e: CancellationException) { throw e } catch (e: Exception) { reply = text }
+                                    } catch (e: CancellationException) { throw e } catch (e: Exception) { reply = text; replyDraft = text }
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -486,7 +505,8 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
 }
 
 @Composable
-private fun StatusContent(item: StatusItem, url: String, key: String, onDone: () -> Unit) {
+private fun StatusContent(item: StatusItem, url: String, key: String, onDone: () -> Unit,
+    onReady: (Int) -> Unit = {}) {
     val ctx = LocalContext.current
     Box(Modifier.fillMaxSize()) {
         when {
@@ -502,8 +522,10 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                 var attempt by remember(item.mediaKey) { mutableIntStateOf(0) }
                 var loadPct by remember(item.mediaKey) { mutableIntStateOf(0) }
                 LaunchedEffect(item.mediaKey, attempt) {
+                    failed = false; loadPct = 0
                     try {
                         file = downloadToCache(ctx, url, key, item.mediaKey, "mp4") { loadPct = it }
+                        onReady(item.id)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -524,10 +546,12 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
                 var bmp by remember(item.mediaKey) { mutableStateOf<Bitmap?>(null) }
                 var loadPct by remember(item.mediaKey) { mutableIntStateOf(0) }
                 var failed by remember(item.mediaKey) { mutableStateOf(false) }
-                LaunchedEffect(item.mediaKey) {
+                var attempt by remember(item.mediaKey) { mutableIntStateOf(0) }
+                LaunchedEffect(item.mediaKey, attempt) {
+                    failed = false; loadPct = 0
                     try {
                         val b = withContext(Dispatchers.IO) { decodeScaled(callBytesProgress(url, key, "/api/media/" + item.mediaKey) { loadPct = it }, 1600) }
-                        if (b != null) bmp = b else failed = true
+                        if (b != null) { bmp = b; onReady(item.id) } else failed = true
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -597,10 +621,10 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
             previewUri = uri; previewBmp = null
             scope.launch {
                 try {
-                    val bytes = readUriCapped(ctx, uri, 20L * 1024 * 1024)
-                    previewBmp = withContext(Dispatchers.IO) { decodeScaled(bytes, 900) }
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { err = e.message ?: "File could not be read" }
+                    previewBmp = withContext(Dispatchers.IO) {
+                        decodeScaled(readUriCapped(ctx, uri, 20L * 1024 * 1024), 900)
+                    }
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { err = e.message ?: "File could not be read" }
             }
         }
     }

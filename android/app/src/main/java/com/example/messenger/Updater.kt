@@ -71,7 +71,7 @@ fun currentVersion(ctx: Context): Pair<Int, String> = try {
     else @Suppress("DEPRECATION") info.versionCode
     code to (info.versionName ?: "")
 } catch (e: Exception) {
-    0 to ""
+    -1 to ""
 }
 
 private fun fetchLatestRelease(): Triple<String, String, List<ReleaseAsset>> {
@@ -81,8 +81,10 @@ private fun fetchLatestRelease(): Triple<String, String, List<ReleaseAsset>> {
     c.setRequestProperty("Accept", "application/vnd.github+json")
     c.setRequestProperty("User-Agent", "MultiWA-updater")
     val code = c.responseCode
-    val text = (if (code in 200..299) c.inputStream else c.errorStream)
-        .bufferedReader().use { it.readText() }
+    val text = try {
+        (if (code in 200..299) c.inputStream else c.errorStream)
+            ?.bufferedReader()?.use { it.readText() } ?: ""
+    } finally { try { c.disconnect() } catch (e: Exception) { } }
     if (code !in 200..299) throw Exception("GitHub answered HTTP $code")
     val j = JSONObject(text)
     val assets = mutableListOf<ReleaseAsset>()
@@ -98,8 +100,12 @@ private fun fetchLatestRelease(): Triple<String, String, List<ReleaseAsset>> {
     return Triple(j.optString("tag_name", ""), j.optString("body", ""), assets)
 }
 
-private suspend fun downloadApk(url: String, dest: File, onProgress: (Float) -> Unit) {
-    val c = URL(url).openConnection() as HttpURLConnection
+private suspend fun downloadApk(url: String, dest: File, expectedSize: Long,
+    onProgress: (Float) -> Unit) {
+    val parsed = URL(url)
+    if (parsed.protocol != "https" || parsed.host != "github.com")
+        throw Exception("Update download address is not trusted.")
+    val c = parsed.openConnection() as HttpURLConnection
     c.connectTimeout = 20000
     c.readTimeout = 60000
     c.setRequestProperty("User-Agent", "MultiWA-updater")
@@ -107,6 +113,9 @@ private suspend fun downloadApk(url: String, dest: File, onProgress: (Float) -> 
     val code = c.responseCode
     if (code !in 200..299) throw Exception("Download failed (HTTP $code)")
     val total = c.contentLengthLong
+    val cap = if (expectedSize > 0) expectedSize else 200L * 1024 * 1024
+    if (total > cap) { try { c.disconnect() } catch (e: Exception) { }
+        throw Exception("Update file is larger than expected. Download cancelled.") }
     dest.parentFile?.mkdirs()
     val tmp = File(dest.parentFile, dest.name + ".part")
     // Cancel must actually stop the transfer: disconnecting breaks the
@@ -119,13 +128,22 @@ private suspend fun downloadApk(url: String, dest: File, onProgress: (Float) -> 
             tmp.outputStream().use { out ->
                 val buf = ByteArray(64 * 1024)
                 var done = 0L
+                var lastPct = -1
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val n = input.read(buf)
                     if (n < 0) break
-                    out.write(buf, 0, n)
                     done += n
-                    if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                    if (done > cap) throw Exception(
+                        "Update file is larger than expected. Download cancelled.")
+                    out.write(buf, 0, n)
+                    if (total > 0) {
+                        val pct = ((done * 100) / total).toInt()
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                        }
+                    }
                 }
             }
         }
@@ -135,7 +153,8 @@ private suspend fun downloadApk(url: String, dest: File, onProgress: (Float) -> 
     } finally {
         cancelHandle?.dispose()
     }
-    if (total > 0 && tmp.length() != total) {
+    if ((total > 0 && tmp.length() != total) ||
+        (expectedSize > 0 && tmp.length() != expectedSize)) {
         tmp.delete()
         throw Exception("Download incomplete. Please try again.")
     }
@@ -179,7 +198,29 @@ private fun openInstallPrompt(ctx: Context, apk: File) {
  * named multiwa.apk (see UpdateLogic.pickApkAsset).
  * Returns null when OK, else a plain-language problem.
  */
-fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
+fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int,
+    expectedCode: Int = 0, expectedSize: Long = 0, expectedSha256: String = ""): String? {
+    if (curCode <= 0) return "Could not read this app's version. Nothing to install."
+    if (expectedSize > 0 && apk.length() != expectedSize)
+        return "The downloaded file size does not match the release. Please download again."
+    if (expectedSha256.isNotBlank()) {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        try {
+            apk.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf); if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+        } catch (e: Exception) {
+            return "The downloaded file could not be checked. Please download again."
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!java.security.MessageDigest.isEqual(
+                actual.toByteArray(), expectedSha256.lowercase().toByteArray()))
+            return "The downloaded file does not match the release checksum. It will not be installed."
+    }
     val pm = ctx.packageManager
     val info = pm.getPackageArchiveInfo(apk.absolutePath, 0)
         ?: return "The downloaded file is not a valid app package. Please download again."
@@ -189,6 +230,8 @@ fun verifyUpdateApk(ctx: Context, apk: File, curCode: Int): String? {
     else @Suppress("DEPRECATION") info.versionCode
     if (code <= curCode)
         return "This download (v${info.versionName}) is not newer than your app. Nothing to install."
+    if (expectedCode > 0 && code != expectedCode)
+        return "This download is not the release version that was checked. It will not be installed."
     return null
 }
 
@@ -209,10 +252,26 @@ fun UpdateDialog(onClose: () -> Unit) {
     var progress by remember { mutableFloatStateOf(0f) }
     var downloaded by remember { mutableStateOf<File?>(null) }
     var needPermission by remember { mutableStateOf(false) }
+    var downloadError by remember { mutableStateOf("") }
+    var checkJob by remember { mutableStateOf<Job?>(null) }
+
+    // Returning from the install-permission Settings screen: recheck.
+    LaunchedEffect(needPermission) {
+        while (needPermission) {
+            kotlinx.coroutines.delay(1000)
+            if (canInstall(ctx)) needPermission = false
+        }
+    }
 
     fun check() {
-        checking = true; error = ""; upToDate = false; update = null
-        scope.launch {
+        if (checkJob?.isActive == true || downloading) return
+        if (curCode <= 0) {
+            checking = false
+            error = "Could not read this app's version. Update check is unavailable."
+            return
+        }
+        checking = true; error = ""; downloadError = ""; upToDate = false; update = null
+        checkJob = scope.launch {
             try {
                 val (tag, body, assets) = withContext(Dispatchers.IO) { fetchLatestRelease() }
                 val found = updateFromRelease(tag, body, assets, curCode)
@@ -226,9 +285,12 @@ fun UpdateDialog(onClose: () -> Unit) {
                     dir.listFiles()?.forEach { f ->
                         if (f.name != dest.name) try { f.delete() } catch (e: Exception) { }
                     }
-                    if (dest.isFile && dest.length() > 0 &&
-                        (found.apkSize <= 0 || dest.length() == found.apkSize) &&
-                        verifyUpdateApk(ctx, dest, curCode) == null) {
+                    val cachedOk = dest.isFile && dest.length() == found.apkSize &&
+                        withContext(Dispatchers.IO) {
+                            verifyUpdateApk(ctx, dest, curCode, found.versionCode,
+                                found.apkSize, found.sha256)
+                        } == null
+                    if (cachedOk) {
                         downloaded = dest
                     } else if (dest.isFile) {
                         try { dest.delete() } catch (e: Exception) { }
@@ -317,6 +379,10 @@ fun UpdateDialog(onClose: () -> Unit) {
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
+                        if (downloadError.isNotEmpty()) {
+                            Text(downloadError, color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         if (needPermission) {
                             Text(
                                 "Android needs your permission first: on the next screen turn on " +
@@ -348,20 +414,24 @@ fun UpdateDialog(onClose: () -> Unit) {
                         colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109)),
                         onClick = {
                             val u = update!!
-                            downloading = true; progress = 0f; error = ""
+                            if (downloadJob?.isActive == true) return@Button
+                            downloading = true; progress = 0f; downloadError = ""
                             downloadJob = scope.launch {
                                 try {
                                     val dest = File(File(ctx.cacheDir, "updates"), "multiwa-v${u.versionName}.apk")
                                     withContext(Dispatchers.IO) {
-                                        downloadApk(u.apkUrl, dest) { p -> progress = p }
+                                        downloadApk(u.apkUrl, dest, u.apkSize) { p -> progress = p }
                                     }
-                                    val problem = verifyUpdateApk(ctx, dest, curCode)
-                                    if (problem != null) { dest.delete(); error = problem }
+                                    val problem = withContext(Dispatchers.IO) {
+                                        verifyUpdateApk(ctx, dest, curCode, u.versionCode,
+                                            u.apkSize, u.sha256)
+                                    }
+                                    if (problem != null) { dest.delete(); downloadError = problem }
                                     else downloaded = dest
                                 } catch (e: CancellationException) {
                                     // Cancelled by the owner: not an error.
                                 } catch (e: Exception) {
-                                    error = e.message ?: "Download failed. Please try again."
+                                    downloadError = e.message ?: "Download failed. Please try again."
                                 }
                                 downloading = false; downloadJob = null
                             }
@@ -369,7 +439,9 @@ fun UpdateDialog(onClose: () -> Unit) {
                     ) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (downloading) "Downloading…" else "Download & install")
+                        Text(if (downloading) "Downloading…"
+                            else if (downloadError.isNotEmpty()) "Try download again"
+                            else "Download & install")
                     }
                     update != null && downloaded != null -> Button(
                         modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -378,7 +450,18 @@ fun UpdateDialog(onClose: () -> Unit) {
                         onClick = {
                             if (canInstall(ctx)) {
                                 needPermission = false
-                                downloaded?.let { openInstallPrompt(ctx, it) }
+                                val u = update
+                                val apk = downloaded
+                                if (u != null && apk != null) scope.launch {
+                                    val problem = withContext(Dispatchers.IO) {
+                                        verifyUpdateApk(ctx, apk, curCode, u.versionCode,
+                                            u.apkSize, u.sha256)
+                                    }
+                                    if (problem != null) {
+                                        try { apk.delete() } catch (e: Exception) { }
+                                        downloaded = null; downloadError = problem
+                                    } else openInstallPrompt(ctx, apk)
+                                }
                             } else {
                                 needPermission = true
                                 try {

@@ -246,7 +246,7 @@ $('sendbtn').innerHTML=ic('send');$('back').innerHTML=ic('back');
 $('refresh').innerHTML=ic('refresh');$('logout').innerHTML=ic('logout');$('searchic').innerHTML=ic('search');
 $('newchat').innerHTML=ic('plus');$('emojibtn').innerHTML=ic('emoji');$('attachbtn').innerHTML=ic('attach');
 $('tabchats').innerHTML=ic('chat')+'Chats';$('tabstatus').innerHTML=ic('status')+'Status';
-let key=sessionStorage.getItem('multiwa_token')||'',state=null,selAcc='',selAccUid='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={},replyTo=null,attachFile=null;
+let key=sessionStorage.getItem('multiwa_token')||'',state=null,selAcc='',selAccUid='',selNum='',selName='',threadHash='',convsHash='',view='chats',localChats=[],msgById={},replyTo=null,attachFile=null,attachKey=null;
 sessionStorage.removeItem('multiwa_key');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(t){$('toast').textContent=t;$('toast').classList.add('show');setTimeout(()=>$('toast').classList.remove('show'),3400)}
@@ -254,7 +254,7 @@ async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{'x-a
 if(!r.ok){let e='';try{e=(await r.json()).error||''}catch(_){}
 if(r.status===401&&key){sessionStorage.removeItem('multiwa_token');key='';$('app').hidden=true;$('login').hidden=false}
 throw new Error(r.status===401?'Session expired. Enter the backup key again.':(e||'Server error '+r.status))}return r.json()}
-async function outboxAct(id,act){try{await api('/api/web/outbox/'+id+'/'+act,{method:'POST',body:'{}'});threadHash='';toast(act==='retry'?'Queued again — phone app will send it':'Cancelled');await load()}catch(e){toast(e.message)}}
+async function outboxAct(id,act,btn){if(btn){if(btn.disabled)return;btn.disabled=true}try{await api('/api/web/outbox/'+id+'/'+act,{method:'POST',body:'{}'});threadHash='';toast(act==='retry'?'Queued again — phone app will send it':'Cancelled');await load()}catch(e){toast(e.message)}}
 const linkify=t=>esc(t).replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 function specialHtml(m){
 try{const d=JSON.parse(m.body||'{}');
@@ -277,8 +277,12 @@ return ring?`<span class="av ring"><i style="background:${col}">${ini}</i></span
 function avImg(name,num,akey,ring){return akey?`<span class="av${ring?' ring':''}"><img data-mk="${esc(akey)}" alt=""></span>`:avHtml(name,num,ring)}
 function hydrateAvatars(root){(root||document).querySelectorAll('img[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk))}
 const accNow=()=>state?.accounts.find(a=>selAccUid?a.uid===selAccUid:a.name===selAcc);
+let loadSeq=0;
 async function load(){
-state=await api('/api/web/state');
+const myLoad=++loadSeq;
+const fresh=await api('/api/web/state');
+if(myLoad!==loadSeq)return; // a newer load already won; drop this stale response
+state=fresh;
 if(!selAcc&&state.accounts.length){selAcc=state.accounts[0].name;selAccUid=state.accounts[0].uid||''}
 if(selAcc&&!state.accounts.some(a=>selAccUid?a.uid===selAccUid:a.name===selAcc)){selAcc=state.accounts[0]?.name||'';selAccUid=state.accounts[0]?.uid||''}
 $('login').hidden=true;$('app').hidden=false;
@@ -289,11 +293,11 @@ $('note').innerHTML=ic('info')+'<span>'+esc(state.accounts.length?
 (state.pending_sends?' · '+state.pending_sends+' send(s) waiting for phone':'')+'. '+(phoneOn?'Phone is online — sending works.':'Phone must be online with MultiWA running to send.')):
 'No backup yet. Open MultiWA, Settings → Backup, save Worker link + key, then Backup now.')+'</span>';
 $('accounts').innerHTML=state.accounts.map(a=>`<button class="${(selAccUid?a.uid===selAccUid:a.name===selAcc)?'on':''}" data-acc="${esc(a.name)}" data-uid="${esc(a.uid||'')}">${ic('person')}${esc(a.name)}</button>`).join('');
-document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selAccUid=b.dataset.uid||'';selNum='';selName='';threadHash='';convsHash='';replyTo=null;showReplyBar();attachFile=null;showAttach();$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
+document.querySelectorAll('[data-acc]').forEach(b=>b.onclick=()=>{selAcc=b.dataset.acc;selAccUid=b.dataset.uid||'';selNum='';selName='';threadHash='';convsHash='';replyTo=null;showReplyBar();attachFile=null;attachKey=null;composerCid=null;showAttach();$('app').classList.remove('chat');syncComposer();load().catch(e=>toast(e.message))});
 const failed=(state.outbox||[]).filter(o=>o.status==='failed');
 $('outboxfail').innerHTML=failed.length?`<div class="outboxfail"><b>${failed.length} queued item(s) failed</b>`+failed.map(o=>`<div class="row"><span>${esc(o.kind||'text')} to ${esc(o.number==='status'?'Status':'+'+o.number)} (${esc(o.account_name||'')}) — ${esc(o.error||'phone could not send this')}</span><button data-ob-retry="${o.id}">Retry</button><button data-ob-cancel="${o.id}">Cancel</button></div>`).join('')+'</div>':'';
-document.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry'));
-document.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel'));
+document.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry',b));
+document.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel',b));
 $('accpill').innerHTML=selAcc?ic('person')+esc(selAcc):'';
 $('accpill').style.cursor='pointer';$('accpill').title='Edit my profile';
 $('accpill').onclick=()=>{if(!selAcc)return;
@@ -306,12 +310,13 @@ showModal(`<form class="sheet" id="pfform"><div class="row">${ic('person')}<h2>M
 <button class="btn">${ic('check')}Save profile</button>
 <button type="button" class="btn" id="pfclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></form>`);
 $('pfclose').onclick=closeModal;
-$('pfform').onsubmit=async e=>{e.preventDefault();
+$('pfform').onsubmit=async e=>{e.preventDefault();if(e.target.dataset.busy)return;
 const nm=$('pfname').value.trim(),ab=$('pfabout').value.trim(),f=$('pffile').files[0];
 if(!nm&&!ab&&!f){$('pferr').textContent='Change at least one thing.';return}
-try{const pl={};if(nm)pl.name=nm;if(f)pl.media_key=await uploadFile(f);
-await webAction('profile','status',ab,pl);closeModal();toast('Profile update queued — phone app will apply it');await load()}
-catch(err){$('pferr').textContent=err.message}}};
+e.target.dataset.busy=1;
+try{const pl={};if(nm)pl.name=nm;if(f){if(!e.target.dataset.mk)e.target.dataset.mk=await uploadFile(f);pl.media_key=e.target.dataset.mk}
+await webAction('profile','status',ab,pl,cidFor(e.target));closeModal();toast('Profile update queued — phone app will apply it');await load()}
+catch(err){$('pferr').textContent=err.message}finally{delete e.target.dataset.busy}}};
 $('tabchats').classList.toggle('on',view==='chats');$('tabstatus').classList.toggle('on',view==='status');
 $('search').placeholder=view==='chats'?'Search chats':'Search status';
 renderRail();
@@ -357,10 +362,12 @@ if(!r.ok)throw 0;const u=URL.createObjectURL(await r.blob());mediaUrls[mkey]=u;e
 catch(_){el.replaceWith(Object.assign(document.createElement('span'),{className:'medialabel',textContent:'Media not in backup'}))}}
 let olderMsgs=[],olderHasMore=false,olderFor='';
 async function loadThread(){
-const j=await api('/api/web/thread?account='+encodeURIComponent(selAcc)+'&account_uid='+encodeURIComponent(selAccUid)+'&number='+encodeURIComponent(selNum));
+const forAcc=selAcc,forUid=selAccUid,forNum=selNum;
+const j=await api('/api/web/thread?account='+encodeURIComponent(forAcc)+'&account_uid='+encodeURIComponent(forUid)+'&number='+encodeURIComponent(forNum));
+if(forAcc!==selAcc||forUid!==selAccUid||forNum!==selNum)return; // chat switched while loading
+if(olderFor!==selAccUid+'|'+selNum){olderMsgs=[];olderHasMore=false;olderFor=selAccUid+'|'+selNum}
 const hash=JSON.stringify(j.messages.map(m=>[m.id,m.body,m.status,m.reaction,m.my_reaction,m.deleted,m.edited,m.starred,m.outbox_status]))+'|'+olderMsgs.length;
 if(hash===threadHash)return;threadHash=hash;
-if(olderFor!==selAccUid+'|'+selNum){olderMsgs=[];olderHasMore=false;olderFor=selAccUid+'|'+selNum}
 const seen=new Set(j.messages.map(m=>m.id));
 const merged={messages:[...olderMsgs.filter(m=>!seen.has(m.id)),...j.messages],
 has_more:olderMsgs.length?olderHasMore:!!j.has_more};
@@ -399,8 +406,8 @@ return chip+`<div class="b ${m.direction==='out'?'out':''}"><button class="menub
 ||'<div class="empty"><div class="mark">'+LOGO+'</div><h3>No messages yet</h3><p>Send the first message below. Your phone app will deliver it.</p></div>';
 th.querySelectorAll('[data-mk]').forEach(el=>loadMedia(el,el.dataset.mk));
 th.querySelectorAll('[data-menu]').forEach(b=>b.onclick=e=>{e.stopPropagation();openMenu(b,msgById[b.dataset.menu])});
-th.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry'));
-th.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel'));
+th.querySelectorAll('[data-ob-retry]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obRetry,'retry',b));
+th.querySelectorAll('[data-ob-cancel]').forEach(b=>b.onclick=()=>outboxAct(b.dataset.obCancel,'cancel',b));
 th.scrollTop=nearBottom?th.scrollHeight:oldTop;
 th.querySelectorAll('[data-dl]').forEach(b=>b.onclick=async()=>{
 const res=await fetch('/api/web/media/'+b.dataset.dl,{headers:{'x-api-key':key}});
@@ -420,16 +427,17 @@ $('replyx').onclick=()=>{replyTo=null;showReplyBar()}}
 function showAttach(){const b=$('attachchip');if(!attachFile){b.hidden=true;b.innerHTML='';syncComposer();return}
 const t=attachFile.type.startsWith('image/')?'photo':attachFile.type.startsWith('video/')?'video':attachFile.type.startsWith('audio/')?'voice':'doc';
 b.hidden=false;b.innerHTML=ic(t)+'<span>'+esc(attachFile.name)+' · '+(attachFile.size/1048576).toFixed(1)+' MB</span><button type="button" class="iconbtn" id="attachx" title="Remove file">'+ic('close')+'</button>';
-$('attachx').onclick=()=>{attachFile=null;$('filepick').value='';showAttach()};syncComposer()}
+$('attachx').onclick=()=>{attachFile=null;attachKey=null;composerCid=null;$('filepick').value='';showAttach()};syncComposer()}
 $('attachbtn').onclick=()=>$('filepick').click();
 $('filepick').onchange=e=>{const f=e.target.files[0];if(!f)return;
-if(f.size>25*1048576){toast('File too large (max 25 MB)');return}attachFile=f;showAttach();$('text').focus()};
+if(f.size>25*1048576){toast('File too large (max 25 MB)');return}attachFile=f;attachKey=null;composerCid=null;showAttach();$('text').focus()};
 async function uploadFile(f){const r=await fetch('/api/web/upload?name='+encodeURIComponent(f.name)+'&mime='+encodeURIComponent(f.type||'application/octet-stream'),
 {method:'POST',headers:{'x-api-key':key,'content-type':'application/octet-stream'},body:f});
 if(!r.ok)throw new Error('Upload failed ('+r.status+')');return (await r.json()).key}
 const mediaTypeOf=f=>f.type.startsWith('image/')?'image':f.type.startsWith('video/')?'video':f.type.startsWith('audio/')?'audio':'document';
-async function webAction(kind,number,message,payload){await api('/api/web/action',{method:'POST',
-body:JSON.stringify({account:selAcc,account_uid:selAccUid,kind,number,message,payload})})}
+async function webAction(kind,number,message,payload,clientId){await api('/api/web/action',{method:'POST',
+body:JSON.stringify({account:selAcc,account_uid:selAccUid,kind,number,message,payload,client_id:clientId||crypto.randomUUID()})})}
+const cidFor=form=>form.dataset.cid||(form.dataset.cid=crypto.randomUUID());
 async function openChat(num,name){selNum=num;threadHash='';olderMsgs=[];$('app').classList.add('chat');
 if(innerWidth<=760&&!history.state?.chat)history.pushState({chat:num},'');
 const c=convList().find(x=>x.number===num);selName=name||c?.chat_name||num;
@@ -454,9 +462,9 @@ $('search').value='';await openChat(r.number,r.chat_name||undefined)});
 $('tabchats').onclick=()=>{view='chats';convsHash='';load().catch(e=>toast(e.message))};
 $('tabstatus').onclick=()=>{view='status';convsHash='';load().catch(e=>toast(e.message))};
 $('refresh').onclick=()=>load().then(()=>toast('Refreshed')).catch(e=>toast(e.message));
-$('logout').onclick=()=>{sessionStorage.removeItem('multiwa_token');location.reload()};
+$('logout').onclick=async()=>{try{await api('/api/web/logout',{method:'POST',body:'{}'})}catch(_){}sessionStorage.removeItem('multiwa_token');key='';location.reload()};
 $('text').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('composer').requestSubmit()}});
-$('text').addEventListener('input',e=>{e.target.style.height='auto';e.target.style.height=Math.min(124,e.target.scrollHeight)+'px'});
+$('text').addEventListener('input',e=>{if(!sending)composerCid=null;e.target.style.height='auto';e.target.style.height=Math.min(124,e.target.scrollHeight)+'px'});
 const EMOJIS=['😀','😂','🥰','😍','😊','🙏','👍','❤️','🔥','🎉','😢','😮','🤔','👏','💯','✅','🌹','☀️','🌙','⭐','🍵','🚗','📱','💰'];
 $('emojipick').innerHTML=EMOJIS.map(e=>`<button type="button">${e}</button>`).join('');
 $('emojipick').querySelectorAll('button').forEach(b=>b.onclick=()=>{const t=$('text');if(t.disabled)return;
@@ -464,20 +472,24 @@ t.value+=b.textContent;t.focus();t.dispatchEvent(new Event('input'))});
 $('emojibtn').onclick=()=>{$('emojipick').hidden=!$('emojipick').hidden};
 document.addEventListener('click',e=>{if(!$('emojipick').hidden&&!e.target.closest('#emojipick,#emojibtn'))$('emojipick').hidden=true;
 if(!e.target.closest('#menu'))$('menu').innerHTML=''});
-async function sendText(number,text){await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,account_uid:selAccUid,number,message:text})})}
+async function sendText(number,text,clientId){await api('/api/web/send',{method:'POST',body:JSON.stringify({account:selAcc,account_uid:selAccUid,number,message:text,client_id:clientId||crypto.randomUUID()})})}
+let sending=false,composerCid=null;
 $('composer').onsubmit=async e=>{e.preventDefault();const t=$('text').value.trim();
+if(sending)return; // Enter / double-click while a send is in flight
 if(!selNum){toast('Select a chat first');return}if(!t&&!attachFile)return;
+sending=true;if(!composerCid)composerCid=crypto.randomUUID();
 $('sendbtn').disabled=true;$('emojipick').hidden=true;
 try{
-if(attachFile){const mk=await uploadFile(attachFile);
+if(attachFile){if(!attachKey)attachKey=await uploadFile(attachFile);const mk=attachKey;
 await webAction('media',selNum,t,{media_key:mk,media_type:mediaTypeOf(attachFile),media_name:attachFile.name,media_mime:attachFile.type,
-...(replyTo?.wa_id?{reply_wa_id:replyTo.wa_id,reply_text:(replyTo.body||'Media').slice(0,120)}:{})});
-attachFile=null;$('filepick').value='';showAttach()}
-else if(replyTo?.wa_id)await webAction('text',selNum,t,{reply_wa_id:replyTo.wa_id,reply_text:(replyTo.body||'Media').slice(0,120)});
-else await sendText(selNum,t);
+...(replyTo?.wa_id?{reply_wa_id:replyTo.wa_id,reply_text:(replyTo.body||'Media').slice(0,120)}:{})},composerCid);
+attachFile=null;attachKey=null;$('filepick').value='';showAttach()}
+else if(replyTo?.wa_id)await webAction('text',selNum,t,{reply_wa_id:replyTo.wa_id,reply_text:(replyTo.body||'Media').slice(0,120)},composerCid);
+else await sendText(selNum,t,composerCid);
+composerCid=null;
 replyTo=null;showReplyBar();
 $('text').value='';$('text').style.height='auto';threadHash='';toast('Queued — phone app will send it');await load()}
-catch(err){toast(err.message)}finally{syncComposer()}};
+catch(err){toast(err.message)}finally{sending=false;syncComposer()}};
 /* ---------- modals ---------- */
 function closeModal(){$('modal').innerHTML=''}
 function showModal(html){$('modal').innerHTML=`<div class="overlay" id="ovl">${html}</div>`;
@@ -548,8 +560,8 @@ showModal(`<form class="sheet" id="edform"><div class="row">${ic('edit')}<h2>Edi
 <button class="btn">${ic('check')}Save edit</button>
 <button type="button" class="btn" id="edclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></form>`);
 $('edclose').onclick=closeModal;$('edtext').focus();
-$('edform').onsubmit=async e=>{e.preventDefault();const t=$('edtext').value.trim();if(!t)return;
-try{await webAction('edit',selNum,t,{wa_id:m.wa_id});closeModal();toast('Edit queued — phone app will send it');threadHash='';await load()}catch(err){toast(err.message)}}}
+$('edform').onsubmit=async e=>{e.preventDefault();if(e.target.dataset.busy)return;const t=$('edtext').value.trim();if(!t)return;e.target.dataset.busy=1;
+try{await webAction('edit',selNum,t,{wa_id:m.wa_id},cidFor(e.target));closeModal();toast('Edit queued — phone app will send it');threadHash='';await load()}catch(err){toast(err.message)}finally{delete e.target.dataset.busy}}}
 function openPostStatus(){
 showModal(`<form class="sheet" id="stform"><div class="row">${ic('status')}<h2>Post my status</h2></div>
 <p class="sub">Text status, or attach a photo/video. Your phone app posts it; contacts see it for 24 hours.</p>
@@ -559,12 +571,13 @@ showModal(`<form class="sheet" id="stform"><div class="row">${ic('status')}<h2>P
 <button class="btn">${ic('send')}Post status</button>
 <button type="button" class="btn" id="stclose" style="background:var(--chip);color:var(--ink);box-shadow:none">${ic('close')}Cancel</button></form>`);
 $('stclose').onclick=closeModal;
-$('stform').onsubmit=async e=>{e.preventDefault();const t=$('sttext').value.trim();const f=$('stfile').files[0];
+$('stform').onsubmit=async e=>{e.preventDefault();if(e.target.dataset.busy)return;const t=$('sttext').value.trim();const f=$('stfile').files[0];
 if(!t&&!f){$('sterr').textContent='Write something or choose a photo/video.';return}
 if(f&&f.size>25*1048576){$('sterr').textContent='File too large (max 25 MB).';return}
-try{const pl=f?{media_key:await uploadFile(f),media_type:mediaTypeOf(f),media_name:f.name,media_mime:f.type}:{bg:'#075E54'};
-await webAction('status','status',t,pl);closeModal();toast('Status queued — phone app will post it');await load()}
-catch(err){$('sterr').textContent=err.message}}}
+e.target.dataset.busy=1;
+try{if(f&&!e.target.dataset.mk)e.target.dataset.mk=await uploadFile(f);const pl=f?{media_key:e.target.dataset.mk,media_type:mediaTypeOf(f),media_name:f.name,media_mime:f.type}:{bg:'#075E54'};
+await webAction('status','status',t,pl,cidFor(e.target));closeModal();toast('Status queued — phone app will post it');await load()}
+catch(err){$('sterr').textContent=err.message}finally{delete e.target.dataset.busy}}}
 function openForward(m){
 const list=convList();const text=m.body||'';
 showModal(`<div class="sheet"><div class="row">${ic('forward')}<h2>Forward to</h2></div>
@@ -574,6 +587,7 @@ showModal(`<div class="sheet"><div class="row">${ic('forward')}<h2>Forward to</h
 hydrateAvatars($('modal'));
 $('fwdclose').onclick=closeModal;
 document.querySelectorAll('[data-fwd]').forEach(b=>b.onclick=async()=>{
+if(b.disabled)return;document.querySelectorAll('[data-fwd]').forEach(x=>x.disabled=true);
 try{if(m.media_key)await webAction('media',b.dataset.fwd,text,{media_key:m.media_key,media_type:m.media_type,media_name:m.media_name,media_mime:m.media_mime});
 else await sendText(b.dataset.fwd,text);
 closeModal();toast('Forward queued — phone app will send it');threadHash='';await load()}
@@ -602,14 +616,15 @@ $('stx').onclick=()=>{clearTimeout(window._statusTimer);closeModal()};
 $('stprev').onclick=()=>{clearTimeout(window._statusTimer);idx>0?openStatus(g,idx-1):closeModal()};
 $('stnext').onclick=()=>{clearTimeout(window._statusTimer);idx<g.items.length-1?openStatus(g,idx+1):closeModal()}}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();$('menu').innerHTML=''}});
-$('loginform').onsubmit=async e=>{e.preventDefault();const given=$('key').value.trim();$('err').textContent='';
+let loggingIn=false;
+$('loginform').onsubmit=async e=>{e.preventDefault();if(loggingIn)return;const given=$('key').value.trim();$('err').textContent='';
 if(!given){$('err').textContent='Enter your backup key.';return}
-$('loginbtn').disabled=true;
+loggingIn=true;$('loginbtn').disabled=true;
 try{const r=await fetch('/api/web/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:given})});
 const j=await r.json().catch(()=>({}));
 if(!r.ok)throw new Error(r.status===429?(j.error||'Too many wrong tries. Wait a few minutes.'):'Wrong key. Use the backup key from MultiWA app Settings.');
 key=j.token;$('key').value='';sessionStorage.setItem('multiwa_token',key);await load()}
-catch(err){$('err').textContent=err.message}finally{$('loginbtn').disabled=false}};
+catch(err){$('err').textContent=err.message}finally{loggingIn=false;$('loginbtn').disabled=false}};
 if(key)load().catch(err=>{if(!key)$('err').textContent=err.message;
 else{$('login').hidden=true;$('app').hidden=false;
 $('syncerr').innerHTML='<div class="syncerr">Could not connect — your saved login is kept. Retrying…</div>'}});

@@ -27,8 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.security.MessageDigest
 import java.security.SecureRandom
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 
-// App PIN lock. The PIN itself is never stored: only a salted SHA-256 hash
+// App PIN lock. The PIN itself is never stored: only a salted PBKDF2 hash
+// (legacy salted SHA-256 hashes are upgraded on next successful unlock)
 // in app-private SharedPreferences on this phone. It is never sent to the
 // server or included in any backup. Forgot PIN = clear app data (which
 // removes local chats; server backup can restore them after re-link).
@@ -39,6 +44,8 @@ object PinLock {
     private const val LEN = "pin_len"
     private const val FAILS = "pin_fails"
     private const val LOCKED_UNTIL = "pin_locked_until"
+    private const val LOCKED_UNTIL_ELAPSED = "pin_locked_until_elapsed"
+    private const val PBKDF2_ITERATIONS = 120_000
     const val RESUME_LOCK_MS = 60_000L // lock again after 1 minute in background
 
     fun isSet(ctx: Context): Boolean =
@@ -50,17 +57,30 @@ object PinLock {
             .joinToString("") { "%02x".format(it) }
     }
 
+    private fun pbkdf2(saltHex: String, pin: String, iterations: Int): String {
+        val salt = saltHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val spec = javax.crypto.spec.PBEKeySpec(
+            pin.toCharArray(), salt, iterations, 256)
+        val bytes = javax.crypto.SecretKeyFactory
+            .getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
     fun set(ctx: Context, pin: String) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
             .joinToString("") { "%02x".format(it) }
+        val stored = "pbkdf2:" + PBKDF2_ITERATIONS + ":" + pbkdf2(salt, pin, PBKDF2_ITERATIONS)
+        // commit(), not apply(): security state must survive an immediate kill.
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(SALT, salt).putString(HASH, hash(salt, pin))
-            .putInt(LEN, pin.length).remove(FAILS).remove(LOCKED_UNTIL).apply()
+            .putString(SALT, salt).putString(HASH, stored)
+            .putInt(LEN, pin.length).remove(FAILS).remove(LOCKED_UNTIL)
+            .remove(LOCKED_UNTIL_ELAPSED).commit()
     }
 
     fun clear(ctx: Context) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(HASH).remove(SALT).remove(LEN).remove(FAILS).remove(LOCKED_UNTIL).apply()
+            .remove(HASH).remove(SALT).remove(LEN).remove(FAILS).remove(LOCKED_UNTIL)
+            .remove(LOCKED_UNTIL_ELAPSED).commit()
     }
 
     // Stored PIN length (4-6) so a wrong PIN errors as soon as it is
@@ -69,8 +89,21 @@ object PinLock {
     fun pinLength(ctx: Context): Int =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(LEN, 0)
 
-    fun lockedUntil(ctx: Context): Long =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(LOCKED_UNTIL, 0L)
+    fun lockedUntil(ctx: Context): Long {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wall = p.getLong(LOCKED_UNTIL, 0L)
+        val elapsedUntil = p.getLong(LOCKED_UNTIL_ELAPSED, 0L)
+        val now = System.currentTimeMillis()
+        // Monotonic remaining time cannot be bypassed by moving the device
+        // clock forward; capped at the max lockout so a reboot (elapsed
+        // clock reset) can never lock for longer than 5 minutes.
+        val wallRemaining = wall - now
+        val elapsedRemaining = if (elapsedUntil > 0)
+            elapsedUntil - android.os.SystemClock.elapsedRealtime() else 0L
+        val remaining = maxOf(wallRemaining, elapsedRemaining)
+            .coerceIn(0L, 5 * 60_000L)
+        return if (remaining > 0) now + remaining else 0L
+    }
 
     // Wrong-PIN lockout, persisted so restarting the app does not reset
     // it: 5 wrong tries -> 30s, doubling each further wrong try, max 5m.
@@ -80,13 +113,23 @@ object PinLock {
         val lockMs = if (fails >= 5)
             minOf(5 * 60_000L, 30_000L shl minOf(fails - 5, 4)) else 0L
         val until = if (lockMs > 0) System.currentTimeMillis() + lockMs else 0L
-        p.edit().putInt(FAILS, fails).putLong(LOCKED_UNTIL, until).apply()
+        val untilElapsed = if (lockMs > 0)
+            android.os.SystemClock.elapsedRealtime() + lockMs else 0L
+        p.edit().putInt(FAILS, fails).putLong(LOCKED_UNTIL, until)
+            .putLong(LOCKED_UNTIL_ELAPSED, untilElapsed).commit()
         return until
     }
 
     fun recordRight(ctx: Context, pin: String) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove(FAILS).remove(LOCKED_UNTIL).putInt(LEN, pin.length).apply()
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = p.getString(HASH, "") ?: ""
+        if (!stored.startsWith("pbkdf2:")) {
+            // Upgrade a legacy fast hash to PBKDF2 now that the PIN is known.
+            set(ctx, pin)
+            return
+        }
+        p.edit().remove(FAILS).remove(LOCKED_UNTIL)
+            .remove(LOCKED_UNTIL_ELAPSED).putInt(LEN, pin.length).commit()
     }
 
     fun verify(ctx: Context, pin: String): Boolean {
@@ -94,7 +137,14 @@ object PinLock {
         val salt = p.getString(SALT, "") ?: ""
         val stored = p.getString(HASH, "") ?: ""
         if (salt.isEmpty() || stored.isEmpty()) return false
-        return MessageDigest.isEqual(hash(salt, pin).toByteArray(), stored.toByteArray())
+        val candidate = if (stored.startsWith("pbkdf2:")) {
+            val parts = stored.split(":")
+            val iterations = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            val expected = parts.getOrNull(2) ?: return false
+            return MessageDigest.isEqual(
+                pbkdf2(salt, pin, iterations).toByteArray(), expected.toByteArray())
+        } else hash(salt, pin)
+        return MessageDigest.isEqual(candidate.toByteArray(), stored.toByteArray())
     }
 
     fun validPin(pin: String): Boolean = pin.length in 4..6 && pin.all { it.isDigit() }
@@ -145,6 +195,7 @@ fun PinPad(
             PinKey("0", keySize, enabled) { onDigit('0') }
             Box(
                 Modifier.size(keySize).clip(CircleShape)
+                    .semantics { role = Role.Button; contentDescription = "Delete digit" }
                     .clickable(enabled = enabled) { onBackspace() },
                 contentAlignment = Alignment.Center
             ) {
@@ -161,6 +212,7 @@ private fun PinKey(label: String, keySize: Dp = 72.dp, enabled: Boolean = true, 
     Box(
         Modifier.size(keySize).clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
+            .semantics { role = Role.Button; contentDescription = label }
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center
     ) {
@@ -186,6 +238,10 @@ fun PinLockScreen(onUnlock: () -> Unit) {
     }
     fun tryUnlock(candidate: String) {
         if (System.currentTimeMillis() < lockedUntil) return
+        // Known PIN length: verify once, at full length (PBKDF2 is slow
+        // on purpose; do not run it for every partial entry).
+        val knownLen = PinLock.pinLength(ctx)
+        if (knownLen in 4..6 && candidate.length < knownLen) return
         if (PinLock.verify(ctx, candidate)) { PinLock.recordRight(ctx, candidate); onUnlock() }
         else {
             // Error as soon as the PIN is complete (stored length), or
@@ -269,6 +325,20 @@ fun PinSettingsDialog(onClose: () -> Unit) {
     var entry by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    fun verifyCurrent(): Boolean {
+        if (System.currentTimeMillis() < PinLock.lockedUntil(ctx)) {
+            msg = "Too many wrong PINs. Wait a little, then try again."
+            entry = ""
+            return false
+        }
+        return if (PinLock.verify(ctx, entry)) {
+            PinLock.recordRight(ctx, entry); true
+        } else {
+            PinLock.recordWrong(ctx)
+            entry = ""; msg = "Current PIN is wrong."
+            false
+        }
+    }
     val stepTitle = when (step) {
         0 -> "Enter current PIN"
         1 -> if (isSet) "Enter new PIN (4-6 digits)" else "Set a PIN (4-6 digits)"
@@ -346,8 +416,7 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     onClick = {
                         if (entry.length < 4) { msg = "PIN must be 4-6 digits."; return@Button }
                         when (step) {
-                            0 -> if (PinLock.verify(ctx, entry)) { step = 1; entry = ""; msg = "" }
-                                 else { entry = ""; msg = "Current PIN is wrong." }
+                            0 -> if (verifyCurrent()) { step = 1; entry = ""; msg = "" }
                             1 -> if (PinLock.validPin(entry)) { newPin = entry; step = 2; entry = ""; msg = "" }
                                  else msg = "PIN must be 4-6 digits."
                             else -> if (entry == newPin) {
@@ -369,9 +438,9 @@ fun PinSettingsDialog(onClose: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(999.dp),
                     onClick = {
                         if (entry.length < 4) { msg = "Enter your current PIN (4-6 digits)."; return@FilledTonalButton }
-                        if (PinLock.verify(ctx, entry)) {
+                        if (verifyCurrent()) {
                             PinLock.clear(ctx); isSet = false; entry = ""; msg = ""; onClose()
-                        } else { entry = ""; msg = "Current PIN is wrong." }
+                        }
                     }
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))

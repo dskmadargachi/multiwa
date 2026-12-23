@@ -41,16 +41,18 @@ if (!WORKER_URL || !RELAY_KEY) {
 // v1.45: every relay log line carries ISO time; account lines already
 // carry [id], global lines get [relay]. No bodies/tokens ever logged.
 if (!console.__mwTs) { console.__mwTs = true; const _log = console.log.bind(console)
-  console.log = (...a) => _log(new Date().toISOString(), ...a) }
+  console.log = (...a) => (typeof a[0] === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(a[0]))
+    ? _log(...a) : _log(new Date().toISOString(), ...a) }
 const sessions = new Map() // id (string) -> { sock, status, qr, stopped }
 const pairingCooldown = new Map() // account id -> next allowed pairing request ms (failure cooldown, anti-restriction)
 // Recent messages by wa_id for Baileys getMessage (retry/decrypt requests).
 // Without it, retry receipts and view-once re-downloads silently fail.
-const recentMessages = new Map()
-function rememberMessage(m) {
+const recentMessages = new Map() // account:wa_id -> message (same wa_id on two accounts must not collide)
+function rememberMessage(m, accountId = '') {
   if (!m?.key?.id || !m.message) return
-  recentMessages.set(m.key.id, m.message)
-  if (recentMessages.size > 500) recentMessages.delete(recentMessages.keys().next().value)
+  const k = accountId + ':' + m.key.id
+  recentMessages.delete(k); recentMessages.set(k, m.message)
+  while (recentMessages.size > 500) recentMessages.delete(recentMessages.keys().next().value)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Rate-limited log: the same failure repeating every few seconds (sync
@@ -110,7 +112,7 @@ async function relay(path, body = {}, retried = false) {
       : (e?.message || String(e))
     throw new Error(cause && !msg.includes(cause) ? `${msg} (${cause})` : msg)
   }
-  if (!r.ok) throw new Error(`Worker ${r.status}`)
+  if (!r.ok) { const e = new Error(`Worker ${r.status}`); e.status = r.status; throw e }
   return r.json()
 }
 
@@ -134,10 +136,21 @@ function saveRetryQueue() {
 }
 function relayQueued(path, body) {
   return relay(path, body).catch((e) => {
+    // Permanent 4xx (bad/unknown account) will never succeed: queueing it
+    // for 7 days only grows a plaintext store of message bodies/secrets.
+    if (e.status && e.status >= 400 && e.status < 500 && ![401, 403, 408, 429].includes(e.status)) {
+      logOnce('relay-drop-' + path + '-' + e.status, `relay report dropped (permanent ${e.status}): ${path}`)
+      return null
+    }
     retryQueue.push({ path, body, tries: 0, next_at: Date.now() + 5000, created_at: Date.now() })
-    if (retryQueue.length > 1000) retryQueue = retryQueue.slice(-1000)
+    if (retryQueue.length > 1000) {
+      const dropped = retryQueue.length - 1000
+      retryQueue = retryQueue.slice(-1000)
+      logOnce('relay-retry-cap', `relay retry queue full: dropped ${dropped} oldest report(s)`, 3600000)
+    }
     saveRetryQueue()
     console.log('relay report queued for retry:', path, e.message)
+    return null
   })
 }
 let retryBusy = false
@@ -149,7 +162,10 @@ async function flushRetryQueue() {
     const due = retryQueue.filter((q) => (q.next_at || 0) <= nowMs).slice(0, 20)
     for (const q of due) {
       try { await relay(q.path, q.body); retryQueue = retryQueue.filter((x) => x !== q) }
-      catch {
+      catch (e) {
+        if (e.status && e.status >= 400 && e.status < 500 && ![401, 403, 408, 429].includes(e.status)) {
+          retryQueue = retryQueue.filter((x) => x !== q); continue
+        }
         q.tries = (q.tries || 0) + 1
         q.next_at = Date.now() + Math.min(5 * 60 * 1000, 5000 * 2 ** Math.min(q.tries, 6))
         if (Date.now() - (q.created_at || 0) > 7 * 24 * 3600 * 1000) {
@@ -171,15 +187,26 @@ let doneJobs = {}
 try { doneJobs = JSON.parse(fs.readFileSync(DONE_FILE, 'utf8')) || {} } catch {}
 function rememberDone(uid, result) {
   if (!uid) return
-  doneJobs[uid] = { ...result, at: Date.now() }
+  const clean = { ...result }
+  if (clean.result && typeof clean.result === 'object') {
+    clean.result = { ...clean.result }
+    delete clean.result.link; delete clean.result.code // invite links / pairing codes never persist
+  }
+  doneJobs[uid] = { ...clean, at: Date.now() }
   const keys = Object.keys(doneJobs)
-  if (keys.length > 1000) for (const k of keys.slice(0, keys.length - 1000)) delete doneJobs[k]
+  if (keys.length > 5000) {
+    const old = keys.sort((a, b) => (doneJobs[a].at || 0) - (doneJobs[b].at || 0)).slice(0, keys.length - 5000)
+    for (const k of old) delete doneJobs[k]
+    logOnce('done-prune', `relay done-store pruned ${old.length} oldest entr(ies)`, 3600000)
+  }
   try { fs.writeFileSync(DONE_FILE + '.tmp', JSON.stringify(doneJobs)); fs.renameSync(DONE_FILE + '.tmp', DONE_FILE) } catch {}
 }
 // Uids currently being worked on, reported every sync as the heartbeat
 // that keeps their server-side lease alive.
 const activeJobs = new Set(), activeActions = new Set(), activeCommands = new Set()
-const sentWaIds = new Set() // own sends, to skip their fromMe echo
+const sentWaIds = new Set() // account:wa_id own sends, to skip their fromMe echo
+const incomingInFlight = new Set() // account:wa_id currently processing (dedupe before media download)
+const incomingDone = new Map() // account:wa_id -> at, completed (media saved or none needed)
 
 
 const subscribed = new Map() // presence subscriptions we already made
@@ -228,6 +255,32 @@ function deepFindMedia(obj, depth = 0) {
   }
   return null
 }
+// Template/button/interactive media lives in a known holder
+// (hydratedTemplate / header). A blind deep search also finds QUOTED
+// media inside contextInfo and tries to download that as this message's
+// file ("template media download fail"). Only actual holders count.
+function findActualMedia(msg) {
+  const holders = [msg, msg?.templateMessage?.hydratedTemplate,
+    msg?.buttonsMessage, msg?.buttonsMessage?.header,
+    msg?.interactiveMessage?.header,
+    msg?.templateMessage?.hydratedTemplate?.hydratedContent,
+    msg?.templateMessage?.fourRowTemplate?.content,
+    msg?.documentWithCaptionMessage?.message]
+  for (const h of holders) {
+    if (!h || typeof h !== 'object') continue
+    for (const k of Object.keys(MEDIA_KINDS)) {
+      const v = h[k]
+      if (v && typeof v === 'object' && (v.mediaKey || v.url || v.directPath))
+        return { kindKey: k, info: v, holder: h }
+    }
+  }
+  return null
+}
+function templateText(msg) {
+  const t = msg?.templateMessage?.hydratedTemplate
+  return msg?.buttonsMessage?.contentText || t?.hydratedContentText || t?.hydratedTitleText ||
+    msg?.interactiveMessage?.body?.text || msg?.interactiveMessage?.header?.title || ''
+}
 // View-once can be signalled by the wrapper name at any nesting level or by
 // viewOnce:true on the media itself.
 function isViewOnce(message, unwrapped) {
@@ -269,6 +322,24 @@ function mediaRelease() {
   const next = mediaWaiters.shift()
   if (next) next()
 }
+// Global fetch (undici) ignores the IPv4 agent above and can stall on a
+// broken IPv6 route; fetch external pictures over https family:4 with a
+// hard size cap instead.
+function fetchIPv4Buffer(url, maxBytes = 2 * 1024 * 1024, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    let u; try { u = new URL(url) } catch { return reject(new Error('bad url')) }
+    if (u.protocol !== 'https:') return reject(new Error('bad url'))
+    const req = https.get(u, { agent: ipv4HttpsAgent, family: 4 }, (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); return reject(new Error('http ' + res.statusCode)) }
+      const chunks = []; let size = 0
+      res.on('data', (c) => { size += c.length; if (size > maxBytes) { req.destroy(new Error('too large')); return } chunks.push(c) })
+      res.on('end', () => resolve({ buf: Buffer.concat(chunks), mime: res.headers['content-type'] || '' }))
+      res.on('error', reject)
+    })
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('timed out')))
+    req.on('error', reject)
+  })
+}
 async function downloadFromWorker(key) {
   const r = await fetch(`${WORKER_URL}/api/relay/media/${key}`, { headers: { 'x-api-key': RELAY_KEY }, signal: AbortSignal.timeout(60000) })
   if (!r.ok) throw new Error(`media fetch ${r.status}`)
@@ -285,7 +356,8 @@ async function pnOf(sock, jid) {
   if (lidToPn.has(jid)) return lidToPn.get(jid)
   try {
     const pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(jid)
-    if (pn) { const n = pn.split('@')[0].split(':')[0]; lidToPn.set(jid, n); return n }
+    if (pn) { const n = pn.split('@')[0].split(':')[0]; lidToPn.set(jid, n)
+      while (lidToPn.size > 5000) lidToPn.delete(lidToPn.keys().next().value); return n }
   } catch { /* not available in this Baileys version */ }
   return jid.split('@')[0].split(':')[0]
 }
@@ -297,6 +369,7 @@ async function groupName(id, sock, groupJid) {
   try {
     const md = await sock.groupMetadata(groupJid)
     groupNames.set(k, { name: md.subject || '', at: Date.now() })
+    while (groupNames.size > 1000) groupNames.delete(groupNames.keys().next().value)
     return md.subject || ''
   } catch { return c?.name || '' }
 }
@@ -324,11 +397,20 @@ const isOpus = (mime) => /ogg|opus/i.test(mime || '')
 async function syncGroups(id, sock) {
   const all = await sock.groupFetchAllParticipating()
   const groups = Object.values(all || {}).map((g) => ({ id: g.id, name: g.subject || '' }))
-  if (groups.length) await relayQueued('/api/relay/groups', { account: Number(id), groups })
+  // replace:true even when zero, so left/deleted groups reconcile away
+  await relayQueued('/api/relay/groups', { account: Number(id), groups, replace: true })
 }
 
-async function applyPresence(id, s, attempt = 0) {
+function applyPresence(id, s, attempt = 0) {
+  // Serialize per account: overlapping toggle writes could finish out of
+  // order and leave the wrong privacy state / appliedHide.
+  s.presenceChain = (s.presenceChain || Promise.resolve())
+    .then(() => applyPresenceInner(id, s, attempt)).catch(() => {})
+  return s.presenceChain
+}
+async function applyPresenceInner(id, s, attempt = 0) {
   if (!s?.sock || s.status !== 'online') return
+  const sockAtStart = s.sock
   // Hide-double-tick uses the same presence mechanism Baileys itself uses:
   // presence 'unavailable' makes Baileys send 'inactive' receipts instead of
   // delivery receipts, so the sender keeps a single tick from THIS device.
@@ -348,8 +430,10 @@ async function applyPresence(id, s, attempt = 0) {
     // silently skipped by its own guard, so last-seen never hid. The real
     // API is updateLastSeenPrivacy(value) / updateOnlinePrivacy(value).
     try {
-      await s.sock.updateLastSeenPrivacy(s.hideLastSeen ? 'none' : 'all')
-      await s.sock.updateOnlinePrivacy(s.hideOnline ? 'match_last_seen' : 'all')
+      await sockAtStart.updateLastSeenPrivacy(s.hideLastSeen ? 'none' : 'all')
+      if (s.sock !== sockAtStart) return // replaced mid-write: new socket reapplies
+      await sockAtStart.updateOnlinePrivacy(s.hideOnline ? 'match_last_seen' : 'all')
+      if (s.sock !== sockAtStart) return
       s.appliedHide = hideKey
       s.privacyError = ''
       console.log(`[${id}] last-seen privacy -> ${s.hideLastSeen ? 'none (hidden)' : 'all'}, online -> ${s.hideOnline ? 'match_last_seen' : 'all'}`)
@@ -416,8 +500,11 @@ async function fetchVersion() {
       const req = https.get(url, { agent: ipv4HttpsAgent, family: 4,
         headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' } }, (res) => {
         if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)) }
-        let d = ''; res.setEncoding('utf8'); res.on('data', (c) => { d += c; if (d.length > 2e6) req.destroy() })
+        let d = ''; res.setEncoding('utf8')
+        res.on('data', (c) => { d += c; if (d.length > 2e6) req.destroy(new Error('response too large')) })
         res.on('end', () => resolve(d))
+        res.on('aborted', () => reject(new Error('response aborted')))
+        res.on('error', reject)
       })
       req.setTimeout(6000, () => req.destroy(new Error('timed out after 6s')))
       req.on('error', reject)
@@ -442,8 +529,13 @@ async function fetchVersion() {
     // overwrote a newer saved cache and pinned the old version for 6h
     // (owner Log: WA version 2.3000.1060042243 (Baileys)). Never accept
     // a fetched version older than best known; treat as fetch failure.
-    const good = results.filter((r) => r.status === 'fulfilled' && r.value &&
-        cmpVersion(r.value.version, bestKnownVersion()) >= 0 &&
+    // A saved version can be corrupted/future and would pin forever if a
+    // lower fetched version is always rejected. After the cache is a day
+    // old, a sane fetched version above bundled may correct it downwards.
+    const cacheStale = Date.now() - (versionCache.at || 0) > 24 * 3600 * 1000
+    const sane = (v) => Array.isArray(v) && v[0] === 2 && v[1] === 3000 && v[2] > 0 && v[2] < 2000000000
+    const good = results.filter((r) => r.status === 'fulfilled' && r.value && sane(r.value.version) &&
+        (cmpVersion(r.value.version, bestKnownVersion()) >= 0 || cacheStale) &&
         cmpVersion(r.value.version, BUNDLED_VERSION) > 0)
       .map((r) => r.value).sort((x, y) => cmpVersion(y.version, x.version))[0]
     if (good) {
@@ -546,7 +638,7 @@ async function startSession(id, name, opts = {}) {
   // so two sockets for one account can never be live together.
   const gen = (s.generation = (s.generation || 0) + 1)
   const stale = () => s.generation !== gen || s.paused || s.stopped
-  s.starting = true; s.status = 'connecting'; s.error = ''; s.connectingSince = Date.now()
+  s.starting = true; s.startingGen = gen; s.status = 'connecting'; s.error = ''; s.connectingSince = Date.now()
   if (s.reconnectTimer) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null }
   if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
   // End the previous socket first: two live sockets for one account fight
@@ -584,7 +676,7 @@ async function startSession(id, name, opts = {}) {
   // session survived, one-view works): a pairing-code account links as
   // web, then on the first REGISTERED reconnect we TRIAL Android
   // identity. Trial state lives in marker files so it survives restarts:
-  //   .identity-android-trial  JSON {starts, closes} while trialling
+  //   .identity-android-trial  JSON {closes} while trialling
   //   .identity-web-fallback   trial failed -> stay web, never retry
   // Commit only after 90s stable online (write .identity-android,
   // drop web-pairing + trial). On 401, or 2x 428 before stable, revert
@@ -601,17 +693,13 @@ async function startSession(id, name, opts = {}) {
     try { fs.writeFileSync(identityMarker, 'android\n') } catch {}
   }
   if (registered && fs.existsSync(webPairingMarker) && !fs.existsSync(fallbackMarker)) {
-    const trial = readTrial() || { starts: 0, closes: 0 }
-    if (trial.starts >= 3) {
-      // Three trial starts never reached stable online: give up safely.
-      try { fs.writeFileSync(fallbackMarker, 'web-fallback\n'); fs.rmSync(trialMarker, { force: true }) } catch {}
-      console.log(`[${id}] identity trial gave up after ${trial.starts} starts - staying Web (one-view withheld; QR re-link to fix)`)
-    } else {
-      trial.starts += 1
-      try { fs.writeFileSync(trialMarker, JSON.stringify(trial)) } catch {}
-      androidIdentity = true; s.identityTrial = true
-      console.log(`[${id}] pairing-linked account: trialling Android identity (start ${trial.starts}/3) for one-view`)
-    }
+    // Trial failure is counted ONLY on 401/428 closes (close handler).
+    // Counting starts permanently gave up after ordinary kills/restarts/
+    // updates before the 90s commit, with no WhatsApp rejection at all.
+    const trial = readTrial() || { closes: 0 }
+    if (!fs.existsSync(trialMarker)) { try { fs.writeFileSync(trialMarker, JSON.stringify({ closes: trial.closes || 0 })) } catch {} }
+    androidIdentity = true; s.identityTrial = true
+    console.log(`[${id}] pairing-linked account: trialling Android identity for one-view`)
   }
   s.androidIdentity = androidIdentity
   logOnce(`identity-${id}-${androidIdentity}-${s.identityTrial}`, `[${id}] companion identity: ${s.identityTrial ? 'Android trial after pairing-code link' : androidIdentity ? 'Android (one-view delivered)' : 'Web (one-view withheld by WhatsApp - re-link to fix)'}`, 3600000)
@@ -624,7 +712,7 @@ async function startSession(id, name, opts = {}) {
     browser: androidIdentity
       ? (Browsers?.android ? Browsers.android('13') : ['13', 'Android', ''])
       : (Browsers && Browsers.ubuntu) ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '22.04.4'],
-    getMessage: async (key) => recentMessages.get(key?.id),
+    getMessage: async (key) => recentMessages.get(id + ':' + key?.id),
     markOnlineOnConnect: !(s.hideOnline || s.hideDoubleTick), // hide-online / hide-double-tick toggles
     printQRInTerminal: false, syncFullHistory: !registered, // v1.44: full-history/app-state flood on EVERY reconnect flap starved keepalive (428/408); new pairing still gets it, contacts resync is separately throttled
     generateHighQualityLinkPreview: false,
@@ -661,7 +749,7 @@ async function startSession(id, name, opts = {}) {
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (s.sock !== sock || s.generation !== gen) return // old socket
     if (qr) {
-      s.status = 'qr'; s.qr = qr; if (!s.logoutNotice) s.error = ''
+      s.status = 'qr'; s.qr = qr; s.lastQrAt = Date.now(); if (!s.qrSince) s.qrSince = Date.now(); if (!s.logoutNotice) s.error = ''
       s.qrCount = (s.qrCount || 0) + 1
       // QR rotates every ~20-60s while unscanned: log the first only,
       // and after ~12 rotations (several minutes, nobody scanning) stop
@@ -679,9 +767,12 @@ async function startSession(id, name, opts = {}) {
       }
     }
     if (connection === 'open') {
-      s.status = 'online'; s.qr = null; s.qrCount = 0; s.loggingOut = false // consecutive428 resets only after a stable >5min connection (below), not on a flap-open
+      s.status = 'online'; s.qr = null; s.qrCount = 0; s.qrSince = 0; s.loggingOut = false // consecutive428 resets only after a stable >5min connection (below), not on a flap-open
       s.meId = sock.user?.id || s.meId || ''
       s.error = s.androidIdentity ? '' : 'One-view media is withheld from this web link. Menu: Log out and re-link by QR to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
+      // Do NOT reset the trial 428-close counter on open: a socket that
+      // opens then 428s before the 90s commit is exactly the rejection
+      // the 2x428 fallback exists for; resetting here looped it forever.
       // Identity trial commit: 90s stable online as Android = proven.
       if (s.identityTrial) {
         if (s.identityTrialTimer) clearTimeout(s.identityTrialTimer)
@@ -692,6 +783,7 @@ async function startSession(id, name, opts = {}) {
             fs.writeFileSync(`${authDir(id)}/.identity-android`, 'android\n')
             fs.rmSync(`${authDir(id)}/.identity-web-pairing`, { force: true })
             fs.rmSync(`${authDir(id)}/.identity-android-trial`, { force: true })
+            fs.rmSync(`${authDir(id)}/.contacts-resync-at`, { force: true }) // fresh identity: allow a full contacts resync
           } catch {}
           s.identityTrial = false; s.error = ''
           console.log(`[${id}] identity switch committed: Android (one-view delivered), session kept`)
@@ -701,14 +793,15 @@ async function startSession(id, name, opts = {}) {
           !fs.existsSync(`${authDir(id)}/.identity-web-fallback`)) {
         // Just linked by pairing code and WhatsApp kept this web socket
         // open (no 515 restart): reconnect once so the Android trial
-        // above runs. Delay lets creds/history settle first.
+        // above runs. 60s delay lets creds/history/contacts settle first (15s cut contact sync short).
         if (s.identitySwitchTimer) clearTimeout(s.identitySwitchTimer)
         s.identitySwitchTimer = setTimeout(() => {
           s.identitySwitchTimer = null
           if (s.sock !== sock || s.status !== 'online' || s.paused || s.stopped) return
           console.log(`[${id}] pairing link done - reconnecting to trial Android identity`)
+          try { fs.rmSync(`${authDir(id)}/.contacts-resync-at`, { force: true }) } catch {}
           startSession(id, s.name, { force: true }).catch(() => {})
-        }, 15000)
+        }, 60000)
       }
       // Restored session: upload a fresh batch of pre-keys so peers never
       // reuse pre-keys the pre-restore session may already have consumed.
@@ -733,11 +826,13 @@ async function startSession(id, name, opts = {}) {
       // on every reconnect flap.
       try {
         const marker = `${authDir(id)}/.contacts-resync-at`
-        const last = Number(fs.readFileSync(marker, 'utf8')) || 0
+        let last = 0; try { last = Number(fs.readFileSync(marker, 'utf8')) || 0 } catch {} // missing marker = never resynced, must run
         if (Date.now() - last > 6 * 3600 * 1000 && typeof sock.resyncAppState === 'function') {
-          fs.writeFileSync(marker, String(Date.now()))
+          // Marker written ONLY after success: writing it first meant a
+          // failed/interrupted resync blocked retry for 6 hours.
           sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
-            .then(() => console.log(`[${id}] contacts resync requested from WhatsApp`))
+            .then(() => { try { fs.writeFileSync(marker, String(Date.now())) } catch {}
+              console.log(`[${id}] contacts resync requested from WhatsApp`) })
             .catch((e) => logOnce('contacts-resync-' + id,
               `[${id}] contacts resync failed: ${e.message}`, 3600000))
         }
@@ -766,6 +861,7 @@ async function startSession(id, name, opts = {}) {
         if (s.consecutive428 >= 2) invalidateVersionCache('repeated 428')
       } else if (code !== undefined) s.consecutive428 = 0
       if (s.groupTimer) { clearInterval(s.groupTimer); s.groupTimer = null }
+      for (const k of [...subscribed.keys()]) if (k.startsWith(id + ':')) subscribed.delete(k)
       // Flap guard: only a truly stable (>5 min) connection resets
       // backoff fully. The old 60s rule meant a connection that lived
       // 61s then dropped reset attempts to 0 every time, so the log
@@ -869,7 +965,14 @@ async function startSession(id, name, opts = {}) {
   // LID-only contacts whose phone number is not known yet: keep and
   // retry whenever a LID<->number mapping is learned (was: dropped).
   if (!s.pendingLidContacts) s.pendingLidContacts = new Map()
-  const pushContacts = async (list) => {
+  const pushContacts = (list) => {
+    // Serialize per account: history contacts+chats pushed concurrently
+    // and name order could race; pending-LID retries also stampeded.
+    s.contactsChain = (s.contactsChain || Promise.resolve())
+      .then(() => pushContactsInner(list)).catch(() => {})
+    return s.contactsChain
+  }
+  const pushContactsInner = async (list) => {
     const byNum = new Map()
     for (const c of list || []) {
       const saved = String(c?.name || '').trim()
@@ -883,13 +986,16 @@ async function startSession(id, name, opts = {}) {
       const pnJid = c?.phoneNumber || (String(c?.id || '').endsWith('@s.whatsapp.net') ? c.id : '')
       const lidJid = c?.lid || (String(c?.id || '').endsWith('@lid') ? c.id : '')
       if (pnJid) num = String(pnJid).split('@')[0].split(':')[0].replace(/\D/g, '')
-      if (lidJid && num) lidToPn.set(lidJid, num) // learn the pair
+      if (lidJid && num) { lidToPn.set(lidJid, num)
+        while (lidToPn.size > 5000) lidToPn.delete(lidToPn.keys().next().value) } // learn the pair
       if (!num && lidJid) {
         num = await pnOf(sock, lidJid)
         if (!/^\d{11,15}$/.test(num)) {
-          const prev = s.pendingLidContacts.get(lidJid) || {}
-          s.pendingLidContacts.set(lidJid, { saved_name: saved || prev.saved_name || '',
-            notify_name: notify || prev.notify_name || '' })
+          if (s.pendingLidContacts.size < 5000 || s.pendingLidContacts.has(lidJid)) {
+            const prev = s.pendingLidContacts.get(lidJid) || {}
+            s.pendingLidContacts.set(lidJid, { saved_name: saved || prev.saved_name || '',
+              notify_name: notify || prev.notify_name || '' })
+          }
           continue
         }
       }
@@ -898,8 +1004,11 @@ async function startSession(id, name, opts = {}) {
       byNum.set(num, { number: num, saved_name: saved || prev.saved_name || '',
         notify_name: notify || prev.notify_name || '' })
     }
-    // flush pending LID contacts that can now be resolved
-    for (const [lidJid, names] of [...s.pendingLidContacts]) {
+    // Flush pending LID contacts that can now be resolved, at most once
+    // a minute: every push used to sequentially retry every pending LID.
+    const pendingDue = Date.now() - (s.pendingLidLastTry || 0) > 60000
+    if (pendingDue && s.pendingLidContacts.size) s.pendingLidLastTry = Date.now()
+    for (const [lidJid, names] of pendingDue ? [...s.pendingLidContacts] : []) {
       const num = lidToPn.get(lidJid) || await pnOf(sock, lidJid).catch(() => '')
       if (/^\d{11,15}$/.test(num)) {
         s.pendingLidContacts.delete(lidJid)
@@ -915,8 +1024,9 @@ async function startSession(id, name, opts = {}) {
         .catch((e) => { relayQueued('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) }); return null })
       if (r?.total) total = r.total
     }
-    if (out.length) logOnce('contacts-' + id,
-      `[${id}] contacts synced: +${out.length} (total ${total || '?'})`, 300000)
+    if (out.length || s.pendingLidContacts.size) logOnce('contacts-' + id,
+      `[${id}] contacts synced: +${out.length} (total ${total || '?'})` +
+      (s.pendingLidContacts.size ? `, ${s.pendingLidContacts.size} LID contact(s) pending number mapping` : ''), 300000)
   }
   // Chat list sync carries the saved name for DM chats and group
   // subjects; it was ignored, so contacts only came from the (partial)
@@ -944,7 +1054,7 @@ async function startSession(id, name, opts = {}) {
     // through the same incoming pipeline; local server dedupes by wa_id.
     if (messages?.length) {
       console.log(`[${id}] history sync: ${messages.length} messages`)
-      processUpsert(messages, 'append')
+      processUpsert(messages, 'append', { history: true })
     }
   })
   sock.ev.on('contacts.upsert', (contacts) => { if (s.sock === sock && s.generation === gen) pushContacts(contacts).catch(() => {}) })
@@ -966,7 +1076,8 @@ async function startSession(id, name, opts = {}) {
     }
   })
 
-  const processUpsert = (messages, type) => {
+  const processUpsert = (messages, type, opts = {}) => {
+    const batch = { total: (messages || []).length, empty: 0, viewOnce: 0, skippedOld: 0, duplicates: 0, oldestSkippedMin: 0 }
     // 'append' carries offline/retry deliveries. View-once media can arrive
     // this way (e.g. sent while this linked device was reconnecting) and
     // was silently dropped by the notify-only filter. Accept recent append
@@ -974,12 +1085,9 @@ async function startSession(id, name, opts = {}) {
     // server dedupes by wa_id.
     if (type !== 'notify' && type !== 'append') return
     for (const m of messages) {
-      // Log EVERY incoming envelope shape (no body) so a missing message can
-      // be traced from the owner's Log instead of guessing.
-      if (!m.message || m.key?.isViewOnce)
-        logOnce(`upsert-${id}-${m.message ? 'vo' : 'empty'}`,
-          `[${id}] upsert type=${type} keys=${m.message ? Object.keys(m.message).join(',') : 'NONE'} isViewOnce=${!!m.key?.isViewOnce}`)
-      rememberMessage(m)
+      if (!m.message) batch.empty++
+      if (m.key?.isViewOnce) batch.viewOnce++
+      rememberMessage(m, id)
       if (!m.message) {
         // Empty view-once envelope: WhatsApp withheld the media from this
         // web-class link. Show a bubble instead of silently dropping it.
@@ -988,6 +1096,7 @@ async function startSession(id, name, opts = {}) {
           const num0 = jid0 === 'status@broadcast' ? 'status' : jid0.endsWith('@g.us') ? 'g:' + jid0.split('@')[0]
             : (m.key.remoteJidAlt || jid0).split('@')[0].split(':')[0]
           relayQueued('/api/relay/incoming', { account: Number(id), number: num0, wa_id: m.key.id,
+            history: !!opts.history, no_notify: !!opts.history || type === 'append',
             ts: Number(m.messageTimestamp || 0) * 1000 || undefined, view_once: true,
             body: 'View-once media (WhatsApp did not send it to this link - open WhatsApp, or Log out and re-link in MultiWA to receive one-view here)' })
         }
@@ -999,10 +1108,9 @@ async function startSession(id, name, opts = {}) {
         // Background service may have been dead for hours (Honor killing it):
         // view-once/status/media arriving on reconnect must not be dropped
         // just for being over 30 minutes old. Local server dedupes by wa_id.
-        const raw = JSON.stringify(m.message).slice(0, 4000)
-        const keepable = /viewOnce|imageMessage|videoMessage|ptvMessage|audioMessage/.test(raw) || m.key.remoteJid === 'status@broadcast'
         if (!ts || age > 7 * 24 * 3600 * 1000) {
-          console.log(`[${id}] append skipped age=${Math.round(age / 60000)}m keys=${Object.keys(m.message).join(',')}`)
+          batch.skippedOld++
+          if (ts) batch.oldestSkippedMin = Math.max(batch.oldestSkippedMin, Math.round(age / 60000))
           continue
         }
       }
@@ -1023,13 +1131,14 @@ async function startSession(id, name, opts = {}) {
       // show it in the chat as outgoing. Echoes of messages THIS app
       // sent are skipped here and deduped again on the server by wa_id.
       const fromMe = !!m.key.fromMe
-      if (fromMe && m.key.id && sentWaIds.has(m.key.id)) continue
+      if (fromMe && m.key.id && sentWaIds.has(id + ':' + m.key.id)) continue
       const jid = m.key.remoteJid
       const isStatus = jid === 'status@broadcast'
       const isGroup = jid.endsWith('@g.us')
       // Baileys 7 may give an internal LID; use the real phone-number JID when WhatsApp provides it
       const from = jid.endsWith('@lid') ? (m.key.remoteJidAlt || jid) : jid
-      if (m.key.remoteJidAlt && jid.endsWith('@lid')) lidToPn.set(jid, m.key.remoteJidAlt.split('@')[0].split(':')[0])
+      if (m.key.remoteJidAlt && jid.endsWith('@lid')) { lidToPn.set(jid, m.key.remoteJidAlt.split('@')[0].split(':')[0])
+        while (lidToPn.size > 5000) lidToPn.delete(lidToPn.keys().next().value) }
       const msg = unwrap(normalizeMessageContent(m.message) || m.message)
       const text =
         msg.conversation ||
@@ -1038,12 +1147,19 @@ async function startSession(id, name, opts = {}) {
         msg.videoMessage?.caption ||
         msg.ptvMessage?.caption ||
         msg.documentMessage?.caption ||
+        templateText(msg) ||
         ''
-      let kindKey = Object.keys(MEDIA_KINDS).find((k) => msg[k])
-      let deepMedia = null
-      if (!kindKey) { deepMedia = deepFindMedia(m.message); if (deepMedia) kindKey = deepMedia.kindKey }
+      // Only ACTUAL media of this message: known holders first; a blind
+      // deep search finds quoted/template-context media and downloads the
+      // wrong file. Deep search remains only for view-once wrappers.
+      let deepMedia = findActualMedia(msg)
+      if (!deepMedia && isViewOnce(m.message, msg)) deepMedia = deepFindMedia(m.message)
+      let kindKey = deepMedia?.kindKey || null
       const number = isStatus ? 'status' : isGroup ? 'g:' + jid.split('@')[0] : from.split('@')[0]
       const partJid = m.key.participantAlt || m.key.participant
+      const dedupeKey = m.key.id ? id + ':' + m.key.id : ''
+      if (dedupeKey && (incomingInFlight.has(dedupeKey) || incomingDone.has(dedupeKey))) { batch.duplicates++; continue }
+      if (dedupeKey) incomingInFlight.add(dedupeKey)
 
       ;(async () => {
         let chatNumber = number
@@ -1051,8 +1167,14 @@ async function startSession(id, name, opts = {}) {
           const pn = await pnOf(sock, jid).catch(() => '')
           if (pn) chatNumber = pn
         }
-        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id, ts: Number(m.messageTimestamp || 0) * 1000 || undefined,
-          direction: fromMe ? 'out' : 'in' }
+        const tsMs = Number(m.messageTimestamp || 0) * 1000 || undefined
+        const payload = { account: Number(id), number: chatNumber, body: text, wa_id: m.key.id, ts: tsMs,
+          direction: fromMe ? 'out' : 'in',
+          // History sync is already-seen mail: no notification flood, not
+          // fresh unread. Old append (missed while dead) stays unread so
+          // it is not lost, but does not notify en masse either.
+          history: !!opts.history,
+          no_notify: !!opts.history || (type === 'append' && tsMs && Date.now() - tsMs > 15 * 60 * 1000) }
         if (isStatus || isGroup) payload.sender = fromMe
           ? (sock.user?.id || '').split(':')[0].split('@')[0]
           : await pnOf(sock, partJid)
@@ -1085,7 +1207,7 @@ async function startSession(id, name, opts = {}) {
         // bubble instead of being silently dropped.
         const placeholder = !lm && !cm && !pc && !kindKey && !text ? (
           msg.groupInviteMessage ? `Group invite: ${msg.groupInviteMessage.groupName || 'a group'}`
-          : msg.buttonsMessage || msg.templateMessage || msg.interactiveMessage ? (msg.buttonsMessage?.contentText || msg.templateMessage?.hydratedTemplate?.hydratedContentText || msg.interactiveMessage?.body?.text || 'Button message')
+          : msg.buttonsMessage || msg.templateMessage || msg.interactiveMessage ? (templateText(msg) || 'Button message')
           : msg.orderMessage ? `Order: ${msg.orderMessage.orderTitle || 'order'}`
           : msg.productMessage ? `Product: ${msg.productMessage.product?.title || 'product'}`
           : msg.eventMessage ? `Event: ${msg.eventMessage.name || 'event'}`
@@ -1125,8 +1247,15 @@ async function startSession(id, name, opts = {}) {
           // 4x90s) held the whole message hostage - if Honor killed the
           // process meanwhile, the message never reached the chat at all.
           if (!payload.body) payload.body = ''
-          await relayQueued('/api/relay/incoming', { ...payload })
+          const first = await relay('/api/relay/incoming', { ...payload }).catch((e) => {
+            relayQueued('/api/relay/incoming', { ...payload }); return null })
           payload._posted = true
+          if (first?.duplicate && !first.needs_media) {
+            // Already saved with its file: do not download/upload again.
+            if (dedupeKey) { incomingDone.set(dedupeKey, Date.now())
+              while (incomingDone.size > 2000) incomingDone.delete(incomingDone.keys().next().value) }
+            return
+          }
           try {
             if (Number(info.fileLength || 0) > MAX_MEDIA) throw new Error('too large')
             // Download from the UNWRAPPED message: Baileys' media extractor
@@ -1141,28 +1270,35 @@ async function startSession(id, name, opts = {}) {
             let buf, lastErr
             await mediaSlot()
             try {
+            // Download from the ACTUAL holder: template/button media is
+            // nested, so {message: msg} / raw m may not contain the media
+            // info Baileys extracts. Construct {[kindKey]: info} first.
+            const holders = [{ key: m.key, message: { [kindKey]: info } },
+              { key: m.key, message: msg }, m]
             for (let attempt = 0; attempt < 4 && !buf; attempt++) {
               if (attempt) await sleep(attempt * 3000)
               try {
                 buf = await Promise.race([
                   downloadMediaMessage(
-                    attempt % 2 ? m : { key: m.key, message: msg }, 'buffer', {},
+                    holders[attempt % holders.length], 'buffer', {},
                     { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }),
                   new Promise((_, rej) => setTimeout(() => rej(new Error('media download timed out')), 90000))])
                 if (!buf?.length) throw new Error('empty media download')
+                if (buf.length > MAX_MEDIA) throw new Error('too large')
               } catch (e) { lastErr = e; buf = null }
             }
-            } finally { mediaRelease() }
             if (!buf) throw lastErr || new Error('media download failed')
             payload.media_key = await uploadMedia(buf, payload.media_name, payload.media_mime)
+            } finally { mediaRelease() }
           } catch (e) {
             // Keep media_type + media_proto: the chat shows a tap-to-download
             // card and media_refetch can still fetch it from WhatsApp.
-            console.log(`[${id}] media download failed (kept for re-download):`, e.message)
+            logOnce(`media-fail-${id}-${payload.media_type}`, `[${id}] ${payload.view_once ? 'view-once ' : ''}${payload.media_type || 'media'} download failed (kept for re-download): ${e.message}`, 300000)
           }
         }
         if (!payload.body && !payload.media_key) {
-          if (payload.view_once || kindKey) payload.body = 'View-once media (could not be loaded)'
+          if (payload.view_once) payload.body = 'View-once media (could not be loaded)'
+          else if (kindKey && !payload._posted) payload.body = `${MEDIA_KINDS[kindKey]} (could not be loaded)`
           else {
             console.log(`[${id}] incoming dropped (no body/media) keys=${Object.keys(m.message).join(',')} inner=${Object.keys(msg).join(',')}`)
             return
@@ -1176,8 +1312,22 @@ async function startSession(id, name, opts = {}) {
           const { _posted, ...clean } = payload
           await relayQueued('/api/relay/incoming', clean)
         }
+        if (dedupeKey && (!kindKey || payload.media_key || (payload.view_once && !keepViewOnce))) {
+          incomingDone.set(dedupeKey, Date.now())
+          while (incomingDone.size > 2000) incomingDone.delete(incomingDone.keys().next().value)
+        }
       })().catch((e) => console.log(`[${id}] incoming error:`, e.message))
+        .finally(() => { if (dedupeKey) incomingInFlight.delete(dedupeKey) })
     }
+    // One summary line per batch (Rajesh cleanup): append-skipped and
+    // upsert shapes used to spam the Log message by message.
+    if (batch.skippedOld || batch.duplicates || batch.empty || batch.viewOnce || opts.history)
+      console.log(`[${id}] upsert ${opts.history ? 'history' : type}: ${batch.total} message(s)` +
+        (batch.viewOnce ? `, ${batch.viewOnce} view-once` : '') +
+        (batch.empty ? `, ${batch.empty} empty envelope(s)` : '') +
+        (batch.duplicates ? `, ${batch.duplicates} duplicate(s) skipped` : '') +
+        (batch.skippedOld ? `, append skipped ${batch.skippedOld} old` +
+          (batch.oldestSkippedMin ? ` (oldest ${batch.oldestSkippedMin}m)` : '') : ''))
   }
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     if (s.sock !== sock || s.generation !== gen) return
@@ -1189,7 +1339,7 @@ async function startSession(id, name, opts = {}) {
     s.status = 'connecting'; s.error = e.message || String(e)
     console.log(`[${id}] start error: ${s.error}`)
     scheduleReconnect(id, s, undefined)
-  } finally { s.starting = false }
+  } finally { if (s.startingGen === gen) { s.starting = false; s.startingGen = 0 } } // an old start must not clear a newer start's guard
 }
 
 // Fetch profile pictures for numbers the local server says are missing or
@@ -1206,11 +1356,8 @@ async function fetchAvatar(sock, number) {
     if (!url) continue
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const r = await fetch(url, { signal: AbortSignal.timeout(20000) })
-        if (!r.ok) throw new Error('http ' + r.status)
-        const buf = Buffer.from(await r.arrayBuffer())
-        if (buf.length && buf.length < 2 * 1024 * 1024)
-          return await uploadMedia(buf, `avatar-${number}.jpg`, r.headers.get('content-type') || 'image/jpeg')
+        const { buf, mime } = await fetchIPv4Buffer(url)
+        if (buf.length) return await uploadMedia(buf, `avatar-${number}.jpg`, mime || 'image/jpeg')
         break
       } catch { await sleep(800 * (attempt + 1)) }
     }
@@ -1280,8 +1427,13 @@ async function doCommand(c) {
     // Switch this unregistered account to web identity and restart its
     // socket, then wait for the QR event (socket ready) before asking.
     const id = String(c.account_id)
-    if (s.androidIdentity) {
-      console.log(`[${id}] pairing code needs web identity - switching this unlinked account (QR link keeps Android/one-view)`)
+    if (s.paused) throw new Error('Account is paused (restore or duplicate copy). Wait for it to finish, then try again.')
+    // QR-pause (5-min reconnect timer, no socket) must not strand pairing:
+    // cancel the pause and start a fresh socket below.
+    const qrPaused = !s.sock && !!s.reconnectTimer
+    if (qrPaused) { clearTimeout(s.reconnectTimer); s.reconnectTimer = null; s.reconnectAt = 0 }
+    if (s.androidIdentity || qrPaused || !s.sock) {
+      if (s.androidIdentity) console.log(`[${id}] pairing code needs web identity - switching this unlinked account (QR link keeps Android/one-view)`)
       try {
         fs.mkdirSync(authDir(id), { recursive: true })
         fs.writeFileSync(`${authDir(id)}/.identity-web-pairing`, 'web-pairing\n')
@@ -1290,7 +1442,12 @@ async function doCommand(c) {
         fs.rmSync(`${authDir(id)}/.identity-web-fallback`, { force: true })
       } catch {}
       s.androidIdentity = false
+      // Wait out an in-flight start first: force-start returns at once
+      // while starting, and the code was then requested on the old
+      // Android/dead socket.
+      for (let i = 0; i < 60 && s.starting; i++) await sleep(500)
       await startSession(id, s.name, { force: true })
+      if (s.androidIdentity) throw new Error('Account is still switching identity. Wait a few seconds and try once.')
     }
     // requestPairingCode before the socket is ready (no QR yet) also
     // fails; wait up to 30s for qr/connecting socket to be live.
@@ -1298,7 +1455,8 @@ async function doCommand(c) {
       if (s.status === 'online') throw new Error('This account is already linked.')
       await sleep(500)
     }
-    if (!s.sock) throw new Error('Account is still starting. Wait a few seconds and try again.')
+    if (!s.sock || s.status !== 'qr' || s.androidIdentity)
+      throw new Error('Account is still starting. Wait a few seconds and try again.')
     try {
       const code = await s.sock.requestPairingCode(num)
       pairingCooldown.delete(id)
@@ -1307,9 +1465,7 @@ async function doCommand(c) {
     } catch (e) {
       const m = String(e?.message || e)
       const code2 = e?.output?.statusCode || e?.data?.statusCode || ''
-      const raw = JSON.stringify({ message: m, statusCode: code2 || undefined,
-        data: e?.data, output: e?.output?.payload }).replace(/\d{7,}/g, '***')
-      console.log(`[${id}] pairing code failed raw: ${raw}`)
+      console.log(`[${id}] pairing code failed: ${m.replace(/\d{7,}/g, '***').slice(0, 160)}${code2 ? ' (code ' + code2 + ')' : ''}`)
       pairingCooldown.set(id, Date.now() + (/rate|overlimit|too many/i.test(m) ? 10 : 3) * 60 * 1000)
       if (/rate|overlimit|too many/i.test(m)) throw new Error('WhatsApp refused: too many tries. Wait a few minutes, then request a new code.')
       throw new Error('WhatsApp refused the pairing code. Wait a few minutes and try once, or link with the QR code tab instead.')
@@ -1353,9 +1509,8 @@ async function doCommand(c) {
       try {
         const url = await sock.profilePictureUrl(gjid(p.group), 'image')
         if (url) {
-          const r = await fetch(url, { signal: AbortSignal.timeout(20000) })
-          if (r.ok) { const buf = Buffer.from(await r.arrayBuffer())
-            if (buf.length && buf.length < 2 * 1024 * 1024) avatarKey = await uploadMedia(buf, 'group.jpg', 'image/jpeg') }
+          const { buf } = await fetchIPv4Buffer(url)
+          if (buf.length) avatarKey = await uploadMedia(buf, 'group.jpg', 'image/jpeg')
         }
       } catch { /* no group photo / hidden */ }
       return { name: md.subject || '', desc: md.desc || '', participants, me: meNum, avatar_key: avatarKey,
@@ -1429,21 +1584,26 @@ async function doCommand(c) {
       // original URL has expired. Returns the new local media key.
       const proto = p.proto || {}
       if (!proto.kind || !proto.mediaKey) throw new Error('no re-download info for this media')
+      if (Number(proto.fileLength || 0) > MAX_MEDIA) throw new Error('file too large (max 25 MB)')
       const info = { url: proto.url || undefined, directPath: proto.directPath || undefined,
         mediaKey: Buffer.from(proto.mediaKey, 'base64'),
         fileEncSha256: proto.fileEncSha256 ? Buffer.from(proto.fileEncSha256, 'base64') : undefined,
         fileSha256: proto.fileSha256 ? Buffer.from(proto.fileSha256, 'base64') : undefined,
         fileLength: proto.fileLength || undefined, mimetype: proto.mimetype || undefined }
       const jid = toJid(p.number)
-      const key = { remoteJid: jid, fromMe: false, id: p.wa_id || '' }
-      if (jid.endsWith('@g.us') && p.sender) key.participant = p.sender + '@s.whatsapp.net'
+      const key = { remoteJid: jid, fromMe: p.direction === 'out', id: p.wa_id || '' }
+      if ((jid.endsWith('@g.us') || jid === 'status@broadcast') && p.sender && p.direction !== 'out')
+        key.participant = String(p.sender).replace(/\D/g, '') + '@s.whatsapp.net'
       let buf, lastErr
       for (let attempt = 0; attempt < 3 && !buf; attempt++) {
         if (attempt) await sleep(attempt * 3000)
         try {
-          buf = await downloadMediaMessage({ key, message: { [proto.kind]: info } }, 'buffer', {},
-            { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage })
+          buf = await Promise.race([
+            downloadMediaMessage({ key, message: { [proto.kind]: info } }, 'buffer', {},
+              { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('media re-download timed out')), 90000))])
           if (!buf?.length) throw new Error('empty media download')
+          if (buf.length > MAX_MEDIA) throw new Error('file too large (max 25 MB)')
         } catch (e) { lastErr = e; buf = null }
       }
       if (!buf) throw lastErr || new Error('media re-download failed')
@@ -1528,7 +1688,7 @@ async function send(id, job) {
   // ----- status post -----
   if (job.number === 'status') {
     const me = (s.sock.user?.id || '').split(':')[0].split('@')[0]
-    let recipients = [...new Set([...(job.recipients || []), me].filter(Boolean))]
+    let recipients = [...new Set([...(job.recipients || []), me].map((n) => String(n).replace(/\D/g, '')).filter((n) => /^\d{11,15}$/.test(n)))]
     // Respect the owner's WhatsApp status privacy (My contacts /
     // My contacts except… / Only share with…). Baileys'
     // fetchPrivacySettings drops the user list, so query raw.
@@ -1562,14 +1722,17 @@ async function send(id, job) {
   if (!isGroup) {
     // Cache the existence check for a day: querying WhatsApp before every
     // single message is needless account traffic.
-    const ck = id + ':' + target
+    const ck = id + ':' + (s.meId || '') + ':' + target
     const hit = waExistsCache.get(ck)
-    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+    // Positive: a day. Negative: only 10 min, so a newly joined number
+    // is not blocked for 24h.
+    if (hit && Date.now() - hit.at < (hit.exists ? 24 * 3600 * 1000 : 10 * 60 * 1000)) {
       if (!hit.exists) throw new Error('Number is not on WhatsApp')
       target = hit.jid
     } else {
       const [r] = await s.sock.onWhatsApp(target)
       waExistsCache.set(ck, { at: Date.now(), exists: !!r?.exists, jid: r?.jid || target })
+      while (waExistsCache.size > 5000) waExistsCache.delete(waExistsCache.keys().next().value)
       if (!r?.exists) throw new Error('Number is not on WhatsApp')
       target = r.jid
     }
@@ -1618,7 +1781,18 @@ async function send(id, job) {
 }
 
 let actionsBusy = false, commandsBusy = false
+const actionsQueue = [], commandsQueue = [] // claimed work is queued here, never dropped while busy
 const sendingAccounts = new Set()
+// Transient = worth a bounded retry (network drop mid-send, offline,
+// timeout, 408/428/5xx). Permanent (bad number, not admin, invalid)
+// stays final. Pairing codes are never auto-retried.
+function isTransient(e) {
+  if (e?.retryable) return true
+  const code = e?.output?.statusCode || e?.status || e?.cause?.code || e?.code || ''
+  if ([408, 428, 429, 500, 502, 503, 504].includes(Number(code))) return true
+  if (['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET'].includes(String(code))) return true
+  return /account offline|connection (closed|lost|terminated)|timed? ?out|fetch failed|socket|network|media fetch 5\d\d|local server/i.test(e?.message || '')
+}
 const sendQueues = new Map() // account -> ordered job queue
 
 let lastNetworkAt = 0
@@ -1666,13 +1840,19 @@ while (true) {
     // re-links itself, no QR needed. QR state is left alone (waiting
     // for the owner to scan is not stuck).
     for (const [id, s] of sessions) {
-      if (s.status === 'connecting' && s.sock && !s.reconnectTimer && !s.stopped && !s.paused && !s.starting &&
-          s.connectingSince && Date.now() - s.connectingSince > 45000) {
-        console.log(`[${id}] connecting for over 45s with no answer - restarting socket`)
-        s.error = 'Connection timed out'
+      if (s.stopped || s.paused || s.starting || s.reconnectTimer) continue
+      const stuckConnecting = s.status === 'connecting' && s.sock &&
+        s.connectingSince && Date.now() - s.connectingSince > 45000
+      const deadQr = s.status === 'qr' && s.lastQrAt && Date.now() - s.lastQrAt > 180000
+      const onlineNoSock = s.status === 'online' && !s.sock
+      const noSockNoTimer = !s.sock && ['connecting', 'offline'].includes(s.status) &&
+        Date.now() - (s.connectingSince || 0) > 60000
+      if (stuckConnecting || deadQr || onlineNoSock || noSockNoTimer) {
+        console.log(`[${id}] watchdog: ${deadQr ? 'QR socket silent 3m' : onlineNoSock ? 'online with no socket' : 'connecting/no socket too long'} - restarting socket`)
+        s.error = 'Connection timed out'; s.qr = null; s.qrSince = 0
         s.generation = (s.generation || 0) + 1
         const old = s.sock; s.sock = null
-        try { old.end(undefined) } catch {}
+        try { old?.end(undefined) } catch {}
         scheduleReconnect(id, s, undefined, { force: true })
       }
     }
@@ -1815,44 +1995,70 @@ while (true) {
 
     refreshAvatars().catch((e) => logOnce('avatar-error', 'avatar error: ' + e.message, 300000))
 
-    // One batch at a time per kind: the sync loop ticks every 3s, and
-    // overlapping batches used to double the effective send rate and
-    // break message order.
-    if (!actionsBusy && (actions || []).length) {
+    // Claimed actions/commands queue inside the relay (like jobs): a
+    // batch claimed while busy used to be discarded from that sync
+    // response, its lease expired, and it could fail unexecuted - or
+    // execute after being marked failed. Queued UIDs stay in
+    // activeActions/activeCommands, so the lease heartbeat covers them.
+    for (const a of actions || []) {
+      const uid = a.uid || `${a.account_id}:${a.id}`
+      if (activeActions.has(uid)) continue
+      activeActions.add(uid); actionsQueue.push(a)
+    }
+    if (!actionsBusy && actionsQueue.length) {
       actionsBusy = true
       ;(async () => {
-        for (const a of actions) {
+        while (actionsQueue.length) {
+          const a = actionsQueue[0]
           const uid = a.uid || `${a.account_id}:${a.id}`
-          if (doneJobs['action:' + uid]) { await relayQueued('/api/relay/action-done', { id: a.id, ok: doneJobs['action:' + uid].ok, error: doneJobs['action:' + uid].error }); continue }
-          if (activeActions.has(uid)) continue
-          activeActions.add(uid)
-          try { await doAction(a); rememberDone('action:' + uid, { ok: true }); await relayQueued('/api/relay/action-done', { id: a.id, ok: true }) }
-          catch (e) { rememberDone('action:' + uid, { ok: false, error: e.message }); await relayQueued('/api/relay/action-done', { id: a.id, ok: false, error: e.message }) }
-          finally { activeActions.delete(uid) }
+          try {
+            if (doneJobs['action:' + uid]) {
+              await relayQueued('/api/relay/action-done', { id: a.id, ok: doneJobs['action:' + uid].ok, error: doneJobs['action:' + uid].error })
+            } else {
+              await doAction(a); rememberDone('action:' + uid, { ok: true })
+              await relayQueued('/api/relay/action-done', { id: a.id, ok: true })
+            }
+          } catch (e) {
+            const retry = isTransient(e)
+            if (!retry) rememberDone('action:' + uid, { ok: false, error: e.message })
+            await relayQueued('/api/relay/action-done', { id: a.id, ok: false, error: e.message, retry })
+          } finally { activeActions.delete(uid); actionsQueue.shift() }
           await sleep(700)
         }
       })().catch(() => {}).finally(() => { actionsBusy = false })
     }
-
-    if (!commandsBusy && (commands || []).length) {
+    for (const c of commands || []) {
+      const uid = c.uid || `${c.account_id}:${c.id}`
+      if (activeCommands.has(uid)) continue
+      activeCommands.add(uid)
+      // Pairing first: it must not wait behind a long command queue.
+      // Pairing jumps the queue but never ahead of the command currently
+      // executing (queue[0]); unshift there would make the worker's
+      // shift() drop the pairing command instead of the finished one.
+      if (c.kind === 'pairing_code') commandsQueue.splice(commandsBusy ? 1 : 0, 0, c)
+      else commandsQueue.push(c)
+    }
+    if (!commandsBusy && commandsQueue.length) {
       commandsBusy = true
       ;(async () => {
-        for (const c of commands) {
+        while (commandsQueue.length) {
+          const c = commandsQueue[0]
           const uid = c.uid || `${c.account_id}:${c.id}`
-          // Pairing codes are never deduped from storage (code shown once).
-          if (c.kind !== 'pairing_code' && doneJobs['command:' + uid]) {
-            const d = doneJobs['command:' + uid]
-            await relayQueued('/api/relay/command-done', { id: c.id, ok: d.ok, result: d.result || null, error: d.error }); continue
-          }
-          if (activeCommands.has(uid)) continue
-          activeCommands.add(uid)
-          try { const result = await doCommand(c)
-            if (c.kind !== 'pairing_code') rememberDone('command:' + uid, { ok: true, result })
-            await relayQueued('/api/relay/command-done', { id: c.id, ok: true, result }) }
-          catch (e) { console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message)
-            if (c.kind !== 'pairing_code') rememberDone('command:' + uid, { ok: false, error: e.message })
-            await relayQueued('/api/relay/command-done', { id: c.id, ok: false, error: e.message }) }
-          finally { activeCommands.delete(uid) }
+          try {
+            if (c.kind !== 'pairing_code' && doneJobs['command:' + uid]) {
+              const d = doneJobs['command:' + uid]
+              await relayQueued('/api/relay/command-done', { id: c.id, ok: d.ok, result: d.result || null, error: d.error })
+            } else {
+              const result = await doCommand(c)
+              if (c.kind !== 'pairing_code') rememberDone('command:' + uid, { ok: true, result })
+              await relayQueued('/api/relay/command-done', { id: c.id, ok: true, result })
+            }
+          } catch (e) {
+            console.log(`[${c.account_id}] command ${c.kind} failed:`, e.message)
+            const retry = c.kind !== 'pairing_code' && isTransient(e)
+            if (c.kind !== 'pairing_code' && !retry) rememberDone('command:' + uid, { ok: false, error: e.message })
+            await relayQueued('/api/relay/command-done', { id: c.id, ok: false, error: e.message, retry })
+          } finally { activeCommands.delete(uid); commandsQueue.shift() }
           await sleep(500)
         }
       })().catch(() => {}).finally(() => { commandsBusy = false })
@@ -1885,14 +2091,17 @@ while (true) {
           const uid = j.uid || `${j.account_id}:${j.id}`
           try {
             const res = await send(j.account_id, j)
-            if (res?.key?.id) { sentWaIds.add(res.key.id); if (sentWaIds.size > 1000) sentWaIds.delete(sentWaIds.keys().next().value) }
+            if (res?.key?.id) { sentWaIds.add(j.account_id + ':' + res.key.id)
+              while (sentWaIds.size > 1000) sentWaIds.delete(sentWaIds.keys().next().value)
+              rememberMessage(res, String(j.account_id)) }
             rememberDone('job:' + uid, { ok: true, wa_id: res?.key?.id || null })
             await relayQueued('/api/relay/status', { id: j.id, status: 'sent', wa_id: res?.key?.id, poll_secret: res?.pollSecret || undefined, poll_creator: res?.pollCreator || undefined })
           } catch (e) {
             // Retryable failures go back to pending on the server, so do
             // NOT remember them as done; final failures are deduped.
-            if (!e.retryable) rememberDone('job:' + uid, { ok: false, error: e.message })
-            await relayQueued('/api/relay/status', { id: j.id, status: 'failed', error: e.message, retry: !!e.retryable })
+            const retry = isTransient(e)
+            if (!retry) rememberDone('job:' + uid, { ok: false, error: e.message })
+            await relayQueued('/api/relay/status', { id: j.id, status: 'failed', error: e.message, retry })
           } finally { activeJobs.delete(uid) }
           queue.shift()
           await sleep(queue.length > 10 ? 5000 + Math.random() * 5000 : 2000 + Math.random() * 3000)

@@ -361,7 +361,8 @@ fun ContactInfoScreen(
                                         val uri = picCtx.contentResolver.insert(
                                             android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                                             ?: throw Exception("save failed")
-                                        picCtx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                                        (picCtx.contentResolver.openOutputStream(uri)
+                                            ?: throw Exception("save failed")).use { it.write(bytes) }
                                     } else {
                                         openFileBytes(picCtx, bytes, name, "image/jpeg")
                                     }

@@ -81,22 +81,68 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.activity.ComponentActivity
 
 /** Downloads a stored file once into the app cache and returns it (the Worker decrypts it for us). */
 suspend fun downloadToCache(ctx: Context, url: String, key: String, mediaKey: String, ext: String, force: Boolean = false,
     onProgress: (Int) -> Unit = {}): File =
     withContext(Dispatchers.IO) {
-        val f = File(ctx.cacheDir, "media_$mediaKey.$ext")
+        val safeKey = mediaKey.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safeExt = ext.replace(Regex("[^A-Za-z0-9]"), "").ifEmpty { "bin" }
+        val f = File(ctx.cacheDir, "media_$safeKey.$safeExt")
         if (force) { try { f.delete() } catch (e: Exception) { } }
         if (!f.exists() || f.length() < 1024L) {
             val bytes = callBytesProgress(url, key, "/api/media/$mediaKey", onProgress)
             if (bytes.size < 1024) throw Exception("media file too small (${bytes.size} bytes)")
-            val tmp = File(ctx.cacheDir, "media_$mediaKey.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(f)) { f.writeBytes(bytes); tmp.delete() }
+            // Unique tmp per download: concurrent same-media downloads must
+            // not race on one .tmp file.
+            val tmp = File(ctx.cacheDir,
+                "media_$safeKey." + System.nanoTime() + ".tmp")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(f)) {
+                    if (!f.exists() || f.length() < 1024L) f.writeBytes(bytes)
+                    tmp.delete()
+                }
+            } finally { try { if (tmp.exists()) tmp.delete() } catch (e: Exception) { } }
         } else onProgress(100)
         f
     }
+
+/** Cache hygiene: old shared/camera/media files must not grow forever.
+ * Deletes files older than 7 days and caps downloaded-media cache at
+ * ~150 MB (oldest first). Update APKs are left to the updater. */
+fun pruneCaches(ctx: Context) {
+    try {
+        val now = System.currentTimeMillis()
+        val week = 7L * 24 * 3600 * 1000
+        fun pruneDir(dir: File, keep: (File) -> Boolean) {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && !keep(f) && now - f.lastModified() > week)
+                    try { f.delete() } catch (e: Exception) { }
+            }
+        }
+        pruneDir(ctx.cacheDir) { it.name.endsWith(".apk") }
+        pruneDir(File(ctx.cacheDir, "shared")) { false }
+        // Partial update downloads older than a day are dead weight.
+        File(ctx.cacheDir, "updates").listFiles()?.forEach { f ->
+            if (f.name.endsWith(".part") && now - f.lastModified() > 24L * 3600 * 1000)
+                try { f.delete() } catch (e: Exception) { }
+        }
+        val media = ctx.cacheDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("media_") }
+            ?.sortedBy { it.lastModified() } ?: emptyList()
+        var total = media.sumOf { it.length() }
+        val cap = 150L * 1024 * 1024
+        for (f in media) {
+            if (total <= cap) break
+            val len = f.length()
+            if (try { f.delete() } catch (e: Exception) { false }) total -= len
+        }
+    } catch (e: Exception) { }
+}
 
 /** Loading state with real % (never a blank/black screen after a tap). */
 @Composable
@@ -174,8 +220,8 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
     var attempt by remember(mediaKey) { mutableIntStateOf(0) }
     var saved by remember(mediaKey) { mutableStateOf(false) }
     var loadPct by remember(mediaKey) { mutableIntStateOf(0) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(mediaKey) { mutableFloatStateOf(1f) }
+    var offset by remember(mediaKey) { mutableStateOf(Offset.Zero) }
 
     // ROOT CAUSE of "Could not load the full photo" (2026-12-22): this load
     // ran callBytes() directly in LaunchedEffect = main thread, so Android
@@ -184,7 +230,7 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
     // Load on IO with retries; if the local file is really gone, ask Baileys
     // to re-download it from WhatsApp before giving up.
     LaunchedEffect(mediaKey, attempt) {
-        failed = false
+        failed = false; loadPct = 0
         var mk = mediaKey
         for (tryNo in 0..2) {
             try {
@@ -220,7 +266,8 @@ fun ImageViewerDialog(mediaKey: String, url: String, key: String,
                         val uri = ctx.contentResolver.insert(
                             android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                             ?: throw Exception("save failed")
-                        ctx.contentResolver.openOutputStream(uri)?.use { it.write(b) }
+                        (ctx.contentResolver.openOutputStream(uri)
+                            ?: throw Exception("save failed")).use { it.write(b) }
                     } else {
                         openFileBytes(ctx, b, name, "image/jpeg")
                     }
@@ -334,7 +381,9 @@ fun MediaGalleryDialog(items: List<Msg>, startId: Int, url: String, key: String,
     val pager = rememberPagerState(initialPage = start) { items.size }
     var zoomed by remember { mutableStateOf(false) }
     var savedId by remember { mutableIntStateOf(0) }
-    val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
+    LaunchedEffect(pager.settledPage) { zoomed = false }
+    val cur = items.getOrNull(pager.currentPage.coerceIn(0, items.lastIndex.coerceAtLeast(0)))
+        ?: return
 
     fun saveCurrent() {
         val m = cur
@@ -356,7 +405,8 @@ fun MediaGalleryDialog(items: List<Msg>, startId: Int, url: String, key: String,
                             if (isVideo) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                             else android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                             ?: throw Exception("save failed")
-                        ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        (ctx.contentResolver.openOutputStream(uri)
+                            ?: throw Exception("save failed")).use { it.write(bytes) }
                     } else {
                         openFileBytes(ctx, bytes, name, if (isVideo) "video/mp4" else "image/jpeg")
                     }
@@ -371,7 +421,7 @@ fun MediaGalleryDialog(items: List<Msg>, startId: Int, url: String, key: String,
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(state = pager, userScrollEnabled = !zoomed,
                 modifier = Modifier.fillMaxSize()) { page ->
-                val m = items[page]
+                val m = items.getOrNull(page) ?: return@HorizontalPager
                 if (m.mediaType == "video") {
                     GalleryVideoPage(m, url, key, active = pager.settledPage == page)
                 } else {
@@ -397,14 +447,14 @@ fun MediaGalleryDialog(items: List<Msg>, startId: Int, url: String, key: String,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 10.dp))
             }
             // Prev/next arrows: swipe works, arrows help on video pages too
-            if (items.size > 1 && pager.currentPage > 0) {
+            if (!zoomed && items.size > 1 && pager.currentPage > 0) {
                 IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
                     modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
                         .background(Color.Black.copy(alpha = 0.45f), CircleShape)) {
                     Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous", tint = Color.White)
                 }
             }
-            if (items.size > 1 && pager.currentPage < items.lastIndex) {
+            if (!zoomed && items.size > 1 && pager.currentPage < items.lastIndex) {
                 IconButton(onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
                     modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
                         .background(Color.Black.copy(alpha = 0.45f), CircleShape)) {
@@ -452,7 +502,7 @@ private fun GalleryImagePage(m: Msg, url: String, key: String, onZoomed: (Boolea
     var scale by remember(m.id) { mutableFloatStateOf(1f) }
     var offset by remember(m.id) { mutableStateOf(Offset.Zero) }
     LaunchedEffect(m.id, attempt) {
-        failed = false
+        failed = false; loadPct = 0
         var mk = m.mediaKey
         if (mk.isEmpty()) mk = refetchMedia(url, key, m.id) ?: ""
         for (tryNo in 0..2) {
@@ -516,7 +566,7 @@ private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) 
     var loadPct by remember(m.id) { mutableIntStateOf(0) }
     LaunchedEffect(m.id, attempt, active) {
         if (!active) return@LaunchedEffect
-        failed = false
+        failed = false; loadPct = 0
         var mk = m.mediaKey
         if (mk.isEmpty()) mk = refetchMedia(url, key, m.id) ?: ""
         for (tryNo in 0..2) {
@@ -556,7 +606,19 @@ private fun GalleryVideoPage(m: Msg, url: String, key: String, active: Boolean) 
 @Composable
 fun VideoSurface(file: File, modifier: Modifier = Modifier, controls: Boolean = true, onDone: () -> Unit = {}, onError: () -> Unit = {}) {
     var view by remember { mutableStateOf<VideoView?>(null) }
-    DisposableEffect(file.absolutePath) { onDispose { try { view?.stopPlayback() } catch (e: Exception) { } } }
+    val surfaceCtx = LocalContext.current
+    DisposableEffect(file.absolutePath, surfaceCtx) {
+        val activity = surfaceCtx as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE)
+                try { if (view?.isPlaying == true) view?.pause() } catch (e: Exception) { }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+            try { view?.stopPlayback() } catch (e: Exception) { }
+        }
+    }
     // key(file): a new file must create a NEW VideoView. Without it the
     // factory ran once and the next status/gallery video kept playing
     // the previous file.
@@ -594,7 +656,7 @@ fun VideoPlayerDialog(mediaKey: String, mime: String, url: String, key: String,
     // forever - drop it, fetch fresh; if the local file is gone, one Baileys
     // re-download from WhatsApp; only then show the honest failure + retry.
     LaunchedEffect(mediaKey, attempt) {
-        failed = false
+        failed = false; loadPct = 0
         var mk = mediaKey
         for (tryNo in 0..2) {
             try {
@@ -676,6 +738,8 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
     var speed by remember(mediaKey) { mutableFloatStateOf(1f) }
     var cachedFile by remember(mediaKey) { mutableStateOf<File?>(null) }
     var loadPct by remember(mediaKey) { mutableIntStateOf(0) }
+    // Same media in two bubbles = two players; identity is per instance.
+    val instanceId = remember { java.util.UUID.randomUUID().toString() }
 
     fun pauseSelf() {
         try { if (player?.isPlaying == true) player?.pause() } catch (e: Exception) { }
@@ -694,14 +758,20 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
         player = null; playing = false; loading = false; failed = true
         try { cachedFile?.delete() } catch (e: Exception) { }
         cachedFile = null
-        AudioPlayback.released(mediaKey)
+        AudioPlayback.released(instanceId)
     }
 
-    DisposableEffect(mediaKey) {
+    DisposableEffect(mediaKey, instanceId) {
+        val activity = ctx as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) pauseSelf()
+        }
+        activity?.lifecycle?.addObserver(observer)
         onDispose {
+            activity?.lifecycle?.removeObserver(observer)
             try { player?.release() } catch (e: Exception) { }
             player = null
-            AudioPlayback.released(mediaKey)
+            AudioPlayback.released(instanceId)
         }
     }
     LaunchedEffect(playing) {
@@ -717,7 +787,7 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
             try {
                 if (p.isPlaying) { p.pause(); playing = false }
                 else {
-                    AudioPlayback.started(mediaKey) { pauseSelf() }
+                    AudioPlayback.started(instanceId) { pauseSelf() }
                     applySpeed(p); p.start(); playing = true
                 }
             } catch (e: Exception) { failAndReset() }
@@ -732,13 +802,13 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
                 mp.setDataSource(f.absolutePath)
                 mp.setOnPreparedListener {
                     dur = it.duration
-                    AudioPlayback.started(mediaKey) { pauseSelf() }
+                    AudioPlayback.started(instanceId) { pauseSelf() }
                     applySpeed(it); it.start(); playing = true; loading = false
                 }
                 mp.setOnCompletionListener {
                     playing = false; pos = 0
                     try { it.seekTo(0) } catch (e: Exception) { }
-                    AudioPlayback.released(mediaKey)
+                    AudioPlayback.released(instanceId)
                 }
                 mp.setOnErrorListener { _, _, _ -> failAndReset(); true }
                 mp.prepareAsync()
@@ -775,9 +845,9 @@ fun AudioPlayer(mediaKey: String, mime: String, isVoice: Boolean, url: String, k
         Column(Modifier.weight(1f)) {
             Slider(
                 value = if (dur > 0) pos.toFloat() / dur else 0f,
-                onValueChange = { f ->
-                    val target = (f * dur).toInt()
-                    try { player?.seekTo(target); pos = target } catch (e: Exception) { }
+                onValueChange = { f -> pos = (f * dur).toInt() },
+                onValueChangeFinished = {
+                    try { player?.seekTo(pos) } catch (e: Exception) { }
                 },
                 enabled = player != null && dur > 0 && !failed
             )

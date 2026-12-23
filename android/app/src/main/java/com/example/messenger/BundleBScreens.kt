@@ -51,7 +51,7 @@ fun ChatOptionsSheet(c: Conv, onPin: () -> Unit, onArchive: () -> Unit,
             }
             OptionRow(Icons.Filled.PushPin, if (c.pinned) "Unpin chat" else "Pin chat") { onPin() }
             OptionRow(Icons.Filled.Archive, if (c.archived) "Unarchive chat" else "Archive chat") { onArchive() }
-            OptionRow(Icons.Filled.VisibilityOff, if (c.muted) "Unmute notifications" else "Mute notifications") { onMute() }
+            OptionRow(Icons.Filled.VolumeOff, if (c.muted) "Unmute notifications" else "Mute notifications") { onMute() }
             OptionRow(Icons.Filled.Delete, "Delete chat", danger = true) { onDelete() }
         }
     }

@@ -65,7 +65,21 @@ async function decRows(env, rows) {
 }
 
 const json = (o, s = 200) =>
-  new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } })
+  new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } })
+// Payload caps: reject oversized JSON bodies before parsing them into
+// memory (content-length first, then the actual text length).
+async function readJson(req, maxBytes) {
+  const declared = Number(req.headers.get('content-length')) || 0
+  if (declared > maxBytes) { const e = new Error('payload too large'); e.status = 413; throw e }
+  const text = await req.text()
+  if (text.length > maxBytes) { const e = new Error('payload too large'); e.status = 413; throw e }
+  if (!text) return {}
+  try { return JSON.parse(text) } catch { return {} }
+}
+// LIMIT clamp: a negative limit means "no limit" in SQLite, so every
+// caller-supplied limit is clamped into [1, max], never passed through raw.
+const clampLimit = (v, def, max) => Math.max(1, Math.min(max, Math.floor(Number(v)) || def))
+const clampAfter = (v) => Math.max(0, Math.floor(Number(v)) || 0)
 // constant-time string compare for API keys (length leak only, as usual)
 function timingSafeEqual(a, b) {
   const ea = new TextEncoder().encode(String(a))
@@ -143,8 +157,35 @@ async function ensureBackupTablesOnce(db) {
     ['backup_messages','poll_votes','TEXT'],['backup_messages','my_poll_vote','TEXT'],
     ['web_outbox','kind',"TEXT DEFAULT 'text'"],['web_outbox','payload','TEXT'],
     ['web_outbox','error','TEXT'],['web_outbox','account_uid','TEXT'],
+    // claimed_at: outbox claim lease (phone poll claims rows atomically);
+    // client_id: panel-generated idempotency key for web sends.
+    ['web_outbox','claimed_at','INTEGER'],['web_outbox','client_id','TEXT'],
+    ['web_outbox','retry_count','INTEGER DEFAULT 0'],
     ['web_profiles','account_uid','TEXT']])
     await db.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`).run().catch(() => {})
+  // Indexes for the hot lookups (thread/state/search/tombstone/outbox
+  // claim). IF NOT EXISTS + once per isolate, so this stays cheap.
+  for (const sql of [
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_web_outbox_client ON web_outbox(client_id) WHERE client_id IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS idx_web_outbox_status ON web_outbox(status, id)`,
+    `CREATE INDEX IF NOT EXISTS idx_backup_msg_uid_num ON backup_messages(account_uid, number, seq)`,
+    `CREATE INDEX IF NOT EXISTS idx_backup_msg_name_num ON backup_messages(account_name, number, seq)`,
+    `CREATE INDEX IF NOT EXISTS idx_backup_msg_uid_wa ON backup_messages(account_uid, wa_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_backup_msg_wa ON backup_messages(wa_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_backup_tomb_at ON backup_tombstones(at)`,
+    `CREATE INDEX IF NOT EXISTS idx_web_profiles_uid ON web_profiles(account_uid, number)`,
+  ]) await db.prepare(sql).run().catch(() => {})
+}
+// Best-effort unique index for relay dedup; fails silently if the legacy
+// table already holds duplicates (the SELECT check still dedups) or the
+// legacy tables do not exist yet on a fresh database.
+let relayIndexReady = null
+function ensureRelayIndex(db) {
+  if (!relayIndexReady) relayIndexReady = (async () => {
+    await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_acc_wa ON messages(account_id, wa_id) WHERE wa_id IS NOT NULL AND wa_id != ''`).run().catch(() => {})
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_acc_num ON messages(account_id, number, id)`).run().catch(() => {})
+  })().catch(() => { relayIndexReady = null })
+  return relayIndexReady
 }
 // Account identity: stable UUID when the phone provides one; legacy
 // name-only rows still match by name (old backups keep restoring), but a
@@ -158,7 +199,7 @@ const MEDIA_TTL = 60 * 60 * 24 * 30 // files expire after 30 days
 // Returns 206 with Content-Range when the browser asks for a range.
 function rangeResponse(req, plain, type) {
   const buf = new Uint8Array(plain)
-  const headers = { 'content-type': type, 'cache-control': 'private, max-age=86400', 'accept-ranges': 'bytes' }
+  const headers = { 'content-type': type, 'cache-control': 'private, max-age=86400', 'accept-ranges': 'bytes', 'x-content-type-options': 'nosniff' }
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') || '')
   if (m && (m[1] !== '' || m[2] !== '')) {
     let start, end
@@ -181,7 +222,15 @@ export default {
     const now = Date.now()
 
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-      return new Response(panel, { headers: { 'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store' } })
+      // CSP: the panel is one inline script/style file, so inline is
+      // allowed, but nothing external may load and the page may only
+      // talk back to this Worker (connect-src 'self') — an injected
+      // script cannot exfiltrate the web token to another origin.
+      return new Response(panel, { headers: {
+        'content-type': 'text/html;charset=utf-8', 'cache-control': 'no-store',
+        'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+      } })
     }
 
     const key = req.headers.get('x-api-key') || ''
@@ -195,24 +244,36 @@ export default {
         const att = await db.prepare('SELECT fails, locked_until FROM web_login_attempts WHERE ip = ?').bind(ip).first()
         if (att && att.locked_until > now)
           return json({ error: 'Too many wrong tries. Wait ' + Math.ceil((att.locked_until - now) / 60000) + ' minute(s), then try again.' }, 429)
-        const bodyIn = await req.json().catch(() => ({}))
-        const given = String(bodyIn.key || '')
+        const bodyIn = await readJson(req, 4096)
+        const given = String(bodyIn.key || '').slice(0, 512)
         const okKey = [env.APP_KEY, env.MULTIWA_KEY].some((expected) => expected && given && timingSafeEqual(given, expected))
         if (!okKey) {
-          const fails = (att?.fails || 0) + 1
-          const lockMs = fails >= 5 ? Math.min(60, 5 * 2 ** Math.min(fails - 5, 4)) * 60000 : 0
-          await db.prepare(`INSERT INTO web_login_attempts (ip, fails, locked_until, updated_at) VALUES (?,?,?,?)
-            ON CONFLICT(ip) DO UPDATE SET fails = excluded.fails, locked_until = excluded.locked_until, updated_at = excluded.updated_at`)
-            .bind(ip, fails, lockMs ? now + lockMs : 0, now).run()
+          // Atomic increment: the old read-then-write let parallel
+          // guesses all read the same fail count and bypass the lockout.
+          // One upsert increments and computes the lock (5/10/20/40/60
+          // minutes from the 5th fail) in SQL; the WHERE keeps an
+          // already-locked row from being extended by racing requests.
+          const row = await db.prepare(`INSERT INTO web_login_attempts (ip, fails, locked_until, updated_at) VALUES (?,1,0,?)
+            ON CONFLICT(ip) DO UPDATE SET
+              fails = web_login_attempts.fails + 1,
+              locked_until = CASE WHEN web_login_attempts.fails + 1 >= 5
+                THEN excluded.updated_at + MIN(60, 5 * (1 << MIN(web_login_attempts.fails + 1 - 5, 4))) * 60000
+                ELSE 0 END,
+              updated_at = excluded.updated_at
+            WHERE web_login_attempts.locked_until <= excluded.updated_at
+            RETURNING fails, locked_until`).bind(ip, now).first()
+          if (!row || row.locked_until > now)
+            return json({ error: 'Too many wrong tries. Wait a few minutes, then try again.' }, 429)
           return json({ error: 'unauthorized' }, 401)
         }
         await db.prepare('DELETE FROM web_login_attempts WHERE ip = ?').bind(ip).run()
+        await db.prepare('DELETE FROM web_login_attempts WHERE updated_at < ?').bind(now - 7 * 24 * 3600 * 1000).run().catch(() => {})
         await db.prepare('DELETE FROM web_sessions WHERE expires_at < ?').bind(now).run()
         const token = b64url(crypto.getRandomValues(new Uint8Array(32)))
         await db.prepare('INSERT INTO web_sessions (token_hash, expires_at, created_at) VALUES (?,?,?)')
           .bind(await sha256hex(token), now + WEB_TOKEN_TTL, now).run()
         return json({ ok: true, token, expires_at: now + WEB_TOKEN_TTL })
-      } catch (e) { return json({ error: e.message }, 500) }
+      } catch (e) { return json({ error: e.message }, e.status || 500) }
     }
     // Auth scopes:
     //  /api/relay/*   RELAY_KEY only
@@ -247,6 +308,7 @@ export default {
     // relay uploads raw bytes:  POST /api/relay/media?name=..&mime=..   -> { key }
     if (req.method === 'POST' && p === '/api/relay/media') {
       if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
+      if ((Number(req.headers.get('content-length')) || 0) > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -259,6 +321,7 @@ export default {
     // app/panel uploads raw bytes to send a file: POST /api/media?name=..&mime=..
     if (req.method === 'POST' && p === '/api/media') {
       if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
+      if ((Number(req.headers.get('content-length')) || 0) > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -286,6 +349,7 @@ export default {
     // ---------- MultiWA server backup media (APP_KEY, encrypted, no expiry) ----------
     if (req.method === 'POST' && p === '/api/backup/media') {
       if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
+      if ((Number(req.headers.get('content-length')) || 0) > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -299,6 +363,7 @@ export default {
     // phone can fetch it via /api/backup/media/<key> when it polls outbox.
     if (req.method === 'POST' && p === '/api/web/upload') {
       if (!(await getKey(env))) return json({ error: 'ENC_KEY is not set on the server: refusing to save unencrypted data' }, 503)
+      if ((Number(req.headers.get('content-length')) || 0) > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
       const buf = await req.arrayBuffer()
       if (!buf.byteLength) return json({ error: 'empty' }, 400)
       if (buf.byteLength > MAX_MEDIA) return json({ error: 'file too large (max 25 MB)' }, 413)
@@ -317,7 +382,9 @@ export default {
       return new Response(plain, { headers: { 'content-type': metadata?.mime || 'application/octet-stream', 'cache-control': 'private, no-store' } })
     }
     try {
-      const body = req.method === 'GET' || req.method === 'DELETE' ? {} : await req.json().catch(() => ({}))
+      const maxBody = p === '/api/backup/session' ? 15 * 1024 * 1024
+        : p === '/api/backup/push' ? 10 * 1024 * 1024 : 1024 * 1024
+      const body = req.method === 'GET' || req.method === 'DELETE' ? {} : await readJson(req, maxBody)
 
       // ---------- panel / Android app ----------
       if (req.method === 'GET' && p === '/api/accounts') {
@@ -366,7 +433,7 @@ export default {
       }
 
       if (req.method === 'GET' && p === '/api/messages') {
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200)
+        const limit = clampLimit(url.searchParams.get('limit'), 50, 200)
         const acc = Number(url.searchParams.get('account')) || 0
         const sql = 'SELECT id, account_id, direction, number, body, status, error, created_at, media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction, edited, deleted, ptt, sender, sender_name FROM messages'
         const { results } = acc
@@ -396,7 +463,7 @@ export default {
       if (req.method === 'GET' && p === '/api/thread') {
         const acc = Number(url.searchParams.get('account')) || 0
         const num = norm(url.searchParams.get('number'))
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 300)
+        const limit = clampLimit(url.searchParams.get('limit'), 100, 300)
         if (!acc || !num) return json({ error: 'account and number required' }, 400)
         const { results } = await db.prepare(
           'SELECT id, account_id, direction, number, body, status, error, created_at, media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction, edited, deleted, ptt, sender, sender_name FROM messages WHERE account_id = ? AND number = ? ORDER BY id DESC LIMIT ?'
@@ -684,12 +751,24 @@ export default {
         for (const m of list) {
           const uid = String(m.uid || '').slice(0, 120)
           if (!uid || !m.number) continue
-          await db.prepare(`INSERT INTO backup_messages
+          // Clamp future timestamps (skewed phone clock must not make a
+          // row permanently "newer" than every later legit update).
+          const createdAt = Math.min(Number(m.created_at) || now, now + 300000)
+          const updatedAt = Math.min(Number(m.updated_at) || now, now + 300000)
+          const waId = m.wa_id ? String(m.wa_id).slice(0, 80) : null
+          const accUid = cleanUid(m.account_uid) || null
+          const accName = String(m.account_name || '').slice(0, 40)
+          // Stale/tombstone guards: a tombstoned message is never
+          // resurrected by a later push, and an older updated_at never
+          // overwrites a newer row (out-of-order/retried pushes).
+          const applied = await db.prepare(`INSERT INTO backup_messages
             (uid, account_name, account_uid, direction, number, body, status, created_at, updated_at,
              media_key, media_type, media_name, media_mime, reply_text, reaction, my_reaction,
              edited, deleted, ptt, view_once, starred, sender, sender_name, chat_name, wa_id, reply_wa_id,
              read_at, poll_votes, my_poll_vote)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+            WHERE NOT EXISTS (SELECT 1 FROM backup_tombstones t WHERE t.uid = ?
+              OR (? IS NOT NULL AND t.wa_id = ? AND (t.account_uid = ? OR t.account_name = ?)))
             ON CONFLICT(uid) DO UPDATE SET body=excluded.body, status=excluded.status,
              seq=(SELECT COALESCE(MAX(seq),0)+1 FROM backup_messages),
              account_name=excluded.account_name,
@@ -698,10 +777,12 @@ export default {
              reaction=excluded.reaction, my_reaction=excluded.my_reaction, edited=excluded.edited,
              deleted=excluded.deleted, starred=excluded.starred, chat_name=excluded.chat_name,
              wa_id=excluded.wa_id, reply_wa_id=excluded.reply_wa_id,
-             read_at=excluded.read_at, poll_votes=excluded.poll_votes, my_poll_vote=excluded.my_poll_vote`)
-            .bind(uid, String(m.account_name || '').slice(0, 40), cleanUid(m.account_uid) || null, m.direction === 'out' ? 'out' : 'in',
+             read_at=excluded.read_at, poll_votes=excluded.poll_votes, my_poll_vote=excluded.my_poll_vote
+            WHERE excluded.updated_at >= COALESCE(backup_messages.updated_at, 0)
+            RETURNING uid`)
+            .bind(uid, accName, accUid, m.direction === 'out' ? 'out' : 'in',
               String(m.number).slice(0, 40), await enc(env, String(m.body || '').slice(0, 16384)),
-              String(m.status || '').slice(0, 20), Number(m.created_at) || now, Number(m.updated_at) || now,
+              String(m.status || '').slice(0, 20), createdAt, updatedAt,
               m.media_key ? String(m.media_key).slice(0, 60) : null,
               m.media_type ? String(m.media_type).slice(0, 20) : null,
               m.media_name ? String(m.media_name).slice(0, 120) : null,
@@ -713,18 +794,25 @@ export default {
               m.sender ? String(m.sender).slice(0, 20) : null,
               m.sender_name ? String(m.sender_name).slice(0, 60) : null,
               m.chat_name ? String(m.chat_name).slice(0, 80) : null,
-              m.wa_id ? String(m.wa_id).slice(0, 80) : null,
+              waId,
               m.reply_wa_id ? String(m.reply_wa_id).slice(0, 80) : null,
               Number(m.read_at) || null,
               m.poll_votes ? JSON.stringify(m.poll_votes).slice(0, 4000) : null,
-              m.my_poll_vote ? JSON.stringify(m.my_poll_vote).slice(0, 1000) : null).run()
-          saved++
+              m.my_poll_vote ? JSON.stringify(m.my_poll_vote).slice(0, 1000) : null,
+              uid, waId, waId, accUid, accName).first()
+          if (applied) saved++
         }
         for (const t of (Array.isArray(body.tombstones) ? body.tombstones.slice(0, 500) : [])) {
           const tuid = String(t.uid || '').slice(0, 120); if (!tuid) continue
-          await db.prepare('INSERT OR REPLACE INTO backup_tombstones (uid, wa_id, account_uid, account_name, at) VALUES (?,?,?,?,?)')
+          // Clamp `at` to now: a future tombstone would move the pull
+          // cursor past real later tombstones and hide them forever.
+          // A stale re-push never moves an existing tombstone backwards.
+          await db.prepare(`INSERT INTO backup_tombstones (uid, wa_id, account_uid, account_name, at) VALUES (?,?,?,?,?)
+            ON CONFLICT(uid) DO UPDATE SET wa_id=excluded.wa_id, account_uid=excluded.account_uid,
+              account_name=excluded.account_name, at=excluded.at
+            WHERE excluded.at >= COALESCE(backup_tombstones.at, 0)`)
             .bind(tuid, t.wa_id ? String(t.wa_id).slice(0, 80) : null, cleanUid(t.account_uid) || null,
-              String(t.account_name || '').slice(0, 40), Number(t.at) || now).run()
+              String(t.account_name || '').slice(0, 40), Math.min(Number(t.at) || now, now)).run()
           await db.prepare('DELETE FROM backup_messages WHERE uid = ?').bind(tuid).run()
           if (t.wa_id) await db.prepare('DELETE FROM backup_messages WHERE wa_id = ? AND (account_uid = ? OR account_name = ?)')
             .bind(String(t.wa_id).slice(0, 80), cleanUid(t.account_uid), String(t.account_name || '')).run()
@@ -742,16 +830,20 @@ export default {
         return json({ ok: true, saved })
       }
       if (req.method === 'GET' && p === '/api/backup/pull') {
-        const after = Number(url.searchParams.get('after')) || 0
-        const limit = Math.min(Number(url.searchParams.get('limit')) || 200, 500)
+        const after = clampAfter(url.searchParams.get('after'))
+        const limit = clampLimit(url.searchParams.get('limit'), 200, 500)
         const { results } = await db.prepare(
           'SELECT * FROM backup_messages WHERE seq > ? ORDER BY seq LIMIT ?').bind(after, limit).all()
         for (const r of results) { r.body = await dec(env, r.body); r.reply_text = await dec(env, r.reply_text) }
-        const tombAfter = Number(url.searchParams.get('tomb_after')) || 0
+        const tombAfter = clampAfter(url.searchParams.get('tomb_after'))
         const { results: tombs } = await db.prepare(
-          'SELECT uid, wa_id, account_uid, at FROM backup_tombstones WHERE at > ? ORDER BY at LIMIT 500').bind(tombAfter).all()
+          'SELECT uid, wa_id, account_uid, at FROM backup_tombstones WHERE at > ? ORDER BY at, uid LIMIT 500').bind(tombAfter).all()
         return json({ messages: results, tombstones: tombs,
-          last_tomb_at: tombs.length ? tombs[tombs.length - 1].at : tombAfter,
+          // Full page: step the cursor back 1ms so same-`at` tombstones
+          // past the LIMIT are re-read next pull (phone dedups by uid)
+          // instead of being skipped forever.
+          last_tomb_at: tombs.length >= 500 ? tombs[tombs.length - 1].at - 1
+            : tombs.length ? tombs[tombs.length - 1].at : tombAfter,
           last_seq: results.length ? results[results.length - 1].seq : after })
       }
 
@@ -804,10 +896,18 @@ export default {
       // only WhatsApp connection) and queues sends in web_outbox; the phone
       // polls /api/backup/outbox and sends through its own Baileys session.
       // Auth: scoped web token only (login exchanges the backup key once).
+      // Revoke this web token server-side (panel logout used to only
+      // forget it locally; a copied token stayed valid for 8 hours).
+      if (req.method === 'POST' && p === '/api/web/logout') {
+        await ensureWebAuthTables(db)
+        await db.prepare('DELETE FROM web_sessions WHERE token_hash = ?')
+          .bind(await sha256hex(key)).run()
+        return json({ ok: true })
+      }
       if (req.method === 'GET' && p === '/api/web/state') {
         // A queued item the phone never picked up in 7 days is failed,
         // not pending forever (wrong account / phone gone).
-        await db.prepare("UPDATE web_outbox SET status='failed', done_at=?, error='Phone did not pick this up in 7 days' WHERE status='pending' AND created_at < ?")
+        await db.prepare("UPDATE web_outbox SET status='failed', done_at=?, error='Phone did not pick this up in 7 days' WHERE status IN ('pending','sending') AND created_at < ?")
           .bind(now, now - 7 * 24 * 3600 * 1000).run()
         const { results: v2 } = await db.prepare('SELECT account_uid, account_name, updated_at FROM backup_sessions_v2 ORDER BY account_name').all()
         const { results: legacy } = await db.prepare('SELECT account_name, updated_at FROM backup_sessions ORDER BY account_name').all()
@@ -854,10 +954,10 @@ export default {
           accounts.push({ name: ident.name, uid: ident.uid, backup_at: sess?.updated_at || 0, conversations: convs, statuses })
         }
         const msg = await db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS last_at FROM backup_messages').first()
-        const out = await db.prepare("SELECT COUNT(*) AS n FROM web_outbox WHERE status='pending'").first()
+        const out = await db.prepare("SELECT COUNT(*) AS n FROM web_outbox WHERE status IN ('pending','sending')").first()
         const { results: outboxRows } = await db.prepare(
           `SELECT id, account_name, account_uid, number, kind, status, error, created_at FROM web_outbox
-           WHERE status IN ('pending','failed') OR done_at > ? ORDER BY id DESC LIMIT 50`).bind(now - 24*3600*1000).all()
+           WHERE status IN ('pending','sending','failed') OR done_at > ? ORDER BY id DESC LIMIT 50`).bind(now - 24*3600*1000).all()
         const seen = await db.prepare("SELECT v FROM web_meta WHERE k='phone_seen_at'").first().catch(()=>null)
         return json({ ok:true, accounts, messages: msg?.n||0, last_sync_at: msg?.last_at||0,
           pending_sends: out?.n||0, phone_seen_at: seen?.v||0, outbox: outboxRows })
@@ -868,7 +968,7 @@ export default {
         const num = norm(url.searchParams.get('number'))
         if ((!acc && !auid) || !num) return json({ error:'account and number required' },400)
         const m1 = accMatch('backup_messages', auid, acc)
-        const before = Number(url.searchParams.get('before')) || 0
+        const before = clampAfter(url.searchParams.get('before'))
         const { results } = await db.prepare(
           `SELECT seq AS id, direction, number, body, status, created_at, media_key, media_type, media_name, media_mime, ptt,
                   reply_text, reaction, my_reaction, edited, deleted, view_once, starred, sender_name, sender, wa_id,
@@ -885,7 +985,7 @@ export default {
         const mq = accMatch('web_outbox', auid, acc)
         const { results: queued } = await db.prepare(
           `SELECT id, body, status, error, created_at, kind, payload FROM web_outbox
-           WHERE ${mq.sql} AND number=? AND (status IN ('pending','failed') OR done_at > ?)
+           WHERE ${mq.sql} AND number=? AND (status IN ('pending','sending','failed') OR done_at > ?)
            ORDER BY id`).bind(...mq.params, num, now - 15*60*1000).all()
         for (const q of queued) {
           const text = await dec(env, q.body)
@@ -903,7 +1003,7 @@ export default {
             : kind === 'delete' ? 'Delete for everyone'
             : text
           results.push({ id:'web'+q.id, outbox_id:q.id, kind, direction:'out', number:num, body:label,
-            status: q.status==='pending' ? 'queued — waiting for phone'
+            status: (q.status==='pending'||q.status==='sending') ? 'queued — waiting for phone'
               : q.status==='failed' ? 'failed' + (q.error ? ': ' + q.error : '')
               : q.status==='cancelled' ? 'cancelled' : 'sent from web',
             outbox_status:q.status, error:q.error || null,
@@ -943,7 +1043,7 @@ export default {
       }
       // backup media for the web panel (scoped web token auth above)
       if (req.method === 'GET' && p === '/api/web/search') {
-        const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+        const q = (url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 200)
         if (!q) return json({ ok: true, results: [] })
         const { results } = await db.prepare(
           `SELECT account_name, account_uid, number, chat_name, body, created_at FROM backup_messages
@@ -991,37 +1091,70 @@ export default {
           : (await db.prepare('SELECT account_name FROM backup_sessions WHERE account_name=?').bind(acc).first()
              || await db.prepare('SELECT account_name FROM backup_messages WHERE account_name=? LIMIT 1').bind(acc).first())
         if (!known) return json({ error:'unknown account — open MultiWA on the phone and run Backup now first' },400)
-        const payload = { ...pl, wa_id: pl.wa_id ? String(pl.wa_id).slice(0,80) : undefined,
-          emoji: pl.emoji ? String(pl.emoji).slice(0,8) : undefined }
-        const r = await db.prepare('INSERT INTO web_outbox (account_name,account_uid,number,body,status,created_at,kind,payload) VALUES (?,?,?,?,?,?,?,?)')
-          .bind(acc,auid || null,num,await enc(env,text),'pending',now,kind,await enc(env,JSON.stringify(payload))).run()
-        return json({ ok:true, id:r.meta.last_row_id, note:'Queued. Your phone app sends it when online.' })
+        // Whitelisted, size-capped payload: the old spread stored any
+        // arbitrary client object (unbounded) in the encrypted outbox.
+        const payload = {}
+        if (pl.wa_id) payload.wa_id = String(pl.wa_id).slice(0,80)
+        if (pl.emoji) payload.emoji = String(pl.emoji).slice(0,8)
+        if (pl.media_key && /^[0-9a-f-]{36}$/.test(pl.media_key)) payload.media_key = pl.media_key
+        if (['image','video','audio','document'].includes(pl.media_type)) payload.media_type = pl.media_type
+        if (pl.media_name) payload.media_name = String(pl.media_name).slice(0,120)
+        if (pl.media_mime) payload.media_mime = String(pl.media_mime).slice(0,100)
+        if (pl.reply_wa_id) payload.reply_wa_id = String(pl.reply_wa_id).slice(0,80)
+        if (pl.reply_text) payload.reply_text = String(pl.reply_text).slice(0,500)
+        if (pl.name) payload.name = String(pl.name).slice(0,40)
+        if (/^#[0-9a-fA-F]{6}$/.test(pl.bg || '')) payload.bg = pl.bg
+        if (pl.ptt) payload.ptt = 1
+        if (pl.view_once) payload.view_once = 1
+        // Idempotency: the panel sends a client_id per composed send and
+        // reuses it on retry, so a double-click / lost response queues
+        // exactly one outbox row. Old clients without one still work.
+        const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(String(body.client_id || '')) ? String(body.client_id) : null
+        const inserted = await db.prepare(`INSERT INTO web_outbox (account_name,account_uid,number,body,status,created_at,kind,payload,client_id)
+          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(client_id) WHERE client_id IS NOT NULL DO NOTHING RETURNING id`)
+          .bind(acc,auid || null,num,await enc(env,text),'pending',now,kind,await enc(env,JSON.stringify(payload)),clientId).first()
+        if (inserted) return json({ ok:true, id:inserted.id, note:'Queued. Your phone app sends it when online.' })
+        const existing = await db.prepare('SELECT id FROM web_outbox WHERE client_id = ?').bind(clientId).first()
+        return json({ ok:true, id:existing?.id || null, duplicate:true, note:'Already queued. Your phone app sends it when online.' })
       }
       const om = p.match(/^\/api\/web\/outbox\/(\d+)\/(retry|cancel)$/)
       if (req.method === 'POST' && om) {
         const id = Number(om[1])
         if (om[2] === 'retry')
-          await db.prepare("UPDATE web_outbox SET status='pending', error=NULL, done_at=NULL, created_at=? WHERE id=? AND status IN ('failed','cancelled')").bind(now,id).run()
+          await db.prepare("UPDATE web_outbox SET status='pending', error=NULL, done_at=NULL, claimed_at=NULL, created_at=?, retry_count=COALESCE(retry_count,0)+1 WHERE id=? AND status IN ('failed','cancelled')").bind(now,id).run()
         else
-          await db.prepare("UPDATE web_outbox SET status='cancelled', done_at=? WHERE id=? AND status IN ('pending','failed')").bind(now,id).run()
+          await db.prepare("UPDATE web_outbox SET status='cancelled', done_at=?, claimed_at=NULL WHERE id=? AND status IN ('pending','failed')").bind(now,id).run()
         return json({ ok:true })
       }
       if (req.method === 'GET' && p === '/api/backup/outbox') {
         await db.prepare("DELETE FROM web_outbox WHERE status IN ('done','cancelled') AND created_at < ?")
           .bind(now - 7 * 24 * 3600 * 1000).run().catch(() => {})
         await db.prepare("INSERT INTO web_meta (k,v) VALUES ('phone_seen_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").bind(now).run().catch(()=>{})
-        const { results } = await db.prepare("SELECT id,account_name,account_uid,number,body,created_at,kind,payload FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20").all()
+        // Claim, don't just read: two overlapping polls (phone restart,
+        // second device) used to receive the same rows and send twice.
+        // Rows are claimed atomically ('sending' + lease); a claim the
+        // phone never acks returns to 'pending' after 5 minutes, and
+        // the phone also dedups by web_outbox_id before sending.
+        await db.prepare("UPDATE web_outbox SET status='pending', claimed_at=NULL WHERE status='sending' AND (claimed_at IS NULL OR claimed_at < ?)")
+          .bind(now - 5 * 60 * 1000).run()
+        const { results } = await db.prepare(
+          `UPDATE web_outbox SET status='sending', claimed_at=?
+           WHERE id IN (SELECT id FROM web_outbox WHERE status='pending' ORDER BY id LIMIT 20)
+           RETURNING id,account_name,account_uid,number,body,created_at,kind,payload,retry_count`).bind(now).all()
+        results.sort((a, b) => a.id - b.id)
         for (const r of results) { r.body = await dec(env,r.body); r.kind = r.kind || 'text'
           try { r.payload = JSON.parse(await dec(env,r.payload) || '{}') } catch { r.payload = {} } }
         return json({ outbox: results })
       }
       if (req.method === 'POST' && p === '/api/backup/outbox/done') {
         const ids = (Array.isArray(body.ids)?body.ids:[]).map(Number).filter(Boolean).slice(0,50)
-        for (const id of ids) await db.prepare("UPDATE web_outbox SET status='done',done_at=?,error=NULL WHERE id=? AND status='pending'").bind(now,id).run()
+        // 'done' from the phone is authoritative: it wins over a stale
+        // claim's 'failed', but never resurrects a cancelled row.
+        for (const id of ids) await db.prepare("UPDATE web_outbox SET status='done',done_at=?,error=NULL,claimed_at=NULL WHERE id=? AND status IN ('pending','sending','failed')").bind(now,id).run()
         const failed = (Array.isArray(body.failed)?body.failed:[]).slice(0,50)
         for (const f of failed) {
           const id = Number(f?.id); if (!id) continue
-          await db.prepare("UPDATE web_outbox SET status='failed',done_at=?,error=? WHERE id=? AND status='pending'")
+          await db.prepare("UPDATE web_outbox SET status='failed',done_at=?,error=?,claimed_at=NULL WHERE id=? AND status IN ('pending','sending')")
             .bind(now, String(f.error || 'phone could not send this').slice(0,300), id).run()
         }
         return json({ ok:true, done:ids.length, failed:failed.length })
@@ -1074,7 +1207,11 @@ export default {
       // One call per cycle: relay reports each running session's state,
       // gets back the account list (+ one-shot commands) and queued jobs.
       if (req.method === 'POST' && p === '/api/relay/sync') {
-        const states = body.states || {}
+        await ensureRelayIndex(db)
+        const rawStates = (body.states && typeof body.states === 'object') ? body.states : {}
+        const states = {}
+        for (const [k, v] of Object.entries(rawStates).slice(0, 50))
+          states[k] = { status: String(v?.status || '').slice(0, 20), qr: v?.qr ? String(v.qr).slice(0, 4096) : null }
         const ids = Object.keys(states).map(Number).filter(Boolean)
         if (ids.length) {
           const ph0 = ids.map(() => '?').join(',')
@@ -1093,9 +1230,13 @@ export default {
         }
 
         const { results: accounts } = await db.prepare('SELECT id, name, command FROM accounts ORDER BY id').all()
-        const withCmd = accounts.filter((a) => a.command).map((a) => a.id)
-        if (withCmd.length) {
-          await db.prepare(`UPDATE accounts SET command = NULL WHERE id IN (${withCmd.map(() => '?').join(',')})`).bind(...withCmd).run()
+        // One-shot account commands are claimed atomically: two relays
+        // syncing at once must not both receive (and run) the command.
+        for (const a of accounts) {
+          if (!a.command) continue
+          const claimed = await db.prepare('UPDATE accounts SET command = NULL WHERE id = ? AND command = ? RETURNING id')
+            .bind(a.id, a.command).first()
+          if (!claimed) a.command = null
         }
 
         await db.prepare(
@@ -1206,19 +1347,19 @@ export default {
 
       if (req.method === 'POST' && p === '/api/relay/status') {
         if (!['sent', 'failed'].includes(body.status)) return json({ error: 'bad status' }, 400)
-        await db.prepare("UPDATE messages SET status = ?, error = ?, updated_at = ?, wa_id = COALESCE(?, wa_id) WHERE id = ? AND direction = 'out'")
+        await db.prepare("UPDATE messages SET status = ?, error = ?, updated_at = ?, wa_id = COALESCE(?, wa_id) WHERE id = ? AND direction = 'out' AND status IN ('pending','sending','failed')")
           .bind(body.status, body.error ? String(body.error).slice(0, 300) : null, now, body.wa_id ? String(body.wa_id).slice(0, 80) : null, Number(body.id)).run()
         return json({ ok: true })
       }
 
       if (req.method === 'POST' && p === '/api/relay/command-done') {
-        await db.prepare("UPDATE commands SET status = ?, result = ?, error = ? WHERE id = ?")
+        await db.prepare("UPDATE commands SET status = ?, result = ?, error = ? WHERE id = ? AND status != 'done'")
           .bind(body.ok ? 'done' : 'failed', body.result ? JSON.stringify(body.result).slice(0, 60000) : null, body.error ? String(body.error).slice(0, 300) : null, Number(body.id)).run()
         return json({ ok: true })
       }
 
       if (req.method === 'POST' && p === '/api/relay/action-done') {
-        await db.prepare("UPDATE actions SET status = ?, error = ? WHERE id = ?")
+        await db.prepare("UPDATE actions SET status = ?, error = ? WHERE id = ? AND status != 'done'")
           .bind(body.ok ? 'done' : 'failed', body.error ? String(body.error).slice(0, 300) : null, Number(body.id)).run()
         return json({ ok: true })
       }
@@ -1246,13 +1387,31 @@ export default {
         const inAcc = await db.prepare('SELECT id FROM accounts WHERE id = ?').bind(Number(body.account)).first()
         if (!inAcc) return json({ error: 'unknown account' }, 400)
         const snd = body.sender ? String(body.sender).replace(/\D/g, '').slice(0, 20) : null
-        await db.prepare(
-          "INSERT INTO messages (account_id, direction, number, body, status, created_at, updated_at, media_key, media_type, media_name, media_mime, wa_id, reply_wa_id, reply_text, ptt, sender, sender_name) VALUES (?, 'in', ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        ).bind(inAcc.id, inNum, await enc(env, String(body.body || '').slice(0, 16384)), now, now,
-          body.media_key || null, body.media_type || null, body.media_name || null, body.media_mime || null,
-          body.wa_id ? String(body.wa_id).slice(0, 80) : null, body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,
-          body.reply_text ? await enc(env, String(body.reply_text).slice(0, 120)) : null, body.ptt ? 1 : 0,
-          snd, body.sender_name ? String(body.sender_name).slice(0, 60) : null).run()
+        const inWaId = body.wa_id ? String(body.wa_id).slice(0, 80) : null
+        // Duplicate relay delivery (retry / reconnect replay) must not
+        // insert the same WhatsApp message twice.
+        await ensureRelayIndex(db)
+        if (inWaId) {
+          const dup = await db.prepare('SELECT id FROM messages WHERE account_id = ? AND wa_id = ? LIMIT 1')
+            .bind(inAcc.id, inWaId).first()
+          if (dup) return json({ ok: true, duplicate: true })
+        }
+        try {
+          await db.prepare(
+            "INSERT INTO messages (account_id, direction, number, body, status, created_at, updated_at, media_key, media_type, media_name, media_mime, wa_id, reply_wa_id, reply_text, ptt, sender, sender_name) VALUES (?, 'in', ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          ).bind(inAcc.id, inNum, await enc(env, String(body.body || '').slice(0, 16384)), now, now,
+            body.media_key && /^[0-9a-f-]{36}$/.test(body.media_key) ? body.media_key : null,
+            body.media_type ? String(body.media_type).slice(0, 20) : null,
+            body.media_name ? String(body.media_name).slice(0, 120) : null,
+            body.media_mime ? String(body.media_mime).slice(0, 100) : null,
+            inWaId, body.reply_wa_id ? String(body.reply_wa_id).slice(0, 80) : null,
+            body.reply_text ? await enc(env, String(body.reply_text).slice(0, 120)) : null, body.ptt ? 1 : 0,
+            snd, body.sender_name ? String(body.sender_name).slice(0, 60) : null).run()
+        } catch (e) {
+          // Unique (account_id, wa_id) index caught a racing duplicate.
+          if (inWaId && /unique|constraint/i.test(e.message || '')) return json({ ok: true, duplicate: true })
+          throw e
+        }
         if (inNum !== 'status' && body.chat_name) {   // contact name (DM) or group subject
           await db.prepare('INSERT OR REPLACE INTO chat_meta (account_id, number, name, updated_at) VALUES (?, ?, ?, ?)')
             .bind(inAcc.id, inNum, String(body.chat_name).slice(0, 80), now).run()
@@ -1273,7 +1432,7 @@ export default {
         return json({ ok: true })
       }
     } catch (e) {
-      return json({ error: e.message }, 500)
+      return json({ error: e.message }, e.status || 500)
     }
     return json({ error: 'not found' }, 404)
   },
