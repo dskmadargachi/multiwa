@@ -2649,6 +2649,10 @@ fun MessengerScreen() {
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recFile by remember { mutableStateOf<File?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    var number by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    var accounts by remember { mutableStateOf(listOf<Acc>()) }
+    var sel by remember { mutableIntStateOf(prefs.getInt("sel", 0)) }
     var blockedState by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(menuOpen, openNumber, sel) {
         if (menuOpen && openNumber != null && !isGroup(openNumber!!)) {
@@ -2660,10 +2664,6 @@ fun MessengerScreen() {
             } catch (_: Exception) { blockedState = false }
         }
     }
-    var number by remember { mutableStateOf("") }
-    var text by remember { mutableStateOf("") }
-    var accounts by remember { mutableStateOf(listOf<Acc>()) }
-    var sel by remember { mutableIntStateOf(prefs.getInt("sel", 0)) }
     var convs by remember { mutableStateOf(listOf<Conv>()) }
     var msgs by remember { mutableStateOf(listOf<Msg>()) }
     var error by remember { mutableStateOf("") }
