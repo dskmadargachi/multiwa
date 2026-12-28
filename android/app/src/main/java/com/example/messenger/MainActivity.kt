@@ -4094,13 +4094,13 @@ fun MessengerScreen() {
                     Text("Sent: " + istText(if (m.sentAt > 0) m.sentAt else if (m.status in listOf("sent","delivered","read")) m.ts else 0))
                     Text("Delivered / Received: " + istText(m.deliveredAt))
                     Text("Read / Seen: " + istText(m.readAtReceipt))
-                    if (m.receipts.isNotBlank()) {
-                        try { val arr = org.json.JSONArray(m.receipts)
-                            for (i in 0 until arr.length()) { val o = arr.getJSONObject(i)
-                                Text("+" + o.optString("participant") + " - delivered " + istText(o.optLong("delivered_at")) + ", read " + istText(o.optLong("read_at")),
-                                    style = MaterialTheme.typography.bodySmall) }
-                        } catch (_: Exception) {}
+                    val receiptRows = remember(m.receipts) {
+                        runCatching { val arr = org.json.JSONArray(m.receipts)
+                            List(arr.length()) { i -> val o = arr.getJSONObject(i)
+                                "+" + o.optString("participant") + " - delivered " + istText(o.optLong("delivered_at")) + ", read " + istText(o.optLong("read_at")) }
+                        }.getOrDefault(emptyList())
                     }
+                    receiptRows.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
                 Spacer(Modifier.height(16.dp))
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
