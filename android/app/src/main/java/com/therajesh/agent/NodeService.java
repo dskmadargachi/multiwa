@@ -348,8 +348,8 @@ public class NodeService extends Service {
       if (lastNotifiedId == -2) lastNotifiedId = readSeenId();
       NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
       if (Build.VERSION.SDK_INT >= 26) {
-        NotificationChannel ch = new NotificationChannel("messages", "Messages",
-            NotificationManager.IMPORTANCE_DEFAULT);
+        NotificationChannel ch = new NotificationChannel("messages_high", "Messages",
+            NotificationManager.IMPORTANCE_HIGH);
         ch.setShowBadge(true);
         nm.createNotificationChannel(ch);
       }
@@ -382,7 +382,7 @@ public class NodeService extends Service {
             : j.optString("body", "New message")
                 + (accountName.isEmpty() ? "" : "  (" + accountName + ")");
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
-            ? new Notification.Builder(this, "messages") : new Notification.Builder(this);
+            ? new Notification.Builder(this, "messages_high") : new Notification.Builder(this);
         if (pinSet) b.setVisibility(Notification.VISIBILITY_SECRET);
         nm.notify(tag, nid, b.setContentTitle(title).setContentText(body)
             .setStyle(new Notification.BigTextStyle().bigText(body))

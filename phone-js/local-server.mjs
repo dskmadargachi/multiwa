@@ -163,6 +163,30 @@ const LOCAL_SECRET = loadLocalSecret()
 export const APP_KEY = LOCAL_SECRET.app
 export const RELAY_KEY = LOCAL_SECRET.relay
 const LIVE_MS = 30000
+// v1.57 shared presence truth: one expiry rule for header/contacts/chat list.
+function presenceView(acc, num, nowMs) {
+  const r = db.presence.find((x) => x.account_id === acc && x.number === num)
+  if (!r) return { state: 'unknown', last_seen: null }
+  const age = nowMs - r.updated_at
+  const accRow = db.accounts.find((a) => a.id === acc)
+  const relayAlive = accRow && nowMs - (accRow.relay_seen || 0) < 30000
+  if (r.state === 'composing' || r.state === 'recording') {
+    if (age < 15000) return { state: r.state, last_seen: r.last_seen || null }
+    if (age < 90000) return { state: 'available', last_seen: r.last_seen || null }
+    return { state: 'offline', last_seen: r.last_seen || r.updated_at }
+  }
+  if (r.state === 'available' || r.state === 'paused') {
+    if (age < 360000 && relayAlive) return { state: 'available', last_seen: r.last_seen || null }
+    return { state: 'offline', last_seen: r.last_seen || r.updated_at }
+  }
+  if (r.state === 'unavailable') {
+    // Offline/last-seen expires too: a frozen value must not show forever
+    // after subscription lapse / account disconnect / privacy change.
+    if (age < 12 * 3600000 && r.last_seen) return { state: 'offline', last_seen: r.last_seen }
+    return { state: 'unknown', last_seen: null }
+  }
+  return { state: 'unknown', last_seen: null }
+}
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
 const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about', 'avatar_fetch', 'media_refetch', 'blocklist', 'community_list', 'channel_follow_invite', 'group_picture', 'privacy_get']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
@@ -214,7 +238,7 @@ async function putMediaAsync(buf, name, mime) {
 function delMedia(k) { const f = mediaPath(k); if (!f) return; try { fs.unlinkSync(f) } catch {} try { fs.unlinkSync(f + '.json') } catch {} }
 const mediaExists = (k) => { const f = mediaPath(k); return !!f && fs.existsSync(f) }
 
-const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'starred', 'sender', 'sender_name', 'poll_votes', 'my_poll_vote', 'read_at']
+const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'starred', 'sender', 'sender_name', 'poll_votes', 'my_poll_vote', 'read_at', 'sent_at', 'delivered_at', 'read_at_receipt', 'receipts']
 const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
 const accById = (id) => db.accounts.find((a) => a.id === Number(id))
 // Baileys synced contacts (from the primary phone via WhatsApp itself:
@@ -331,7 +355,7 @@ async function handle(req, res, url, raw) {
       if (body.hide_online !== undefined) a.hide_online = !!body.hide_online
       if (body.read_receipts !== undefined) a.read_receipts = !!body.read_receipts
       if (body.hide_double_tick !== undefined) a.hide_double_tick = !!body.hide_double_tick
-      if (body.hide_last_seen !== undefined) a.hide_last_seen = !!body.hide_last_seen
+      if (body.hide_last_seen !== undefined) { a.hide_last_seen = !!body.hide_last_seen; if (a.hide_last_seen) { a.hide_online = true; db.presence = db.presence.filter((x) => x.account_id !== a.id) } }
       if (body.keep_deleted !== undefined) a.keep_deleted = !!body.keep_deleted
       if (body.keep_view_once !== undefined) a.keep_view_once = !!body.keep_view_once
       save(); return json({ ok: true, hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_deleted: a.keep_deleted !== false, keep_view_once: a.keep_view_once !== false })
@@ -372,6 +396,9 @@ async function handle(req, res, url, raw) {
       avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.number)?.media_key || null,
       name: displayName(acc, m.number),
       sender: m.sender ?? null, sender_name: m.sender_name ?? null, status: m.status,
+      presence: m.number.startsWith('g:') ? 'unknown' : presenceView(acc, m.number, Date.now()).state,
+      last_seen: m.number.startsWith('g:') ? null : presenceView(acc, m.number, Date.now()).last_seen,
+      disappearing: db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.disappearing || 0,
     }))
     return json({ conversations: convs })
   }
@@ -418,7 +445,7 @@ async function handle(req, res, url, raw) {
     for (const m of unread) { m.read_at = now; m.updated_at = now }
     // blue ticks only if this account's read-receipts toggle is ON;
     // ALL unread receipts go out, chunked (was: only the last 50)
-    if (acc && acc.read_receipts !== false && num !== 'status') {
+    if (acc && acc.read_receipts !== false && !acc.hide_double_tick) {
       const keys = unread.filter((m) => m.wa_id).map((m) => ({ wa_id: m.wa_id, sender: m.sender || null }))
       for (let i = 0; i < keys.length; i += 50)
         db.actions.push({ id: nextId('actions'), account_id: acc.id, number: num, kind: 'read', target_id: unread[unread.length-1].id, text: JSON.stringify(keys.slice(i, i + 50)), status: 'pending', created_at: now })
@@ -491,6 +518,19 @@ async function handle(req, res, url, raw) {
     db.messages = db.messages.filter((x) => x.id !== id); save()
     return json({ ok: true })
   }
+  if (req.method === 'GET' && p === '/api/contact/about') {
+    const acc = Number(url.searchParams.get('account')) || 0, num = norm(url.searchParams.get('number'))
+    const c = db.contacts.find((x) => x.account_id === acc && x.number === num)
+    const av = db.avatars.find((x) => x.account_id === acc && x.number === num)
+    return json({ about: c?.about || av?.about || '', about_at: c?.about_at || 0 })
+  }
+  if (req.method === 'POST' && p === '/api/relay/about') {
+    const acc = Number(body.account) || 0, num = norm(body.number)
+    if (!acc || !num) return json({ error: 'account and number required' }, 400)
+    let c = db.contacts.find((x) => x.account_id === acc && x.number === num)
+    if (!c) { c = { account_id: acc, number: num, saved_name: '', notify_name: '' }; db.contacts.push(c) }
+    c.about = String(body.about || '').slice(0, 300); c.about_at = now; save(); return json({ ok: true })
+  }
   if (req.method === 'GET' && p === '/api/presence') {
     const acc = Number(url.searchParams.get('account')) || 0
     // Single number (chat header / profile) or batch numbers=a,b,c
@@ -505,23 +545,7 @@ async function handle(req, res, url, raw) {
       else { db.presence_watch.push({ account_id: acc, number: num, until: now + 90000, priority: url.searchParams.get('numbers') ? 1 : 2 }); changed = true }
     }
     if (changed) save()
-    const one = (num) => {
-      const r = db.presence.find((x) => x.account_id === acc && x.number === num)
-      let state = 'unknown'
-      if (r) {
-        const age = now - r.updated_at
-        // 'available' is only trusted while fresh: the relay re-subscribes
-        // watched numbers every 2 minutes and WhatsApp answers with the
-        // current presence, so a stale 'available' means the subscription
-        // lapsed - never show a wrong green dot / "online".
-        if (r.state === 'composing' || r.state === 'recording')
-          state = age < 12000 ? r.state : (age < 600000 ? 'available' : 'unknown')
-        else if (r.state === 'available' || r.state === 'paused')
-          state = age < 360000 ? 'available' : 'unknown' // v1.55 resubscribe 5m
-        else if (r.state === 'unavailable') state = 'offline'
-      }
-      return { state, last_seen: r?.last_seen || null }
-    }
+    const one = (num) => presenceView(acc, num, now)
     if (url.searchParams.get('numbers')) {
       const presence = {}
       for (const num of nums) presence[num] = one(num)
@@ -555,14 +579,9 @@ async function handle(req, res, url, raw) {
     // every contact whose name WhatsApp had not synced yet.
     const contacts = [...byNum.values()]
       .map((c) => {
-        const r = db.presence.find((x) => x.account_id === acc && x.number === c.number)
-        const age = r ? now - r.updated_at : Infinity
-        const presence = !r ? 'unknown'
-          : (r.state === 'composing' || r.state === 'recording') ? (age < 600000 ? 'available' : 'unknown')
-          : (r.state === 'available' || r.state === 'paused') ? (age < 600000 ? 'available' : 'unknown')
-          : r.state === 'unavailable' ? 'offline' : 'unknown'
+        const pv = presenceView(acc, c.number, now)
         return { ...c, avatar: db.avatars.find((a) => a.account_id === acc && a.number === c.number)?.media_key || null,
-          presence, last_seen: r?.last_seen || null }
+          presence: pv.state, last_seen: pv.last_seen }
       })
       .sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) ||
         String(a.name || a.number).localeCompare(String(b.name || b.number)))
@@ -768,8 +787,9 @@ async function handle(req, res, url, raw) {
     if (body.pinned !== undefined) c.pinned = !!body.pinned
     if (body.archived !== undefined) c.archived = !!body.archived
     if (body.muted !== undefined) c.muted = !!body.muted
+    if (body.disappearing !== undefined) c.disappearing = Number(body.disappearing) || 0
     c.updated_at = now
-    save(); return json({ ok: true, pinned: !!c.pinned, archived: !!c.archived, muted: !!c.muted })
+    save(); return json({ ok: true, pinned: !!c.pinned, archived: !!c.archived, muted: !!c.muted, disappearing: c.disappearing || 0 })
   }
   // ---------- server backup (auto default ON, needs saved key) ----------
   if (req.method === 'GET' && p === '/api/backup/settings') {
@@ -1083,11 +1103,15 @@ async function handle(req, res, url, raw) {
   }
   if (req.method === 'POST' && p === '/api/relay/ack') {
     if (!['delivered', 'read'].includes(body.status) || !body.wa_id) return json({ error: 'bad ack' }, 400)
+    let matched = false
     for (const m of db.messages) {
       if (m.account_id !== Number(body.account) || m.wa_id !== String(body.wa_id) || m.direction !== 'out') continue
-      if (body.status === 'read' && ['sent', 'delivered'].includes(m.status)) { m.status = 'read'; m.updated_at = now }
-      if (body.status === 'delivered' && m.status === 'sent') { m.status = 'delivered'; m.updated_at = now }
+      matched = true
+      if (body.status === 'read') { if (['sent', 'delivered', 'pending', 'sending'].includes(m.status)) m.status = 'read'; m.read_at_receipt = m.read_at_receipt || now; m.delivered_at = m.delivered_at || now; m.updated_at = now }
+      if (body.status === 'delivered') { if (['sent', 'pending', 'sending'].includes(m.status)) m.status = 'delivered'; m.delivered_at = m.delivered_at || now; m.updated_at = now }
+      if (body.participant) { m.receipts = m.receipts || {}; const r = m.receipts[body.participant] || {}; if (body.status === 'delivered') r.delivered_at = r.delivered_at || now; if (body.status === 'read') { r.read_at = r.read_at || now; r.delivered_at = r.delivered_at || now } m.receipts[body.participant] = r }
     }
+    if (!matched) { db.pending_events.push({ account_id: Number(body.account), wa_id: String(body.wa_id), kind: 'ack_' + body.status, participant: body.participant || null, at: now }); if (db.pending_events.length > 500) db.pending_events = db.pending_events.slice(-500) }
     save(); return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/relay/presence') {
@@ -1095,8 +1119,12 @@ async function handle(req, res, url, raw) {
     if (!num || !Number(body.account) || !accById(body.account) || !body.state) return json({ error: 'bad presence' }, 400)
     const prev = db.presence.find((x) => x.account_id === Number(body.account) && x.number === num)
     const st = String(body.state).slice(0, 20)
-    const ls = body.last_seen ? Number(body.last_seen) * (Number(body.last_seen) < 1e11 ? 1000 : 1)
-      : (prev?.last_seen ?? null) // never fabricate last_seen
+    let ls = body.last_seen ? Number(body.last_seen) * (Number(body.last_seen) < 1e11 ? 1000 : 1) : null
+    if (ls && prev?.last_seen) ls = Math.max(ls, prev.last_seen)
+    if (!ls && st === 'unavailable' && prev && ['available','composing','recording','paused'].includes(prev.state))
+      ls = Math.max(prev.last_seen || 0, prev.updated_at || 0) || null
+    if (!ls) ls = prev?.last_seen ?? null
+    if (ls && ls > now + 60000) ls = now
     db.presence = db.presence.filter((x) => !(x.account_id === Number(body.account) && x.number === num))
     db.presence.push({ account_id: Number(body.account), number: num, state: st, updated_at: now, last_seen: ls }) // volatile: no full-DB save per presence
     return json({ ok: true })
@@ -1108,7 +1136,7 @@ async function handle(req, res, url, raw) {
       if (body.status === 'failed' && body.retry && (m.attempts || 0) < 5) {
         m.attempts = (m.attempts || 0) + 1; m.status = 'pending'
         m.next_try = now + Math.min(5 * 60 * 1000, 15000 * 2 ** m.attempts)
-      } else { m.status = body.status; m.next_try = 0 }
+      } else { if (!(body.status === 'sent' && ['delivered','read'].includes(m.status))) m.status = body.status; if (body.status === 'sent') m.sent_at = m.sent_at || now; m.next_try = 0 }
       m.error = body.error ? String(body.error).slice(0, 300) : null
       m.lease_until = 0; m.updated_at = now; if (body.wa_id) m.wa_id = String(body.wa_id).slice(0, 80)
       if (body.poll_secret) { m.poll_secret = String(body.poll_secret).slice(0, 200); m.poll_creator = body.poll_creator || m.poll_creator }
@@ -1305,6 +1333,11 @@ async function handle(req, res, url, raw) {
           else if (e.kind === 'revoke' && e.from_me) { newMsg.deleted = 1; newMsg.body = ''; newMsg.media_key = null }
           else if (e.kind === 'revoke' && !e.from_me && acc.keep_deleted !== false) newMsg.deleted = 1
           else if (e.kind === 'revoke' && !e.from_me && acc.keep_deleted === false) newMsg._suppress = true
+          else if (e.kind === 'ack_delivered' || e.kind === 'ack_read') {
+            if (e.kind === 'ack_read') { newMsg.status = 'read'; newMsg.read_at_receipt = e.at; newMsg.delivered_at = newMsg.delivered_at || e.at }
+            else if (newMsg.status !== 'read') { newMsg.status = 'delivered'; newMsg.delivered_at = e.at }
+            if (e.participant) { newMsg.receipts = newMsg.receipts || {}; const r = newMsg.receipts[e.participant] || {}; if (e.kind === 'ack_delivered') r.delivered_at = e.at; else { r.read_at = e.at; r.delivered_at = r.delivered_at || e.at } newMsg.receipts[e.participant] = r }
+          }
           else if (e.kind === 'poll_vote') {
             let names = []; try { names = JSON.parse(newMsg.body).options || [] } catch {}
             const byHash = {}; for (const n of names) byHash[crypto.createHash('sha256').update(n).digest('hex')] = n

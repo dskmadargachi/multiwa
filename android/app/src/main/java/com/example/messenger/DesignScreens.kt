@@ -321,10 +321,18 @@ fun ContactInfoScreen(
         } catch (e: CancellationException) { throw e } catch (e: Exception) { isBlocked = null }
     }
     val title = convTitle(number, name)
-    LaunchedEffect(number) {
+    var aboutError by remember(number) { mutableStateOf("") }
+    var aboutTick by remember(number) { mutableIntStateOf(0) }
+    LaunchedEffect(number, aboutTick) {
+        aboutLoaded = false; aboutError = ""
+        try {
+            val cached = withContext(Dispatchers.IO) { JSONObject(call(url, key, "GET", "/api/contact/about?account=$account&number=$number")) }
+            if (cached.optString("about").isNotBlank()) about = cached.optString("about")
+        } catch (_: Exception) {}
         try {
             val r = runCommand(url, key, account, "contact_about", JSONObject().put("number", number))
-            about = r.optString("about", "")
+            if (r.optString("error").isNotBlank()) aboutError = r.optString("error")
+            else about = r.optString("about", "")
             // Fresh picture fetch: a stale local file must not open as
             // "expired" when the thumbnail still shows.
             try {
@@ -332,7 +340,7 @@ fun ContactInfoScreen(
                 val mk = fr.optString("media_key", "")
                 if (mk.isNotEmpty()) avatarKey = mk
             } catch (e: CancellationException) { throw e } catch (e: Exception) { /* keep cached */ }
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* about unavailable */ }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { aboutError = "About could not load. Tap Refresh." }
         aboutLoaded = true
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -416,8 +424,9 @@ fun ContactInfoScreen(
                     Text("About", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
-                    Text(if (!aboutLoaded) "Loading…" else about.ifBlank { "About not available (hidden or could not load)" },
+                    Text(if (!aboutLoaded && about.isBlank()) "Loading…" else about.ifBlank { if (aboutError.isNotBlank()) aboutError else "About not available (hidden)" },
                         style = MaterialTheme.typography.bodyLarge)
+                    TextButton(onClick = { aboutTick++ }) { Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Refresh about") }
                     Spacer(Modifier.height(20.dp))
                     Row(Modifier.fillMaxWidth().clickable { showMediaGrid = true }
                         .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -138,7 +138,7 @@ function installNode18Polyfills(){
   log('MultiWA phone Node starting', process.version, 'data', DATA, 'tmp', TMP_DIR);
   const srv = await import('./local-server.mjs');
   await srv.startLocalServer(18765);
-  state = 'ready'; writeStatus(); log('local server ready 127.0.0.1:18765');
+  state = 'starting'; writeStatus(); log('local server ready 127.0.0.1:18765');
   for (let attempt = 1; ; attempt++) {
     try { await import('./relay.mjs'); break; }
     catch (e) {
@@ -147,5 +147,5 @@ function installNode18Polyfills(){
       await new Promise(r => setTimeout(r, 5000 * attempt));
     }
   }
-  log('relay started (multi-account)');
+  state = 'ready'; writeStatus(); log('relay started (multi-account)');
 })().catch(e=>{ state='error'; lastErr=String(e&&e.stack||e); log('fatal:',lastErr); writeStatus(); });

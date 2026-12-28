@@ -236,14 +236,21 @@ fun PinLockScreen(onUnlock: () -> Unit) {
         }
         nowMs = System.currentTimeMillis()
     }
+    val pinScope = androidx.compose.runtime.rememberCoroutineScope()
+    var verifying by remember { mutableStateOf(false) }
     fun tryUnlock(candidate: String) {
-        if (System.currentTimeMillis() < lockedUntil) return
+        if (verifying || System.currentTimeMillis() < lockedUntil) return
         // Known PIN length: verify once, at full length (PBKDF2 is slow
         // on purpose; do not run it for every partial entry).
         val knownLen = PinLock.pinLength(ctx)
         if (knownLen in 4..6 && candidate.length < knownLen) return
-        if (PinLock.verify(ctx, candidate)) { PinLock.recordRight(ctx, candidate); onUnlock() }
-        else {
+        verifying = true
+        pinScope.launch {
+            kotlinx.coroutines.delay(150) // 6th dot paints before slow PBKDF2
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { PinLock.verify(ctx, candidate) }
+            verifying = false
+            if (ok) { PinLock.recordRight(ctx, candidate); onUnlock() }
+            else {
             // Error as soon as the PIN is complete (stored length), or
             // at 6 digits for a legacy PIN whose length is unknown.
             val want = PinLock.pinLength(ctx)
@@ -253,6 +260,7 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                 error = if (lockedUntil > System.currentTimeMillis())
                     "Too many wrong PINs. Wait a little, then try again."
                 else "Wrong PIN. Try again."
+            }
             }
         }
     }
@@ -309,7 +317,7 @@ fun PinLockScreen(onUnlock: () -> Unit) {
                     },
                     onBackspace = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
                     keySize = keySize,
-                    enabled = waitSec == 0L
+                    enabled = waitSec == 0L && !verifying
                 )
             }
         }

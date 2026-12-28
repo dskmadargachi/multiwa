@@ -186,11 +186,11 @@ data class Msg(
     val replyText: String = "", val reaction: String = "", val myReaction: String = "",
     val edited: Boolean = false, val deleted: Boolean = false, val ptt: Boolean = false, val viewOnce: Boolean = false, val starred: Boolean = false,
     val sender: String = "", val senderName: String = "",
-    val pollVotes: String = "", val myPollVote: String = ""
+    val pollVotes: String = "", val myPollVote: String = "", val sentAt: Long = 0, val deliveredAt: Long = 0, val readAtReceipt: Long = 0, val receipts: String = ""
 )
 data class Conv(
     val number: String, val body: String, val dir: String, val mediaType: String, val ts: Long, val unread: Int,
-    val avatar: String = "", val name: String = "", val status: String = "", val pinned: Boolean = false, val archived: Boolean = false, val muted: Boolean = false
+    val avatar: String = "", val name: String = "", val status: String = "", val pinned: Boolean = false, val archived: Boolean = false, val muted: Boolean = false, val presence: String = "unknown", val disappearing: Int = 0
 )
 
 fun isGroup(number: String) = number.startsWith("g:")
@@ -222,12 +222,22 @@ fun chatListTime(ts: Long): String {
     }
 }
 
-fun lastSeenText(ts: Long): String {
-    val now = Calendar.getInstance(); val t = Calendar.getInstance().apply { timeInMillis = ts }
+fun lastSeenText(ts0: Long): String {
+    val ts = minOf(ts0, System.currentTimeMillis())
+    val tz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+    val now = Calendar.getInstance(tz); val t = Calendar.getInstance(tz).apply { timeInMillis = ts }
+    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply { timeZone = tz }
     val sameDay = now.get(Calendar.YEAR) == t.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == t.get(Calendar.DAY_OF_YEAR)
-    return if (sameDay) "last seen today at " + timeFmt.format(Date(ts))
-    else "last seen " + SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(ts))
+    val y = Calendar.getInstance(tz).apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val yesterday = y.get(Calendar.YEAR) == t.get(Calendar.YEAR) && y.get(Calendar.DAY_OF_YEAR) == t.get(Calendar.DAY_OF_YEAR)
+    return when {
+        sameDay -> "last seen today at " + fmt.format(Date(ts))
+        yesterday -> "last seen yesterday at " + fmt.format(Date(ts))
+        else -> "last seen " + SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).apply { timeZone = tz }.format(Date(ts))
+    }
 }
+fun istText(ts: Long): String = if (ts <= 0) "—" else
+    SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata") }.format(Date(ts))
 
 fun parseMsg(it: JSONObject) = Msg(
     it.optInt("id", 0), it.optString("direction", ""), it.optString("number", ""),
@@ -244,7 +254,9 @@ fun parseMsg(it: JSONObject) = Msg(
     if (it.isNull("sender")) "" else it.optString("sender", ""),
     if (it.isNull("sender_name")) "" else it.optString("sender_name", ""),
     if (it.isNull("poll_votes")) "" else it.optString("poll_votes", ""),
-    if (it.isNull("my_poll_vote")) "" else it.optString("my_poll_vote", "")
+    if (it.isNull("my_poll_vote")) "" else it.optString("my_poll_vote", ""),
+    it.optLong("sent_at",0), it.optLong("delivered_at",0), it.optLong("read_at_receipt",0),
+    if (it.isNull("receipts")) "" else it.optString("receipts","")
 )
 
 fun parseConv(it: JSONObject) = Conv(
@@ -255,7 +267,7 @@ fun parseConv(it: JSONObject) = Conv(
     if (it.isNull("name")) "" else it.optString("name", ""),
     if (it.isNull("status")) "" else it.optString("status", ""),
     it.optBoolean("pinned", false), it.optBoolean("archived", false),
-    it.optBoolean("muted", false)
+    it.optBoolean("muted", false), it.optString("presence","unknown"), it.optInt("disappearing",0)
 )
 
 // ---------- binary helpers (media) ----------
@@ -522,7 +534,7 @@ fun stateColor(state: String): Color {
     val dark = isSystemInDarkTheme()
     return when (state) {
         "online" -> Color(0xFF25D366)
-        "qr" -> if (dark) Color(0xFFE0A93A) else Color(0xFFB97A06)
+        "qr", "connecting", "waiting", "paused" -> if (dark) Color(0xFFE0A93A) else Color(0xFFB97A06)
         else -> MaterialTheme.colorScheme.error
     }
 }
@@ -632,6 +644,7 @@ fun Ticks(status: String) {
         }
         "failed" -> Icon(Icons.Filled.Warning, contentDescription = "Not sent", modifier = Modifier.size(14.dp),
             tint = MaterialTheme.colorScheme.error)
+        "pending" -> Text("Queued", style = MaterialTheme.typography.labelSmall, color = grey)
         else -> Text("Sending", style = MaterialTheme.typography.labelSmall, color = grey)
     }
 }
@@ -761,7 +774,7 @@ fun LinkifiedText(body: String, onOpenChat: (String) -> Unit, onLong: () -> Unit
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}, onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, chatTitle: String = "", gallery: List<Msg> = emptyList(), onForwardItem: (Msg) -> Unit = {}, onDeleteItem: (Msg) -> Unit = {}) {
+fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpenChat: (String) -> Unit = {}, onLong: () -> Unit = {}, onTap: () -> Unit = {}, onForward: () -> Unit = {}, onDeleteMsg: () -> Unit = {}, chatTitle: String = "", gallery: List<Msg> = emptyList(), onForwardItem: (Msg) -> Unit = {}, onDeleteItem: (Msg) -> Unit = {}) {
     val out = m.dir == "out"
     // WhatsApp draws a small "tail" on the top corner on the sender's side
     val shape = RoundedCornerShape(
@@ -773,7 +786,7 @@ fun Bubble(m: Msg, url: String, key: String, showSender: Boolean = false, onOpen
             color = if (out) outBubble() else inBubble(),
             shape = shape,
             shadowElevation = 1.dp,
-            modifier = Modifier.widthIn(max = 340.dp).combinedClickable(onClick = {}, onLongClick = onLong)
+            modifier = Modifier.widthIn(max = 340.dp).combinedClickable(onClick = { if (out) onTap() }, onLongClick = onLong)
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 if (showSender && !out) {
@@ -1287,9 +1300,14 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(c.number, c.avatar, url, key, size = 48.dp,
-            initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2),
-            onClick = onAvatar, onLongClick = onLong)
+        Box {
+            Avatar(c.number, c.avatar, url, key, size = 48.dp,
+                initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2),
+                onClick = onAvatar, onLongClick = onLong)
+            if (c.presence == "available" || c.presence == "composing" || c.presence == "recording")
+                Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface).padding(2.dp)) { StatusDot("online", 10.dp) }
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2396,6 +2414,10 @@ fun AccountManager(
                                                     fontWeight = FontWeight.SemiBold, maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                 Spacer(Modifier.width(8.dp))
+                                                Text(when (a.state) { "online" -> "Online"; "connecting" -> "Connecting"; "waiting" -> "Waiting to reconnect"; "qr" -> "Scan QR"; "paused" -> "Paused"; else -> "Offline" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = stateColor(a.state), fontWeight = FontWeight.SemiBold)
+                                                Spacer(Modifier.width(6.dp))
                                                 if (isActive) {
                                                     Surface(color = MaterialTheme.colorScheme.primaryContainer,
                                                         shape = RoundedCornerShape(6.dp)) {
@@ -2403,9 +2425,6 @@ fun AccountManager(
                                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                                                     }
-                                                } else if (a.state != "online") {
-                                                    Text("Offline", style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.error)
                                                 }
                                             }
                                             Text(
@@ -2456,7 +2475,7 @@ fun AccountManager(
                                         }
                                     }
                                     if (linkFor == a.id && a.state != "online") LinkSection(a, onPairing)
-                                    if (a.state != "online" && linkFor != a.id) {
+                                    if (!a.linked && a.state != "online" && a.state != "connecting" && a.state != "waiting" && linkFor != a.id) {
                                         TextButton(onClick = { linkFor = a.id }) {
                                             Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp)); Text("Link this account")
@@ -2630,6 +2649,17 @@ fun MessengerScreen() {
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recFile by remember { mutableStateOf<File?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    var blockedState by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(menuOpen, openNumber, sel) {
+        if (menuOpen && openNumber != null && !isGroup(openNumber!!)) {
+            blockedState = null
+            try { val r = withContext(Dispatchers.IO) { runCommand(url, key, sel, "blocklist", JSONObject()) }
+                val a = r.optJSONArray("numbers"); var found = false
+                if (a != null) for (i in 0 until a.length()) if (a.optString(i) == openNumber) found = true
+                blockedState = found
+            } catch (_: Exception) { blockedState = false }
+        }
+    }
     var number by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var accounts by remember { mutableStateOf(listOf<Acc>()) }
@@ -3130,7 +3160,7 @@ fun MessengerScreen() {
                     if (newChat) { openNumber = target.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }; newChat = false }
                 }
                 tick++
-                launch { snack.showSnackbar("Message queued") }
+                launch { snack.showSnackbar("Sending…") }
             } catch (e: Exception) {
                 error = e.message ?: "Could not send"
             }
@@ -3202,37 +3232,28 @@ fun MessengerScreen() {
                             } else {
                                 DropdownMenuItem(text = { Text("Contact info") }, onClick = { menuOpen = false; contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Block contact") }, onClick = {
+                                if (blockedState == null) DropdownMenuItem(text = { Text("Block / Unblock…") }, onClick = {}, enabled = false,
+                                    leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
+                                else DropdownMenuItem(text = { Text(if (blockedState == true) "Unblock contact" else "Block contact") }, onClick = {
                                     menuOpen = false
                                     val num = openNumber ?: return@DropdownMenuItem
-                                    val accId = sel
+                                    val accId = sel; val un = blockedState == true
                                     scope.launch {
-                                        try { runCommand(url, key, accId, "block", JSONObject().put("number", num)); snack.showSnackbar("+$num blocked") }
+                                        try { runCommand(url, key, accId, if (un) "unblock" else "block", JSONObject().put("number", num)); snack.showSnackbar(if (un) "+$num unblocked" else "+$num blocked") }
                                         catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { error = e.message ?: "Could not block" }
+                                        catch (e: Exception) { error = e.message ?: "Failed" }
                                     }
-                                }, leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
-                                DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
-                                    menuOpen = false
-                                    val num = openNumber ?: return@DropdownMenuItem
-                                    val accId = sel
-                                    scope.launch {
-                                        try { runCommand(url, key, accId, "unblock", JSONObject().put("number", num)); snack.showSnackbar("+$num unblocked") }
-                                        catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { error = e.message ?: "Could not unblock" }
-                                    }
-                                }, leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) })
+                                }, leadingIcon = { Icon(if (blockedState == true) Icons.Filled.Check else Icons.Filled.Block, contentDescription = null) })
                             }
-                            DropdownMenuItem(text = { Text("Pin / unpin chat") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curP = convs.find { it.number == num }?.pinned ?: false
+                            DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.pinned == true) "Unpin chat" else "Pin chat") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curP = convs.find { it.number == num }?.pinned ?: false
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Archive / unarchive") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curA = convs.find { it.number == num }?.archived ?: false
+                            DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.archived == true) "Unarchive chat" else "Archive chat") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curA = convs.find { it.number == num }?.archived ?: false
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
                             DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.muted == true) "Unmute notifications" else "Mute notifications") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curM = convs.find { it.number == num }?.muted ?: false
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("muted", !curM)) }; tick++; snack.showSnackbar(if (curM) "Notifications on" else "Muted - no notifications for this chat") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.VolumeOff, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Disappearing 24h") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
-                                val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", 86400)); snack.showSnackbar("Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
-                            DropdownMenuItem(text = { Text("Disappearing off") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
-                                val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", 0)); snack.showSnackbar("Disappearing off") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.TimerOff, contentDescription = null) })
+                            DropdownMenuItem(text = { Text(if ((convs.find { it.number == openNumber }?.disappearing ?: 0) > 0) "Disappearing messages: Off" else "Disappearing messages: 24 hours") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
+                                val secs = if ((convs.find { it.number == num }?.disappearing ?: 0) > 0) 0 else 86400
+                                val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", secs)); snack.showSnackbar(if (secs == 0) "Disappearing off" else "Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
                                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Log") }, onClick = { menuOpen = false; showLog = true },
@@ -3543,7 +3564,7 @@ fun MessengerScreen() {
                                     else Modifier)) {
                                 Bubble(r, url, key, showSender = isGroup(openNumber ?: ""),
                                     onOpenChat = { n -> openNumber = n; threadName = ""; threadAvatar = ""; presence = "unknown"; lastSeen = 0L; msgs = emptyList() },
-                                    onLong = { actionMsg = r },
+                                    onLong = { actionMsg = r }, onTap = { actionMsg = r },
                                     onForward = { forwardMsg = r },
                                     onDeleteMsg = { msgToDelete = r },
                                     chatTitle = convTitle(openNumber ?: "", threadName),
@@ -4065,6 +4086,20 @@ fun MessengerScreen() {
                                 Icon(Icons.Filled.Add, contentDescription = "More reactions")
                             }
                         }
+                    }
+                }
+                if (mine) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Message info", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Sent: " + istText(if (m.sentAt > 0) m.sentAt else if (m.status in listOf("sent","delivered","read")) m.ts else 0))
+                    Text("Delivered / Received: " + istText(m.deliveredAt))
+                    Text("Read / Seen: " + istText(m.readAtReceipt))
+                    if (m.receipts.isNotBlank()) {
+                        try { val arr = org.json.JSONArray(m.receipts)
+                            for (i in 0 until arr.length()) { val o = arr.getJSONObject(i)
+                                Text("+" + o.optString("participant") + " - delivered " + istText(o.optLong("delivered_at")) + ", read " + istText(o.optLong("read_at")),
+                                    style = MaterialTheme.typography.bodySmall) }
+                        } catch (_: Exception) {}
                     }
                 }
                 Spacer(Modifier.height(16.dp))

@@ -44,6 +44,32 @@ function acquireStartGate(id) {
   return startGateChain
 }
 const ipv4HttpAgent = new http.Agent({ family: 4, keepAlive: false })
+// v1.57 persisted reconnect circuit breaker: Honor kills reset in-memory
+// attempts, so backoff never survived. State file in DATA_DIR.
+const RECONNECT_FILE = `${process.env.DATA_DIR || '.'}/reconnect-state.json`
+let reconnectState = {}
+try { reconnectState = JSON.parse(fs.readFileSync(RECONNECT_FILE, 'utf8')) || {} } catch {}
+let reconnectSaveTimer = null
+function saveReconnectState() {
+  if (reconnectSaveTimer) return
+  reconnectSaveTimer = setTimeout(() => { reconnectSaveTimer = null
+    try { fs.writeFileSync(RECONNECT_FILE + '.tmp', JSON.stringify(reconnectState)); fs.renameSync(RECONNECT_FILE + '.tmp', RECONNECT_FILE) } catch {} }, 1000)
+}
+function loadReconnect(s, id) {
+  const r = reconnectState[String(id)] || {}
+  s.attempts = r.attempts || 0; s.consecutiveFail = r.consecutiveFail || 0
+  s.lastCloseCode = r.lastCloseCode; s.lastCloseAt = r.lastCloseAt || 0
+  s.breakerUntil = r.breakerUntil || 0; s.breakerLevel = r.breakerLevel || 0
+  s.shortLives = r.shortLives || 0; s.lastGroupSync = r.lastGroupSync || 0
+}
+function persistReconnect(s, id) {
+  reconnectState[String(id)] = { attempts: s.attempts || 0, consecutiveFail: s.consecutiveFail || 0,
+    lastCloseCode: s.lastCloseCode, lastCloseAt: s.lastCloseAt || 0, breakerUntil: s.breakerUntil || 0,
+    breakerLevel: s.breakerLevel || 0, shortLives: s.shortLives || 0, lastGroupSync: s.lastGroupSync || 0 }
+  saveReconnectState()
+}
+let heavyChain = Promise.resolve()
+function runHeavy(fn) { heavyChain = heavyChain.then(fn, fn); return heavyChain }
 
 // Baileys can throw async errors (e.g. 428 "Connection Closed") while a
 // socket is reconnecting. main.js already logs unhandled/uncaught once;
@@ -627,18 +653,18 @@ function reconnectDelay(s, code) {
   const jitter = (base) => Math.round(base * (0.75 + Math.random() * 0.5))
   if (s.manualRestart) { s.manualRestart = false; return 1000 }
   if (code === DisconnectReason.restartRequired && att < 2) return 800 // normal after QR scan
-  if (code === DisconnectReason.forbidden) return jitter(10 * 60 * 1000) // restricted: back right off
+  if (code === DisconnectReason.forbidden) return jitter(Math.min(60 * 60 * 1000, 30 * 60 * 1000 * 2 ** Math.min(att, 1))) // restricted: back right off
   // 440 conflict: another copy of this session is connected. Never wipe
   // auth for this, and back off harder each time instead of fighting it.
   if (code === DisconnectReason.connectionReplaced)
-    return jitter(Math.min(15 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(att, 3)))
+    return jitter(Math.min(30 * 60 * 1000, 2 * 60 * 1000 * 2 ** Math.min(att, 4)))
   // 428 = WhatsApp terminated the connection. Retrying in 5s again and
   // again is exactly the churn that earns restrictions; start at 15s
   // and grow to 5 minutes. Messages are not lost meanwhile: WhatsApp
   // re-delivers offline messages on the next connect.
-  if (code === 428) return jitter(Math.min(3 * 60 * 1000, 25000 * 2 ** att)) // v1.54: don't hammer after termination
-  if (code === 408) return jitter(Math.min(2 * 60 * 1000, 15000 * 2 ** att)) // simultaneous 408 = network/freeze, back off
-  return jitter(Math.min(2 * 60 * 1000, 3000 * 2 ** Math.min(att, 7)))
+  if (code === 428) return jitter(Math.min(15 * 60 * 1000, 45000 * 2 ** att)) // v1.54: don't hammer after termination
+  if (code === 408) return jitter(Math.min(10 * 60 * 1000, 20000 * 2 ** att)) // simultaneous 408 = network/freeze, back off
+  return jitter(Math.min(10 * 60 * 1000, 10000 * 2 ** Math.min(att, 6)))
 }
 let closeClusterAt = 0, closeClusterIdx = 0
 function scheduleReconnect(id, s, code, opts = {}) {
@@ -657,8 +683,11 @@ function scheduleReconnect(id, s, code, opts = {}) {
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
   let clusterExtra = 0
   if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 20000; else { closeClusterAt = now; closeClusterIdx = 0 } } // v1.55 spread 20s
-  const delay = reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 6000 + clusterExtra // v1.54 true stagger + simultaneous-close cluster spread
+  let delay = reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 6000 + clusterExtra
+  if (s.breakerUntil && s.breakerUntil > Date.now() && !opts.probe)
+    delay = Math.max(delay, s.breakerUntil - Date.now() + ((Number(id) * 13) % 5) * 15000)
   if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
+  s.status = 'waiting'; persistReconnect(s, id)
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
     `auto-reconnect in ${Math.round(delay / 1000)}s`
   console.log(`[${id}] reconnect in ${Math.round(delay / 1000)}s (attempt ${s.attempts})`)
@@ -677,7 +706,7 @@ async function startSession(id, name, opts = {}) {
     // first connect does NOT push updateLastSeenPrivacy('all') and undo a
     // hide choice made in WhatsApp itself / before a restore.
     s = { sock: null, status: 'connecting', qr: null, stopped: false, name, hideOnline: false, hideLastSeen: false, keepViewOnce: true, readReceipts: true, hideDoubleTick: false, error: '', attempts: 0, appliedHide: (() => { try { return fs.readFileSync(`${authDir(id)}/.applied-hide`,'utf8').trim() || '00' } catch { return '00' } })(), logoutCount: 0 }
-    sessions.set(id, s)
+    loadReconnect(s, id); sessions.set(id, s)
   }
   // Apply the owner's toggles BEFORE connecting, so a hide-online account
   // is never briefly shown online at startup.
@@ -904,13 +933,13 @@ async function startSession(id, name, opts = {}) {
         // contacts through contacts.upsert, handled above. At most once
         // per 6 hours per account (marker file survives restarts), never
         // on every reconnect flap.
-        try {
+        runHeavy(async () => { try {
           const marker = `${authDir(id)}/.contacts-resync-at`
           let last = 0; try { last = Number(fs.readFileSync(marker, 'utf8')) || 0 } catch {} // missing marker = never resynced, must run
           if (Date.now() - last > 6 * 3600 * 1000 && typeof sock.resyncAppState === 'function') {
             // Marker written ONLY after success: writing it first meant a
             // failed/interrupted resync blocked retry for 6 hours.
-            sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
+            await sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
               .then(() => { try { fs.writeFileSync(marker, String(Date.now())) } catch {}
                 console.log(`[${id}] contacts resync requested from WhatsApp`) })
               .catch((e) => logOnce('contacts-resync-' + id,
@@ -920,12 +949,13 @@ async function startSession(id, name, opts = {}) {
         // groupFetchAllParticipating is heavy: at most once per 30 minutes,
         // not on every reconnect flap.
         if (Date.now() - (s.lastGroupSync || 0) > 30 * 60 * 1000) {
-          s.lastGroupSync = Date.now()
-          syncGroups(id, sock).catch(() => {})
+          s.lastGroupSync = Date.now(); persistReconnect(s, id)
+          await syncGroups(id, sock).catch(() => {})
         }
         s.groupTimer && clearInterval(s.groupTimer)
-        s.groupTimer = setInterval(() => { s.lastGroupSync = Date.now(); syncGroups(id, sock).catch(() => {}) }, 30 * 60 * 1000)
-      }, 45000 + (Number(id) % 5) * 10000)
+        s.groupTimer = setInterval(() => { s.lastGroupSync = Date.now(); persistReconnect(s, id); syncGroups(id, sock).catch(() => {}) }, 30 * 60 * 1000)
+        })
+      }, 180000 + (Number(id) % 5) * 20000)
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
@@ -960,8 +990,17 @@ async function startSession(id, name, opts = {}) {
       // all accounts reconnected/died on the same ~90s cycle forever.
       // Only >10m stable resets; >3m earns one step back; a 1-2m flap
       // keeps its attempts so delay grows and the cycle breaks.
-      if (s.onlineSince && Date.now() - s.onlineSince > 10 * 60000) { s.attempts = 0; s.consecutive428 = 0 }
-      else if (s.onlineSince && Date.now() - s.onlineSince > 3 * 60000)
+      const livedMs = s.onlineSince ? Date.now() - s.onlineSince : 0
+      if (code === 408 || code === 428) s.consecutiveFail = (s.consecutiveFail || 0) + 1; else if (code !== undefined) s.consecutiveFail = 0
+      if (livedMs > 0 && livedMs < 120000) s.shortLives = (s.shortLives || 0) + 1; else if (livedMs >= 180000) s.shortLives = 0
+      if ((s.consecutiveFail || 0) >= 4 || (s.shortLives || 0) >= 3) {
+        s.breakerLevel = Math.min((s.breakerLevel || 0) + 1, 4)
+        const cool = Math.min(60 * 60000, 10 * 60000 * 2 ** (s.breakerLevel - 1))
+        s.breakerUntil = Date.now() + cool; s.consecutiveFail = 0; s.shortLives = 0
+        console.log(`[${id}] circuit breaker open ${Math.round(cool/60000)}m (repeated short-lived 408/428)`)
+      }
+      if (livedMs > 10 * 60000) { s.attempts = 0; s.consecutive428 = 0; s.breakerLevel = 0; s.breakerUntil = 0 }
+      else if (livedMs > 3 * 60000)
         s.attempts = Math.max(0, (s.attempts || 0) - 1)
       s.onlineSince = 0
       if (s.identityTrialTimer) { clearTimeout(s.identityTrialTimer); s.identityTrialTimer = null }
@@ -1047,6 +1086,15 @@ async function startSession(id, name, opts = {}) {
     }
   })
 
+  sock.ev.on('message-receipt.update', (updates) => {
+    if (s.paused || s.stopped) return
+    for (const u of updates || []) {
+      if (!u.key?.id) continue
+      const participant = (u.participant || '').split('@')[0].split(':')[0] || undefined
+      if (u.receipt?.readTimestamp) relayQueued('/api/relay/ack', { account: Number(id), wa_id: u.key.id, status: 'read', participant })
+      else if (u.receipt?.receiptTimestamp) relayQueued('/api/relay/ack', { account: Number(id), wa_id: u.key.id, status: 'delivered', participant })
+    }
+  })
   // online / typing of people we are watching
   sock.ev.on('presence.update', async ({ id: jid, presences }) => {
     if (s.sock !== sock || s.generation !== gen) return
@@ -1056,6 +1104,7 @@ async function startSession(id, name, opts = {}) {
     // misattributed online state. Report every entry with its own JID.
     for (const [pj, p] of Object.entries(presences || {})) {
       if (!p?.lastKnownPresence) continue
+      if (pj.endsWith('@lid') && !lidToPn.has(pj)) { pnOf(sock, pj).catch(() => {}); continue }
       const number = await pnOf(sock, pj.includes('@') ? pj : jid)
       if (!number || number.length < 10) continue
       relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
@@ -1173,8 +1222,9 @@ async function startSession(id, name, opts = {}) {
       const number = from.endsWith('@g.us') ? 'g:' + from.split('@')[0] : await pnOf(sock, from)
       if (!number) continue
       const kind = c.isVideo ? 'Video' : 'Voice'
+      console.log(`[${id}] incoming ${kind.toLowerCase()} call from ${number} - answer on official WhatsApp/other phone (MultiWA cannot answer calls)`)
       relayQueued('/api/relay/incoming', { account: Number(id), number,
-        body: `Incoming ${kind.toLowerCase()} call`, media_type: 'call', wa_id: c.id || '' })
+        body: `Incoming ${kind.toLowerCase()} call - answer on official WhatsApp/other phone`, media_type: 'call', wa_id: c.id || '' })
     }
   })
 
@@ -1652,6 +1702,13 @@ async function doCommand(c) {
       if (!code) throw new Error('WhatsApp did not give an invite link (are you an admin?)')
       return { link: 'https://chat.whatsapp.com/' + code }
     }
+    case 'contacts_resync': {
+      if (typeof sock.resyncAppState !== 'function') throw new Error('Contacts resync not available')
+      await sock.resyncAppState(['critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
+      try { fs.writeFileSync(`${authDir(id)}/.contacts-resync-at`, String(Date.now())) } catch {}
+      console.log(`[${id}] contacts full resync requested (manual refresh)`)
+      return { ok: true }
+    }
     case 'blocklist': {
       const list = await sock.fetchBlocklist()
       const numbers = []
@@ -1735,7 +1792,8 @@ async function doCommand(c) {
         const st = await sock.fetchStatus(toJid(p.number))
         about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
         if (typeof about !== 'string') about = ''
-      } catch { /* about text not available */ }
+      } catch (e) { return { about: '', error: 'About could not load: ' + (e.message || e) } }
+      relay('/api/relay/about', { account: Number(id), number: p.number, about }).catch(() => {})
       return { about }
     }
     case 'profile_name': await sock.updateProfileName(String(p.name || '').trim().slice(0, 25)); return {}
@@ -1763,7 +1821,7 @@ async function doAction(a) {
   const s = sessions.get(String(a.account_id))
   if (!s || s.status !== 'online') throw new Error('account offline')
   if (a.kind === 'read') {
-    if (s.readReceipts === false) return // toggle OFF: no blue ticks
+    if (s.readReceipts === false || s.hideDoubleTick) return // no blue ticks
     const jid0 = toJid(a.number)
     const keys = JSON.parse(a.text || '[]').map((k) => {
       const key = { remoteJid: jid0, fromMe: false, id: k.wa_id }
@@ -1946,7 +2004,7 @@ while (true) {
         s.status = 'connecting'; s.connectingSince = Date.now()
         try { old?.end(undefined) } catch {}
         try { s.agent?.destroy() } catch {} s.agent = null
-        s.attempts = 0; s.forceDelay = 1000 + (idx++) * 8000
+        s.forceDelay = 15000 + (idx++) * 20000; s.onlineSince = 0
         scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
       }
     }
@@ -1967,7 +2025,7 @@ while (true) {
             s.lastForegroundForceAt = Date.now()
             // v1.55: app-open must not bypass 408/428 backoff or reset
             // attempts (Log: app opened 3s after 408, reconnect churn).
-            const floor = s.lastCloseCode === 428 ? 30000 : s.lastCloseCode === 408 ? 15000 : 0
+            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, (s.breakerUntil || 0) - Date.now())
             const waited = Date.now() - (s.lastCloseAt || 0)
             s.forceDelay = Math.max((idx++) * 7000, floor - waited, 1)
             console.log(`[${id}] app opened - reconnecting now`)
@@ -2000,7 +2058,7 @@ while (true) {
             // the 428/408 backoff entirely - Log showed reconnect in 1s
             // right after a termination. Respect the last close code:
             // after 428/408 wait at least 30s/15s from that close.
-            const floor = s.lastCloseCode === 428 ? 30000 : s.lastCloseCode === 408 ? 15000 : 0
+            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, (s.breakerUntil || 0) - Date.now())
             const waited = Date.now() - (s.lastCloseAt || 0)
             if (floor && waited < floor) {
               s.forceDelay = floor - waited
@@ -2168,16 +2226,17 @@ while (true) {
     // the current presence, which keeps "online" fresh and honest).
     // Subscribing never changes OUR visibility: hide-online / hide-last-
     // seen privacy is applied separately and stays exactly as set.
-    let subBudget = 2 // v1.55: 6/4s = 90 subscribes/min flood; 2/cycle is enough for header+contacts
+    let subBudget = 4
     const watchSorted = [...(watch || [])].sort((a, b) =>
+      ((b.priority || 1) - (a.priority || 1)) ||
       (subscribed.get(a.account_id + ':' + a.number) || 0) -
       (subscribed.get(b.account_id + ':' + b.number) || 0))
     for (const w of watchSorted) {
       if (subBudget <= 0) break
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
-      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < 300000) continue // v1.55 resubscribe 5m
-      subBudget--; const kk=k; s.sock.presenceSubscribe(toJid(w.number)).then(()=>subscribed.set(kk,Date.now())).catch(() => {})
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < ((w.priority||1) >= 2 ? 60000 : 300000)) continue // v1.55 resubscribe 5m
+      subBudget--; const kk=k; subscribed.set(kk,Date.now()); s.sock.presenceSubscribe(toJid(w.number)).catch(() => { subscribed.set(kk, Date.now() - 240000) })
     }
 
     refreshAvatars().catch((e) => logOnce('avatar-error', 'avatar error: ' + e.message, 300000))

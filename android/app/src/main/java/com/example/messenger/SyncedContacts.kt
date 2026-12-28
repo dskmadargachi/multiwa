@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Refresh
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -129,7 +131,9 @@ fun SelectContactScreen(
     var filter by remember { mutableStateOf("") }
     var showNumber by remember { mutableStateOf(false) }
     var numberText by remember { mutableStateOf("") }
-    LaunchedEffect(sel) {
+    var refreshTick by remember(sel) { mutableIntStateOf(0) }
+    var refreshing by remember(sel) { mutableStateOf(false) }
+    LaunchedEffect(sel, refreshTick) {
         contacts = try { fetchSyncedContacts(url, key, sel) }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { emptyList() }
@@ -267,6 +271,20 @@ fun SelectContactScreen(
                 }
             }
             SearchPill(filter, { filter = it })
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (contacts == null) "Loading contacts…" else "${list.size} contacts (WhatsApp synced)", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                androidx.compose.material3.OutlinedButton(enabled = !refreshing, onClick = {
+                    refreshing = true
+                    dlScope.launch {
+                        try { runCommand(url, key, sel, "contacts_resync", JSONObject()) } catch (_: Exception) {}
+                        kotlinx.coroutines.delay(4000); refreshTick++; refreshing = false
+                    }
+                }, shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp)); Text(if (refreshing) "Syncing…" else "Refresh contacts", maxLines = 1, softWrap = false)
+                }
+            }
             Text("Online contacts come first with a green dot. If your own last-seen/online is hidden, WhatsApp may not show other people's online status.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
