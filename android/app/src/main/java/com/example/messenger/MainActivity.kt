@@ -70,6 +70,12 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.horizontalScroll
@@ -2382,6 +2388,7 @@ fun AccountManager(
                             }
                         }
                         items(accounts, key = { it.id }) { a ->
+                            Box(Modifier.animateItem()) {
                             val isActive = a.id == selected
                             Surface(
                                 color = if (isActive) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
@@ -2476,6 +2483,7 @@ fun AccountManager(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -2644,6 +2652,11 @@ fun MessengerScreen() {
     var text by remember { mutableStateOf("") }
     var accounts by remember { mutableStateOf(listOf<Acc>()) }
     var sel by remember { mutableIntStateOf(prefs.getInt("sel", 0)) }
+    var swipeDir by remember { mutableIntStateOf(1) }
+    val slideX = remember { Animatable(0f) }
+    LaunchedEffect(sel) {
+        if (slideX.value != 0f) slideX.animateTo(0f, tween(220))
+    }
     var blockedState by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(menuOpen, openNumber, sel) {
         if (menuOpen && openNumber != null && !isGroup(openNumber!!)) {
@@ -3330,7 +3343,7 @@ fun MessengerScreen() {
                     )
                     NavigationBarItem(
                         selected = tab == 1, onClick = { tab = 1 },
-                        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status") },
+                        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status", modifier = Modifier.graphicsLayer { val sc = if (tab == 1) 1.12f else 1f; scaleX = sc; scaleY = sc }) },
                         label = { Text("Status", maxLines = 1, softWrap = false) },
                         colors = NavigationBarItemDefaults.colors(
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
@@ -3467,7 +3480,7 @@ fun MessengerScreen() {
                         }
                     }
                 } else if (!inThread) {
-                    Column(Modifier.fillMaxSize().pointerInput(accounts, sel, tab) {
+                    Column(Modifier.fillMaxSize().offset { IntOffset((slideX.value * swipeDir).toInt(), 0) }.pointerInput(accounts, sel, tab) {
                         // Home swipe: left = next saved profile, right =
                         // previous, wrapping around. Horizontal-only
                         // detector, so vertical chat scroll is untouched
@@ -3480,6 +3493,8 @@ fun MessengerScreen() {
                                 if (tab == 0 && accounts.size > 1 && kotlin.math.abs(total) > 110f) {
                                     val idx = accounts.indexOfFirst { it.id == sel }.coerceAtLeast(0)
                                     val next = accounts[(idx + if (total < 0) 1 else -1 + accounts.size) % accounts.size]
+                                    swipeDir = if (total < 0) 1 else -1
+                                    scope.launch { slideX.snapTo(70f) }
                                     resetForAccountSwitch()
                                     sel = next.id; prefs.edit().putInt("sel", next.id).apply()
                                 }
@@ -3495,7 +3510,7 @@ fun MessengerScreen() {
                                 verticalAlignment = Alignment.CenterVertically) {
                                 accounts.forEach { a ->
                                     Box(Modifier.padding(horizontal = 3.dp)
-                                        .size(width = if (a.id == sel) 18.dp else 7.dp, height = 7.dp)
+                                        .size(width = animateDpAsState(if (a.id == sel) 18.dp else 7.dp, tween(200), label = "dot").value, height = 7.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (a.id == sel) WaGreen else MaterialTheme.colorScheme.outlineVariant))
                                 }
@@ -3537,6 +3552,7 @@ fun MessengerScreen() {
                         } else {
                             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
                                 items(shownConvs, key = { it.number }) { c ->
+                                    Box(Modifier.animateItem()) {
                                     ConvRow(c, url, key, onLong = { chatOptionsFor = c },
                                         onAvatar = { if (isGroup(c.number)) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; msgs = emptyList(); showGroupInfo = true }
                                             else contactInfoTarget = Triple(c.number, c.name, c.avatar) }) { query = ""; openNumber = c.number; threadAvatar = c.avatar; threadName = c.name; presence = "unknown"; lastSeen = 0L; msgs = emptyList() }
@@ -3544,6 +3560,7 @@ fun MessengerScreen() {
                                         color = MaterialTheme.colorScheme.outlineVariant,
                                         modifier = Modifier.padding(start = 82.dp, end = 16.dp)
                                     )
+                                    }
                                 }
                             }
                         }

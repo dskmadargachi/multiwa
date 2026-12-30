@@ -150,9 +150,13 @@ fun UnreadBadge(count: Int) {
 
 @Composable
 fun GreenFab(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f,
+        androidx.compose.animation.core.tween(120), label = "fabPress")
     FloatingActionButton(
-        onClick = onClick, containerColor = WaGreen, contentColor = Color(0xFF002109),
-        shape = RoundedCornerShape(16.dp), modifier = modifier.size(56.dp)
+        onClick = onClick, interactionSource = interaction, containerColor = WaGreen, contentColor = Color(0xFF002109),
+        shape = RoundedCornerShape(16.dp), modifier = modifier.size(56.dp).graphicsLayer { scaleX = scale; scaleY = scale }
     ) { Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp)) }
 }
 
