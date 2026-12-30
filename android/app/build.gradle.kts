@@ -86,4 +86,4 @@ val pruneNodeZip by tasks.registering {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(pruneNodeZip) }
+// tasks.named("preBuild") { dependsOn(pruneNodeZip) } // diagnostic off
