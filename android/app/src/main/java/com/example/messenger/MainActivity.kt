@@ -69,6 +69,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.horizontalScroll
@@ -3466,8 +3467,44 @@ fun MessengerScreen() {
                         }
                     }
                 } else if (!inThread) {
-                    Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().pointerInput(accounts, sel, tab) {
+                        // Home swipe: left = next saved profile, right =
+                        // previous, wrapping around. Horizontal-only
+                        // detector, so vertical chat scroll is untouched
+                        // and there are no chat-row swipe actions to clash.
+                        var total = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { total = 0f },
+                            onHorizontalDrag = { change, drag -> total += drag; if (kotlin.math.abs(total) > 24f) change.consume() },
+                            onDragEnd = {
+                                if (tab == 0 && accounts.size > 1 && kotlin.math.abs(total) > 110f) {
+                                    val idx = accounts.indexOfFirst { it.id == sel }.coerceAtLeast(0)
+                                    val next = accounts[(idx + if (total < 0) 1 else -1 + accounts.size) % accounts.size]
+                                    resetForAccountSwitch()
+                                    sel = next.id; prefs.edit().putInt("sel", next.id).apply()
+                                }
+                                total = 0f
+                            },
+                            onDragCancel = { total = 0f }
+                        )
+                    }) {
                         SearchPill(query, { query = it })
+                        if (tab == 0 && accounts.size > 1) {
+                            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                accounts.forEach { a ->
+                                    Box(Modifier.padding(horizontal = 3.dp)
+                                        .size(width = if (a.id == sel) 18.dp else 7.dp, height = 7.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (a.id == sel) WaGreen else MaterialTheme.colorScheme.outlineVariant))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(cur?.name ?: "", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                         if (archivedCount > 0 || archivedOpen) {
                             Row(Modifier.fillMaxWidth().clickable { archivedOpen = !archivedOpen }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
