@@ -759,7 +759,8 @@ fun LinkifiedText(body: String, onOpenChat: (String) -> Unit, onLong: () -> Unit
     Text(
         text = annotated,
         style = MaterialTheme.typography.bodyLarge.copy(color = textColor ?: MaterialTheme.colorScheme.onSurface,
-            fontSize = fontSize ?: MaterialTheme.typography.bodyLarge.fontSize, textAlign = textAlign),
+            fontSize = fontSize ?: MaterialTheme.typography.bodyLarge.fontSize,
+            textAlign = textAlign ?: androidx.compose.ui.text.style.TextAlign.Unspecified),
         onTextLayout = { layout = it },
         modifier = Modifier.pointerInput(annotated) {
             detectTapGestures(
