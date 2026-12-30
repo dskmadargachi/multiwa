@@ -23,8 +23,8 @@ android {
     // manifest components and WorkManager. arm64-only already above.
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -66,7 +66,7 @@ val pruneNodeZip by tasks.registering {
         val zipFile = file("src/main/assets/nodejs-project.zip")
         if (zipFile.isFile) {
             val tmp = file("src/main/assets/nodejs-project.pruned.zip")
-            val skip = Regex("(^|/)(test|tests|__tests__|example|examples|docs)/|\\.(md|map|d\\.ts|tsbuildinfo)$")
+            val skip = Regex("(^|/)(test|tests|__tests__|example|examples|docs)/|\\.(md|map|tsbuildinfo)")
             var kept = 0; var dropped = 0
             java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zin ->
                 java.util.zip.ZipOutputStream(tmp.outputStream().buffered()).use { zout ->
@@ -86,4 +86,4 @@ val pruneNodeZip by tasks.registering {
         }
     }
 }
-// tasks.named("preBuild") { dependsOn(pruneNodeZip) } // diagnostic off
+tasks.named("preBuild") { dependsOn(pruneNodeZip) }
