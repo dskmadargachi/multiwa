@@ -1300,7 +1300,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                 initials = if (c.name.isNotBlank()) initialsOf(c.name) else if (isGroup(c.number)) "G" else c.number.takeLast(2),
                 onClick = onAvatar, onLongClick = onLong)
             if (c.presence == "available" || c.presence == "composing" || c.presence == "recording")
-                Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape)
+                Box(Modifier.align(Alignment.BottomEnd).size(12.dp).clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surface).padding(2.dp)) { StatusDot("online", 10.dp) }
         }
         Spacer(Modifier.width(14.dp))
@@ -2343,25 +2343,27 @@ fun AccountManager(
                 Column(Modifier.fillMaxSize()) {
                     DesignHeader("MultiWA", subtitle = "${accounts.size} accounts on this phone",
                         accountName = cur?.name ?: "", onAccount = onClose, forumIcon = true)
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Linked accounts", style = MaterialTheme.typography.headlineMedium)
+                            Text("Linked accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text("Tap an account to switch chats, status, and contacts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Button(onClick = { adding = true; newName = ""; addedName = ""; addedId = null; addError = "" },
+                            modifier = Modifier.height(38.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = WaGreen, contentColor = Color(0xFF002109))) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp)); Text("Add", maxLines = 1, softWrap = false)
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
-                    LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 96.dp)) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)) {
                         if (accounts.isEmpty()) {
                             item {
                                 Column {
@@ -2382,30 +2384,30 @@ fun AccountManager(
                             val isActive = a.id == selected
                             Surface(
                                 color = if (isActive) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(if (isActive) 2.dp else 1.dp,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(if (isActive) 1.5.dp else 1.dp,
                                     if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(12.dp)) {
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                     Row(Modifier.fillMaxWidth().clickable { onSelect(a.id) },
                                         verticalAlignment = Alignment.CenterVertically) {
                                         Box {
                                             val (bg, fg) = avatarColors(a.name + a.id)
-                                            Box(Modifier.size(48.dp).clip(CircleShape).background(bg),
+                                            Box(Modifier.size(42.dp).clip(CircleShape).background(bg),
                                                 contentAlignment = Alignment.Center) {
                                                 Text(initialsOf(a.name), fontWeight = FontWeight.Bold,
-                                                    color = fg, fontSize = 17.sp)
+                                                    color = fg, fontSize = 15.sp)
                                             }
                                             Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape)
                                                 .background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
-                                                StatusDot(a.state, 10.dp)
+                                                StatusDot(a.state, 8.dp)
                                             }
                                         }
-                                        Spacer(Modifier.width(12.dp))
+                                        Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(a.name, style = MaterialTheme.typography.bodyLarge,
+                                                Text(a.name, style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.SemiBold, maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                 Spacer(Modifier.width(8.dp))
@@ -2432,25 +2434,19 @@ fun AccountManager(
                                                         else -> "Offline - starting…"
                                                     }
                                                 },
-                                                fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+                                                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                        UnreadBadge(a.unread)
-                                        IconButton(onClick = { renaming = a; renameText = a.name }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "Rename ${a.name}",
-                                                modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        IconButton(onClick = { confirmDelete = a }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "Delete ${a.name}",
-                                                modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
+                                        if (a.unread > 0) { Spacer(Modifier.width(6.dp)); UnreadBadge(a.unread) }
                                         Box {
-                                            IconButton(onClick = { menuFor = a.id }) {
+                                            IconButton(onClick = { menuFor = a.id }, modifier = Modifier.size(40.dp)) {
                                                 Icon(Icons.Filled.MoreVert, contentDescription = "Account options",
                                                     modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             DropdownMenu(expanded = menuFor == a.id, onDismissRequest = { menuFor = null }) {
+                                                DropdownMenuItem(text = { Text("Rename") }, onClick = { menuFor = null; renaming = a; renameText = a.name },
+                                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) })
                                                 if (a.state != "online") DropdownMenuItem(
                                                     text = { Text(if (linkFor == a.id) "Hide link" else "Link account") },
                                                     onClick = { menuFor = null; linkFor = if (linkFor == a.id) null else a.id },
@@ -2463,6 +2459,8 @@ fun AccountManager(
                                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) })
                                                 DropdownMenuItem(text = { Text("Log out and re-link") }, onClick = { menuFor = null; confirmLogout = a },
                                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) })
+                                                DropdownMenuItem(text = { Text("Delete account") }, onClick = { menuFor = null; confirmDelete = a },
+                                                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) })
                                                 DropdownMenuItem(text = { Text("Check for update (v" + currentVersion(ctx).second + ")") },
                                                     onClick = { menuFor = null; showUpdate = true },
                                                     leadingIcon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) })
@@ -2481,9 +2479,6 @@ fun AccountManager(
                         }
                     }
                 }
-                GreenFab(Icons.Filled.PersonAdd, "Add account",
-                    onClick = { adding = true; newName = ""; addedName = ""; addedId = null; addError = "" },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).navigationBarsPadding())
             }
         }
     }
@@ -3262,11 +3257,11 @@ fun MessengerScreen() {
                 // Chats / Status header (design): title + account pill + more_vert
                 Row(
                     Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
-                        .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                        .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(if (tab == 1) "Status" else "MultiWA", color = topBarTitle(),
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     AccountPill(cur?.name ?: "Account") { showAccounts = true }
                     Box {

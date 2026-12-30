@@ -87,7 +87,7 @@ fun DesignHeader(
 ) {
     Row(
         Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
-            .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
@@ -103,7 +103,7 @@ fun DesignHeader(
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = topBarTitle(), style = MaterialTheme.typography.headlineLarge,
+            Text(title, color = topBarTitle(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) Text(subtitle, color = topBarText().copy(alpha = 0.85f),
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -131,7 +131,7 @@ fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String = "
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
             focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
         ),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
     )
 }
 
