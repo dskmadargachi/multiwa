@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -130,6 +132,7 @@ fun SelectContactScreen(
     var contacts by remember(sel) { mutableStateOf<List<SyncedContact>?>(null) }
     var filter by remember { mutableStateOf("") }
     var showNumber by remember { mutableStateOf(false) }
+    var onlineOnly by remember { mutableStateOf(false) }
     var numberText by remember { mutableStateOf("") }
     var refreshTick by remember(sel) { mutableIntStateOf(0) }
     var refreshing by remember(sel) { mutableStateOf(false) }
@@ -170,8 +173,10 @@ fun SelectContactScreen(
     }.sortedWith(compareBy<SyncedContact> {
         if (it.presence == "available" || it.presence == "composing" || it.presence == "recording") 0 else 1
     }.thenBy { it.name.lowercase() })
+    val onlineCount = list.count { it.presence == "available" || it.presence == "composing" || it.presence == "recording" }
     val shown = list.filter {
-        filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) || it.number.contains(filter.trim())
+        (!onlineOnly || it.presence == "available" || it.presence == "composing" || it.presence == "recording") &&
+        (filter.isBlank() || it.name.contains(filter.trim(), ignoreCase = true) || it.number.contains(filter.trim()))
     }
     androidx.compose.material3.Surface(
         color = MaterialTheme.colorScheme.background,
@@ -225,10 +230,12 @@ fun SelectContactScreen(
                                 accountName.ifBlank { "account" }.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".vcf") }
                             catch (e: Exception) { }
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Download VCF", maxLines = 1, softWrap = false)
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Download VCF", maxLines = 1, softWrap = false, fontSize = 12.5.sp)
                     }
                     androidx.compose.material3.OutlinedButton(
                         onClick = {
@@ -237,10 +244,12 @@ fun SelectContactScreen(
                                 accountName.ifBlank { "account" }.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".csv") }
                             catch (e: Exception) { }
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Download CSV", maxLines = 1, softWrap = false)
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Download CSV", maxLines = 1, softWrap = false, fontSize = 12.5.sp)
                     }
                     androidx.compose.material3.OutlinedButton(
                         onClick = {
@@ -263,10 +272,12 @@ fun SelectContactScreen(
                                     "Could not share contacts", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
-                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share", maxLines = 1, softWrap = false)
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share", maxLines = 1, softWrap = false, fontSize = 12.5.sp)
                     }
                 }
             }
@@ -318,6 +329,9 @@ fun SelectContactScreen(
                         }
                     }
                     ActionRow(Icons.Filled.GroupAdd, "New group") { onNewGroup() }
+                    ActionRow(Icons.Filled.Chat, "Online list",
+                        if (onlineOnly) "Showing online only — tap to show all"
+                        else "$onlineCount online now") { onlineOnly = !onlineOnly }
                     ActionRow(Icons.Filled.Campaign, "New broadcast") { onBroadcast() }
                     ActionRow(Icons.Filled.Dialpad, "Message a number",
                         "Start chat without saving contact") { showNumber = !showNumber }
@@ -350,7 +364,7 @@ fun SelectContactScreen(
                             }
                         }
                     }
-                    Text("Contacts on WhatsApp", style = MaterialTheme.typography.labelLarge,
+                    Text(if (onlineOnly) "Online now" else "Contacts on WhatsApp", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     if (contacts == null) {

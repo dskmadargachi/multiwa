@@ -1341,6 +1341,11 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                     fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
                 )
+                if (c.presence == "available" || c.presence == "composing" || c.presence == "recording") {
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (c.presence == "composing") "typing…" else if (c.presence == "recording") "recording…" else "online",
+                        color = WaGreen, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
                 if (c.muted) {
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.Filled.VolumeOff, contentDescription = "Muted", modifier = Modifier.size(15.dp),

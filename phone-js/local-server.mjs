@@ -189,6 +189,18 @@ function presenceView(acc, num, nowMs) {
   }
   return { state: 'unknown', last_seen: null }
 }
+
+function watchPresence(acc, nums, priority = 1) {
+  let changed = false
+  for (const num of nums) {
+    if (!num || num.startsWith('g:') || num === 'status') continue
+    const w = db.presence_watch.find((x) => x.account_id === acc && x.number === num)
+    if (w) { if ((w.priority || 1) < priority) { w.priority = priority; changed = true }
+      if (w.until - Date.now() < 90000) { w.until = Date.now() + 180000; changed = true } }
+    else { db.presence_watch.push({ account_id: acc, number: num, until: Date.now() + 180000, priority }); changed = true }
+  }
+  if (changed) save()
+}
 const SPECIAL = { location: 'Location', contact: 'Contact', poll: 'Poll' }
 const COMMANDS = ['pairing_code', 'check_number', 'group_create', 'group_info', 'group_add', 'group_remove', 'group_promote', 'group_demote', 'group_rename', 'group_leave', 'group_invite', 'block', 'unblock', 'profile_get', 'profile_name', 'profile_status', 'profile_picture', 'community_create', 'channel_create', 'channel_follow', 'disappearing', 'contact_about', 'avatar_fetch', 'media_refetch', 'blocklist', 'community_list', 'channel_follow_invite', 'group_picture', 'privacy_get']
 const DEFAULT_CC = process.env.DEFAULT_CC || '91'
@@ -437,6 +449,9 @@ async function handle(req, res, url, raw) {
       last_seen: m.number.startsWith('g:') ? null : presenceView(acc, m.number, Date.now()).last_seen,
       disappearing: ix.meta.get(acc + ':' + m.number)?.disappearing || 0,
     }))
+    // v1.62: chat list itself watches presence (it never did, so online
+    // dots stayed unknown until a chat/contacts screen was opened).
+    watchPresence(acc, convs.slice(0, 60).map((c) => c.number), 1)
     return json({ conversations: convs })
   }
   if (req.method === 'GET' && p === '/api/thread') {
@@ -621,6 +636,7 @@ async function handle(req, res, url, raw) {
       })
       .sort((a, b) => (a.name ? 0 : 1) - (b.name ? 0 : 1) ||
         String(a.name || a.number).localeCompare(String(b.name || b.number)))
+    watchPresence(acc, contacts.slice(0, 400).map((c) => c.number), 1)
     return json({ contacts })
   }
   if (req.method === 'GET' && p === '/api/statuses') {
@@ -1141,6 +1157,11 @@ async function handle(req, res, url, raw) {
       if (m.number !== 'status' && !m.number.startsWith('g:') && m.number) seen.set(m.account_id + ':' + m.number, { account_id: m.account_id, number: m.number })
       if (m.number === 'status' && m.sender) seen.set(m.account_id + ':' + m.sender, { account_id: m.account_id, number: m.sender })
     }
+    // v1.62 ROOT CAUSE: contacts/chat names were never in the todo, so
+    // contact profile photos were never fetched at all.
+    for (const c of db.contacts) if (c.number) seen.set(c.account_id + ':' + c.number, { account_id: c.account_id, number: c.number })
+    for (const c of db.chat_meta) if (c.number && !c.number.startsWith('g:') && c.number !== 'status')
+      seen.set(c.account_id + ':' + c.number, { account_id: c.account_id, number: c.number })
     const todo = [...seen.values()].filter((x) => accById(x.account_id)).filter((x) => {
       const a = db.avatars.find((v) => v.account_id === x.account_id && v.number === x.number)
       // No photo yet: retry hourly, not after 3 days (one failed fetch
@@ -1148,7 +1169,7 @@ async function handle(req, res, url, raw) {
       return !a || (a.media_key && !mediaExists(a.media_key)) ||
         (!a.media_key && a.checked_at < now - 3600 * 1000) ||
         a.checked_at < now - 3 * 24 * 3600 * 1000
-    }).slice(0, 12)
+    }).slice(0, 24)
     return json({ todo })
   }
   if (req.method === 'POST' && p === '/api/relay/avatar') {

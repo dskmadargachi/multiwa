@@ -1107,8 +1107,11 @@ async function startSession(id, name, opts = {}) {
     // misattributed online state. Report every entry with its own JID.
     for (const [pj, p] of Object.entries(presences || {})) {
       if (!p?.lastKnownPresence) continue
-      if (pj.endsWith('@lid') && !lidToPn.has(pj)) { pnOf(sock, pj).catch(() => {}); continue }
-      const number = await pnOf(sock, pj.includes('@') ? pj : jid)
+      // v1.62 ROOT CAUSE: LID presences were dropped while the mapping
+      // was fetched in background; the event never came again. Await it.
+      let number = await pnOf(sock, pj.includes('@') ? pj : jid)
+      if ((!number || number.length < 10) && jid.includes('@s.whatsapp.net'))
+        number = jid.split('@')[0].split(':')[0]
       if (!number || number.length < 10) continue
       relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
     }
@@ -1522,9 +1525,12 @@ async function startSession(id, name, opts = {}) {
 // fallback (privacy may hide the full one), download retried. WhatsApp
 // picture URLs expire, so never store the URL - download the bytes now.
 async function fetchAvatar(sock, number) {
-  for (const kind of ['image', 'preview']) {
+  const jids = [toJid(number)]
+  try { const lid = await sock.signalRepository?.lidMapping?.getLIDForPN?.(toJid(number))
+    if (lid && !jids.includes(lid)) jids.push(lid) } catch { /* no LID mapping */ }
+  for (const jid of jids) for (const kind of ['image', 'preview']) {
     let url = null
-    try { url = await sock.profilePictureUrl(toJid(number), kind) } catch { /* hidden/none */ }
+    try { url = await sock.profilePictureUrl(jid, kind) } catch { /* hidden/none */ }
     if (!url) continue
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -1539,23 +1545,26 @@ async function fetchAvatar(sock, number) {
 
 let avatarBusy = false, avatarLastRun = 0
 async function refreshAvatars(force = false) {
-  if (avatarBusy || Date.now() - avatarLastRun < (force ? 60000 : 300000)) return // v1.55 throttle; v1.61 force on connect (60s floor)
+  if (avatarBusy || Date.now() - avatarLastRun < (force ? 30000 : 120000)) return // v1.55 throttle; v1.61 force on connect (60s floor)
   avatarBusy = true; avatarLastRun = Date.now()
   try { await refreshAvatarsInner() } finally { avatarBusy = false }
 }
 async function refreshAvatarsInner() {
   const { todo } = await relay('/api/relay/avatar-todo')
+  let ok = 0, none = 0, skipped = 0
   for (const t of todo || []) {
     const s = sessions.get(String(t.account_id))
-    if (!s || s.status !== 'online') continue
+    if (!s || s.status !== 'online') { skipped++; continue }
     const mediaKey = await fetchAvatar(s.sock, t.number).catch(() => null)
+    if (mediaKey) ok++; else none++
     let about = ''
     try { const st = await s.sock.fetchStatus(toJid(t.number))
       about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
       if (typeof about !== 'string') about = '' } catch { /* about hidden */ }
     await relayQueued('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about })
-    await sleep(1200)
+    await sleep(600)
   }
+  if ((todo || []).length) console.log(`[relay] profile photos: ${ok} fetched, ${none} none/hidden, ${skipped} skipped (account offline) of ${(todo || []).length}`)
 }
 
 async function stopSession(id) {
@@ -2229,7 +2238,7 @@ while (true) {
     // the current presence, which keeps "online" fresh and honest).
     // Subscribing never changes OUR visibility: hide-online / hide-last-
     // seen privacy is applied separately and stays exactly as set.
-    let subBudget = 4
+    let subBudget = 12
     const watchSorted = [...(watch || [])].sort((a, b) =>
       ((b.priority || 1) - (a.priority || 1)) ||
       (subscribed.get(a.account_id + ':' + a.number) || 0) -
@@ -2238,7 +2247,7 @@ while (true) {
       if (subBudget <= 0) break
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
-      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < ((w.priority||1) >= 2 ? 60000 : 300000)) continue // v1.55 resubscribe 5m
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < ((w.priority||1) >= 2 ? 60000 : 120000)) continue // v1.55 resubscribe 5m
       subBudget--; const kk=k; subscribed.set(kk,Date.now()); s.sock.presenceSubscribe(toJid(w.number)).catch(() => { subscribed.set(kk, Date.now() - 240000) })
     }
 
