@@ -133,8 +133,17 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                 items = List(arr.length()) { parseStatus(arr.getJSONObject(it)) }
                     // v1.58: never show the same status twice, and never
                     // show placeholder/false rows as a status.
-                    .filter { it.state != "deleted" && it.body != "Message could not be loaded yet (waiting for WhatsApp to re-send it)" }
-                    .distinctBy { listOf(it.mine, it.sender, it.ts, it.body, it.mediaKey).joinToString("|") }
+                    .filter { it.state != "deleted" && it.body != "Message could not be loaded yet (waiting for WhatsApp to re-send it)" &&
+                        (it.body.isNotBlank() || it.mediaKey.isNotBlank()) }
+                    // v1.59: local post + WhatsApp echo seconds later are
+                    // ONE status even when ids/media keys differ; the
+                    // echo with empty media was the black second status.
+                    .fold(mutableListOf<StatusItem>()) { kept, it ->
+                        if (kept.none { k -> k.body == it.body && k.mediaType == it.mediaType &&
+                            kotlin.math.abs(k.ts - it.ts) < 180000 &&
+                            (k.mine == it.mine || k.mine || it.mine) }) kept.add(it)
+                        kept
+                    }
                 error = ""
             } catch (e: CancellationException) {
                 throw e
@@ -319,15 +328,16 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
     var groupIndex by remember { mutableIntStateOf(startGroup.coerceIn(0, (groups.size - 1).coerceAtLeast(0))) }
     val list = groups[groupIndex.coerceIn(0, groups.size - 1)]
     var index by remember { mutableIntStateOf(0) }
+    var playSession by remember { mutableIntStateOf(0) }
     val item = list[index.coerceIn(0, list.size - 1)]
     // Next/prev cross contact boundaries (owner order): finishing one
     // contact's statuses flows into the next contact, swipe included.
-    fun next() {
+    fun next() { playSession++
         if (index < list.size - 1) index++
         else if (groupIndex < groups.size - 1) { groupIndex++; index = 0 }
         else onClose()
     }
-    fun prev() {
+    fun prev() { playSession++
         if (index > 0) index--
         else if (groupIndex > 0) {
             val target = groupIndex - 1
@@ -341,7 +351,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
     // Photos/text stay 5s; video moves on when it ends. Auto-advance
     // pauses while a reply is being typed so the text is not lost.
     var replyDraft by remember(item.sender) { mutableStateOf("") }
-    var contentReady by remember(item.id) { mutableStateOf(item.mediaKey.isEmpty()) }
+    var contentReady by remember(item.id, playSession) { mutableStateOf(item.mediaKey.isEmpty()) }
     val viewerCtx = LocalContext.current
     LaunchedEffect(item.id) {
         if (!item.mine && account != 0) {
@@ -355,7 +365,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
     // Keyed by item.id: crossing to the next contact at the same index
     // must start a fresh timer. Starts only once content is on screen,
     // pauses while replying or while media is loading/failed.
-    LaunchedEffect(item.id, replyDraft.isBlank(), contentReady) {
+    LaunchedEffect(item.id, playSession, replyDraft.isBlank(), contentReady) {
         if (item.mediaType != "video" && replyDraft.isBlank() && contentReady) {
             delay(5000)
             next()
@@ -379,8 +389,13 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
                 )
             }) {
             val currentItemId by rememberUpdatedState(item.id)
-            StatusContent(item, url, key, onDone = { next() },
-                onReady = { id -> if (id == currentItemId) contentReady = true })
+            // key(playSession): back/replay creates a FRESH player and
+            // timer instead of reusing the finished VideoView (which
+            // stayed black/paused at the end).
+            androidx.compose.runtime.key(item.id, playSession) {
+                StatusContent(item, url, key, onDone = { next() },
+                    onReady = { id -> if (id == currentItemId) contentReady = true })
+            }
 
             val none = remember { MutableInteractionSource() }
             Row(Modifier.fillMaxSize()) {

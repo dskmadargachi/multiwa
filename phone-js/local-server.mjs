@@ -593,13 +593,22 @@ async function handle(req, res, url, raw) {
     const old = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && m.created_at < now - 24 * 3600 * 1000)
     old.forEach((m) => delMedia(m.media_key))
     if (old.length) { const ids = new Set(old.map((m) => m.id)); db.messages = db.messages.filter((m) => !ids.has(m.id)); save() }
-    const seenStatus = new Set()
+    const keptStatus = []
     const rows = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && !m.deleted &&
-      m.body !== 'Message could not be loaded yet (waiting for WhatsApp to re-send it)')
+      m.body !== 'Message could not be loaded yet (waiting for WhatsApp to re-send it)' &&
+      // v1.59: never show an empty/black placeholder status - a status
+      // needs text or media that actually exists on this phone.
+      ((m.body || '').trim() || (m.media_key && mediaExists(m.media_key))))
       .sort((a, b) => a.id - b.id)
-      .filter((m) => { // v1.58: one status once (echo/retry duplicates)
-        const k = m.wa_id ? 'w:' + m.wa_id : [m.direction, m.sender || '', m.created_at, m.body || '', m.media_key || ''].join('|')
-        if (seenStatus.has(k)) return false; seenStatus.add(k); return true })
+      .filter((m) => { // one status once: local post + WhatsApp echo 3-4s
+        // later have different ids/wa_id/media_key, so also dedupe by
+        // content within a short window (same body + media type).
+        const dup = keptStatus.some((k) =>
+          (m.wa_id && k.wa_id === m.wa_id) ||
+          ((k.body || '') === (m.body || '') && (k.media_type || null) === (m.media_type || null) &&
+           Math.abs(k.created_at - m.created_at) < 180000 &&
+           (k.direction === m.direction || k.direction === 'out' || m.direction === 'out')))
+        if (dup) return false; keptStatus.push(m); return true })
       .map((m) => ({ ...pubMsg(m),
         name: displayName(acc, m.sender),
         avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.sender)?.media_key || null }))
