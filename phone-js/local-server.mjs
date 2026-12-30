@@ -53,6 +53,7 @@ try {
   }
 } catch {}
 let saveTimer = null, lastBak = 0, lastSaveWrite = 0
+let _idx = null, _idxStamp = '' // v1.60 db indexes
 // v1.44: db writes are async and coalesced. The old save()/saveNow()
 // JSON-stringified + writeFileSync + copyFileSync the WHOLE db on the
 // single Node event loop that also runs the WhatsApp keepalive and
@@ -86,6 +87,7 @@ async function writeDb() {
   finally { saveWriting = false }
 }
 function save() {
+  _idx = null // v1.60 index invalidate on any mutation
   clearTimeout(saveTimer)
   const wait = Math.max(150, lastSaveWrite + 4000 - Date.now()) // v1.55 full-DB stringify max 1/4s
   saveTimer = setTimeout(() => { writeDb() }, wait)
@@ -241,12 +243,40 @@ const mediaExists = (k) => { const f = mediaPath(k); return !!f && fs.existsSync
 const MSG_FIELDS = ['id', 'account_id', 'direction', 'number', 'body', 'status', 'error', 'created_at', 'media_key', 'media_type', 'media_name', 'media_mime', 'reply_text', 'reaction', 'my_reaction', 'edited', 'deleted', 'ptt', 'view_once', 'starred', 'sender', 'sender_name', 'poll_votes', 'my_poll_vote', 'read_at', 'sent_at', 'delivered_at', 'read_at_receipt', 'receipts']
 const pubMsg = (m) => { const o = {}; for (const f of MSG_FIELDS) o[f] = m[f] ?? null; return o }
 const accById = (id) => db.accounts.find((a) => a.id === Number(id))
+// v1.60 database indexes (in-memory, rebuilt lazily, no data migration):
+// byId / byAccount+number (thread+status) / unread per account+chat /
+// contacts+chat_meta+avatars by account+number. save() invalidates, and
+// a length stamp catches pushes that have not saved yet. Queries that
+// scanned every message on every 3s poll now hit these maps.
+function indexes() {
+  const stamp = db.messages.length + ':' + (db.messages[db.messages.length - 1]?.id || 0) + ':' +
+    db.contacts.length + ':' + db.chat_meta.length + ':' + db.avatars.length
+  if (_idx && stamp === _idxStamp) return _idx
+  const byId = new Map(), byThread = new Map(), unreadAcc = new Map(), unreadChat = new Map()
+  for (const m of db.messages) {
+    byId.set(m.id, m)
+    const k = m.account_id + ':' + m.number
+    const arr = byThread.get(k); if (arr) arr.push(m); else byThread.set(k, [m])
+    if (m.direction === 'in' && !m.read_at) {
+      if (m.number !== 'status') unreadAcc.set(m.account_id, (unreadAcc.get(m.account_id) || 0) + 1)
+      unreadChat.set(k, (unreadChat.get(k) || 0) + 1)
+    }
+  }
+  const byAccNum = (rows) => { const mp = new Map(); for (const r of rows) mp.set(r.account_id + ':' + r.number, r); return mp }
+  _idx = { byId, byThread, unreadAcc, unreadChat,
+    contacts: byAccNum(db.contacts), meta: byAccNum(db.chat_meta), avatars: byAccNum(db.avatars) }
+  _idxStamp = stamp
+  return _idx
+}
+const msgById = (id) => indexes().byId.get(Number(id))
+const threadMsgs = (acc, num) => indexes().byThread.get(acc + ':' + num) || []
+
 // Baileys synced contacts (from the primary phone via WhatsApp itself:
 // messaging-history.set / contacts.upsert / contacts.update). No phone
 // address-book permission anywhere. Name priority for display:
 // saved contact name > push/notify name > chat_meta (push/group) > number.
 if (!Array.isArray(db.contacts)) db.contacts = []
-const contactOf = (acc, num) => db.contacts.find((c) => c.account_id === acc && c.number === num)
+const contactOf = (acc, num) => indexes().contacts.get(acc + ':' + num)
 // Merge one contact without ever wiping a saved name with an empty one.
 // Returns true when something changed. Used by relay sync, server-backup
 // restore and local-file restore alike.
@@ -268,7 +298,7 @@ const displayName = (acc, num) => {
   const c = contactOf(acc, num)
   if (c?.saved_name) return c.saved_name
   if (c?.notify_name) return c.notify_name
-  return db.chat_meta.find((x) => x.account_id === acc && x.number === num)?.name || null
+  return indexes().meta.get(acc + ':' + num)?.name || null
 }
 
 async function handle(req, res, url, raw) {
@@ -306,7 +336,7 @@ async function handle(req, res, url, raw) {
       const meId = localCreds(a)?.me?.id || a.last_me_id || ''
       return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', linked: localLinked(a),
         number: String(meId).split('@')[0].split(':')[0].replace(/\D/g, ''),
-        unread: db.messages.filter((m) => m.account_id === a.id && m.direction === 'in' && !m.read_at && m.number !== 'status').length,
+        unread: indexes().unreadAcc.get(a.id) || 0,
         hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online,
         read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick,
         keep_deleted: a.keep_deleted !== false, keep_view_once: a.keep_view_once !== false, privacy_error: a.privacy_error || '' }
@@ -378,27 +408,31 @@ async function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/conversations') {
     const acc = Number(url.searchParams.get('account')) || 0
     if (!acc) return json({ error: 'account required' }, 400)
+    const ix = indexes()
     const latest = new Map()
-    for (const m of db.messages) {
-      if (m.account_id !== acc || m.number === 'status') continue
-      const cur = latest.get(m.number)
-      if (!cur || m.created_at > cur.created_at || (m.created_at === cur.created_at && m.id > cur.id)) latest.set(m.number, m)
+    for (const [k, arr] of ix.byThread) {
+      if (!k.startsWith(acc + ':')) continue
+      const num = k.slice(String(acc).length + 1)
+      if (num === 'status') continue
+      for (const m of arr) {
+        const cur = latest.get(num)
+        if (!cur || m.created_at > cur.created_at || (m.created_at === cur.created_at && m.id > cur.id)) latest.set(num, m)
+      }
     }
     const unreadBy = new Map()
-    for (const u of db.messages)
-      if (u.account_id === acc && u.direction === 'in' && !u.read_at) unreadBy.set(u.number, (unreadBy.get(u.number) || 0) + 1)
+    for (const [k, n] of ix.unreadChat) if (k.startsWith(acc + ':')) unreadBy.set(k.slice(String(acc).length + 1), n)
     const convs = [...latest.values()].sort((a, b) => b.id - a.id).map((m) => ({
       number: m.number, body: m.body, direction: m.direction, media_type: m.media_type, ts: m.created_at,
       unread: unreadBy.get(m.number) || 0,
-      pinned: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.pinned,
-      archived: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.archived,
-      muted: !!db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.muted,
-      avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.number)?.media_key || null,
+      pinned: !!ix.meta.get(acc + ':' + m.number)?.pinned,
+      archived: !!ix.meta.get(acc + ':' + m.number)?.archived,
+      muted: !!ix.meta.get(acc + ':' + m.number)?.muted,
+      avatar: ix.avatars.get(acc + ':' + m.number)?.media_key || null,
       name: displayName(acc, m.number),
       sender: m.sender ?? null, sender_name: m.sender_name ?? null, status: m.status,
       presence: m.number.startsWith('g:') ? 'unknown' : presenceView(acc, m.number, Date.now()).state,
       last_seen: m.number.startsWith('g:') ? null : presenceView(acc, m.number, Date.now()).last_seen,
-      disappearing: db.chat_meta.find((c) => c.account_id === acc && c.number === m.number)?.disappearing || 0,
+      disappearing: ix.meta.get(acc + ':' + m.number)?.disappearing || 0,
     }))
     return json({ conversations: convs })
   }
@@ -408,15 +442,14 @@ async function handle(req, res, url, raw) {
     const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 300)
     const beforeId = Number(url.searchParams.get('before_id')) || 0
     if (!acc || !num) return json({ error: 'account and number required' }, 400)
-    const all = db.messages.filter((m) => m.account_id === acc && m.number === num)
-      .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+    const all = threadMsgs(acc, num).slice().sort((a, b) => b.created_at - a.created_at || b.id - a.id)
     const older = beforeId ? all.filter((m) => {
       const anchor = all.find((x) => x.id === beforeId)
       return anchor ? (m.created_at < anchor.created_at || (m.created_at === anchor.created_at && m.id < anchor.id)) : m.id < beforeId
     }) : all
     const rows = older.slice(0, limit)
     return json({ messages: rows.map(pubMsg), total: all.length, has_more: older.length > rows.length,
-      avatar: db.avatars.find((a) => a.account_id === acc && a.number === num)?.media_key || null,
+      avatar: indexes().avatars.get(acc + ':' + num)?.media_key || null,
       name: displayName(acc, num) })
   }
   if (req.method === 'GET' && (p === '/api/search' || p === '/api/starred')) {
@@ -432,7 +465,7 @@ async function handle(req, res, url, raw) {
     const acc = Number(url.searchParams.get('account')) || 0
     const num = norm(url.searchParams.get('number'))
     if (!acc || !num) return json({ error: 'account and number required' }, 400)
-    const rows = db.messages.filter((m) => m.account_id === acc && m.number === num && m.media_key)
+    const rows = threadMsgs(acc, num).filter((m) => m.media_key)
       .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
     return json({ count: rows.length, messages: rows.slice(0, 200).map(pubMsg) })
   }
@@ -440,7 +473,7 @@ async function handle(req, res, url, raw) {
     const num = norm(body.number)
     if (!num || !Number(body.account)) return json({ error: 'account and number required' }, 400)
     const acc = accById(body.account)
-    const unread = db.messages.filter((m) => m.account_id === Number(body.account) && m.number === num && m.direction === 'in' && !m.read_at)
+    const unread = threadMsgs(Number(body.account), num).filter((m) => m.direction === 'in' && !m.read_at)
     if (!unread.length) return json({ ok: true })
     for (const m of unread) { m.read_at = now; m.updated_at = now }
     // blue ticks only if this account's read-receipts toggle is ON;
@@ -466,7 +499,7 @@ async function handle(req, res, url, raw) {
     save(); return json({ ok: true, deleted: files.length })
   }
   if (req.method === 'POST' && p === '/api/messages/react') {
-    const m = db.messages.find((x) => x.id === Number(body.id))
+    const m = msgById(body.id)
     if (!m) return json({ error: 'message not found' }, 404)
     const emoji = String(body.emoji || '').slice(0, 8)
     const undo = { my_reaction: m.my_reaction ?? null }
@@ -475,7 +508,7 @@ async function handle(req, res, url, raw) {
     save(); return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/messages/edit') {
-    const m = db.messages.find((x) => x.id === Number(body.id))
+    const m = msgById(body.id)
     const text = String(body.text || '').trim()
     if (!m || m.direction !== 'out') return json({ error: 'only your own messages can be edited' }, 400)
     if (['pending', 'sending', 'failed'].includes(m.status)) return json({ error: 'message is not sent yet' }, 400)
@@ -491,7 +524,7 @@ async function handle(req, res, url, raw) {
     // time or status limit. WhatsApp's server may still refuse very old
     // messages; then action-done restores the message with the reason
     // (undo snapshot below) instead of faking success.
-    const m = db.messages.find((x) => x.id === Number(body.id))
+    const m = msgById(body.id)
     if (!m || m.direction !== 'out') return json({ error: 'only your own messages can be deleted for everyone' }, 400)
     if (m.deleted) return json({ ok: true, already: true })
     if (!m.wa_id) {
@@ -512,7 +545,7 @@ async function handle(req, res, url, raw) {
   if (req.method === 'POST' && p === '/api/messages/delete') {
     const id = Number(body.id)
     if (!id) return json({ error: 'id required' }, 400)
-    const m = db.messages.find((x) => x.id === id)
+    const m = msgById(id)
     if (m) addTombstone(m)
     if (m?.media_key) delMedia(m.media_key)
     db.messages = db.messages.filter((x) => x.id !== id); save()
@@ -590,11 +623,11 @@ async function handle(req, res, url, raw) {
   if (req.method === 'GET' && p === '/api/statuses') {
     const acc = Number(url.searchParams.get('account')) || 0
     if (!acc) return json({ error: 'account required' }, 400)
-    const old = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && m.created_at < now - 24 * 3600 * 1000)
+    const old = threadMsgs(acc, 'status').filter((m) => m.created_at < now - 24 * 3600 * 1000)
     old.forEach((m) => delMedia(m.media_key))
     if (old.length) { const ids = new Set(old.map((m) => m.id)); db.messages = db.messages.filter((m) => !ids.has(m.id)); save() }
     const keptStatus = []
-    const rows = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && !m.deleted &&
+    const rows = threadMsgs(acc, 'status').filter((m) => !m.deleted &&
       m.body !== 'Message could not be loaded yet (waiting for WhatsApp to re-send it)' &&
       // v1.59: never show an empty/black placeholder status - a status
       // needs text or media that actually exists on this phone.
@@ -611,7 +644,7 @@ async function handle(req, res, url, raw) {
         if (dup) return false; keptStatus.push(m); return true })
       .map((m) => ({ ...pubMsg(m),
         name: displayName(acc, m.sender),
-        avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.sender)?.media_key || null }))
+        avatar: indexes().avatars.get(acc + ':' + m.sender)?.media_key || null }))
     return json({ statuses: rows })
   }
   if (req.method === 'POST' && p === '/api/status/post') {
@@ -740,11 +773,11 @@ async function handle(req, res, url, raw) {
   }
 
   if (req.method === 'POST' && p === '/api/messages/star') {
-    const m = db.messages.find((x) => x.id === Number(body.id)); if (!m) return json({ error: 'not found' }, 404)
+    const m = msgById(body.id); if (!m) return json({ error: 'not found' }, 404)
     m.starred = m.starred ? 0 : 1; m.updated_at = now; save(); return json({ ok: true, starred: !!m.starred })
   }
   if (req.method === 'POST' && p === '/api/messages/poll-vote') {
-    const m = db.messages.find((x) => x.id === Number(body.id))
+    const m = msgById(body.id)
     if (!m || m.media_type !== 'poll') return json({ error: 'poll not found' }, 404)
     const options = (Array.isArray(body.options) ? body.options : []).map((o) => String(o).slice(0, 80)).slice(0, 12)
     const undo = { my_poll_vote: m.my_poll_vote ?? null, poll_votes_me: m.poll_votes?.me ?? null }
@@ -754,7 +787,7 @@ async function handle(req, res, url, raw) {
     save(); return json({ ok: true })
   }
   if (req.method === 'POST' && p === '/api/messages/forward') {
-    const m = db.messages.find((x) => x.id === Number(body.id)); const n = norm(body.number)
+    const m = msgById(body.id); const n = norm(body.number)
     if (!m || !n || n === 'status' || (n.startsWith('g:') ? n.length < 8 || n.length > 40 : n.length < 10 || n.length > 15))
       return json({ error: 'message and a valid number/group required' }, 400)
     if (m.deleted || (!m.body && !m.media_key) || (m.media_type && !m.media_key && !m.body))

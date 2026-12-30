@@ -158,8 +158,8 @@ fun GreenFab(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Strin
         androidx.compose.animation.core.tween(120), label = "fabPress")
     FloatingActionButton(
         onClick = onClick, interactionSource = interaction, containerColor = WaGreen, contentColor = Color(0xFF002109),
-        shape = RoundedCornerShape(16.dp), modifier = modifier.size(56.dp).graphicsLayer { scaleX = scale; scaleY = scale }
-    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(26.dp)) }
+        shape = RoundedCornerShape(20.dp), modifier = modifier.size(60.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(28.dp)) }
 }
 
 // ---------------------------------------------------------------- Privacy

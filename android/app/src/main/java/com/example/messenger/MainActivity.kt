@@ -178,6 +178,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.LottieConstants
+import com.airbnb.lottie.compose.rememberLottieComposition
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -361,8 +365,35 @@ fun uploadBytes(base: String, key: String, name: String, mime: String, data: Byt
     return JSONObject(text).getString("key")
 }
 
-private val imageCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+// v1.60 image cache: memory LruCache sized to heap + 64MB disk cache
+// (avatars/media thumbs survive restart, oldest trimmed first).
+private val imageCache = object : LruCache<String, Bitmap>(
+    (Runtime.getRuntime().maxMemory() / 8).toInt().coerceIn(16 * 1024 * 1024, 48 * 1024 * 1024)) {
     override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+}
+private fun diskCacheFile(ctx: Context, key: String): File {
+    val dir = File(ctx.cacheDir, "imgcache").apply { mkdirs() }
+    val name = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    return File(dir, name + ".jpg")
+}
+fun diskCacheGet(ctx: Context, key: String, maxSide: Int): Bitmap? = try {
+    val f = diskCacheFile(ctx, key)
+    if (f.isFile && f.length() > 0) { f.setLastModified(System.currentTimeMillis()); decodeScaled(f.readBytes(), maxSide) } else null
+} catch (e: Exception) { null }
+fun diskCachePut(ctx: Context, key: String, bmp: Bitmap) {
+    try {
+        val f = diskCacheFile(ctx, key)
+        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+        val dir = f.parentFile ?: return
+        var total = dir.listFiles()?.sumOf { it.length() } ?: 0L
+        if (total > 64L * 1024 * 1024) {
+            dir.listFiles()?.sortedBy { it.lastModified() }?.forEach {
+                if (total <= 48L * 1024 * 1024) return@forEach
+                total -= it.length(); it.delete()
+            }
+        }
+    } catch (e: Exception) { }
 }
 
 fun decodeScaled(bytes: ByteArray, maxSide: Int = 900): Bitmap? {
@@ -687,13 +718,17 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
         modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            Modifier.size(88.dp).clip(CircleShape)
+        // v1.60: Lottie empty animation + professional icon badge.
+        Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
+            val composition by rememberLottieComposition(LottieCompositionSpec.Asset("lottie/empty-chat.json"))
+            LottieAnimation(composition, iterations = LottieConstants.IterateForever,
+                modifier = Modifier.size(132.dp))
+            Box(Modifier.align(Alignment.BottomEnd).size(38.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.secondaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(42.dp),
-                tint = MaterialTheme.colorScheme.primary)
+                contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary)
+            }
         }
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -966,7 +1001,9 @@ fun MediaView(m: Msg, url: String, key: String, chatTitle: String = "", onForwar
             if (key.isNotBlank() && bmp == null) {
                 failed = false
                 try {
-                    val b = withContext(Dispatchers.IO) { decodeScaled(fetch()) }
+                    val b = withContext(Dispatchers.IO) {
+                        diskCacheGet(ctx, mediaKey, 900) ?: decodeScaled(fetch())?.also { diskCachePut(ctx, mediaKey, it) }
+                    }
                     if (b != null) { imageCache.put(mediaKey, b); bmp = b } else failed = true
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { failed = true }
             }
@@ -1232,6 +1269,7 @@ fun Composer(
 @Composable
 fun Avatar(number: String, avatarKey: String, url: String, key: String, size: androidx.compose.ui.unit.Dp = 44.dp, initials: String = number.takeLast(2),
     onClick: (() -> Unit)? = null, openFullOnTap: Boolean = false, onLongClick: (() -> Unit)? = null) {
+    val ctx = LocalContext.current
     // WhatsApp rule (Rajesh): avatar tap opens the profile page, never the
     // big picture directly. Only the profile page's own picture
     // (openFullOnTap) opens the full photo. No onClick = row handles tap.
@@ -1239,7 +1277,10 @@ fun Avatar(number: String, avatarKey: String, url: String, key: String, size: an
     LaunchedEffect(avatarKey, key) {
         if (avatarKey.isNotEmpty() && key.isNotBlank() && bmp == null) {
             try {
-                val b = withContext(Dispatchers.IO) { decodeScaled(callBytes(url, key, "/api/media/" + avatarKey), 160) }
+                val b = withContext(Dispatchers.IO) {
+                    diskCacheGet(ctx, "av:" + avatarKey, 160)
+                        ?: decodeScaled(callBytes(url, key, "/api/media/" + avatarKey), 160)?.also { diskCachePut(ctx, "av:" + avatarKey, it) }
+                }
                 if (b != null) { imageCache.put("av:" + avatarKey, b); bmp = b }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { /* keep initials */ }
         }
@@ -3006,7 +3047,7 @@ fun MessengerScreen() {
             } catch (e: Exception) {
                 error = e.message ?: "Sync failed"
             }
-            delay(3000)
+            delay(if (pollNum == null) 4000 else 2500) // v1.60 less polling/redraw
         }
     }
 
@@ -3326,7 +3367,7 @@ fun MessengerScreen() {
                 // No fixed height: 64dp clipped icon+label once the system
                 // navigation inset was added inside the bar (owner screenshot
                 // 2026-12-21). NavigationBar sizes itself + insets.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).clip(RoundedCornerShape(28.dp))) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
