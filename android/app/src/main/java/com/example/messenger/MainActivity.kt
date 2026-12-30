@@ -528,9 +528,9 @@ fun AppTheme(content: @Composable () -> Unit) {
         colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
         typography = typo,
         shapes = Shapes(
-            extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(8.dp),
-            medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
-            extraLarge = RoundedCornerShape(24.dp)
+            extraSmall = RoundedCornerShape(10.dp), small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(24.dp),
+            extraLarge = RoundedCornerShape(28.dp)
         ),
         content = content
     )

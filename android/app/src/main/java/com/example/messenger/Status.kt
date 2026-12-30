@@ -239,7 +239,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                 }
             }
             items(recent, key = { "r" + it.first().sender + "|" + it.first().title }) { list ->
-                StatusRow(list, url, key, viewed = false, onProfile = onProfile) { openStatus(list) }
+                Box(Modifier.animateItem()) { StatusRow(list, url, key, viewed = false, onProfile = onProfile) { openStatus(list) } }
             }
             if (viewed.isNotEmpty()) {
                 item {
@@ -248,7 +248,7 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
                 items(viewed, key = { "v" + it.first().sender + "|" + it.first().title }) { list ->
-                    StatusRow(list, url, key, viewed = true, onProfile = onProfile) { openStatus(list) }
+                    Box(Modifier.animateItem()) { StatusRow(list, url, key, viewed = true, onProfile = onProfile) { openStatus(list) } }
                 }
             }
         }
