@@ -9,3 +9,14 @@
 -keep class androidx.work.impl.WorkDatabase { *; }
 -dontwarn org.jetbrains.annotations.**
 -dontwarn com.airbnb.lottie.**
+-keep class com.airbnb.lottie.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class androidx.profileinstaller.** { *; }
+-dontwarn com.google.errorprone.**
+-dontwarn org.checkerframework.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn kotlin.**
+-dontwarn androidx.compose.**
