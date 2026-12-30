@@ -113,6 +113,7 @@ private fun parseStatus(j: JSONObject): StatusItem {
 
 @Composable
 fun StatusScreen(url: String, key: String, account: Int, accountName: String = "",
+    accountAvatar: String = "", accountNumber: String = "",
     active: Boolean = true,
     onProfile: (number: String, name: String, avatar: String) -> Unit = { _, _, _ -> }) {
     val scope = rememberCoroutineScope()
@@ -195,17 +196,9 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box {
-                        Box(
-                            Modifier.size(56.dp).clip(CircleShape)
-                                .background(
-                                    if (mine.isEmpty()) MaterialTheme.colorScheme.secondaryContainer
-                                    else MaterialTheme.colorScheme.primaryContainer
-                                )
-                                .border(2.dp, if (mine.isEmpty()) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(initialsOf(accountName.ifBlank { "My status" }),
-                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 18.sp)
+                        Box(Modifier.border(2.5.dp, if (mine.isEmpty()) MaterialTheme.colorScheme.outlineVariant else WaGreen, CircleShape).padding(3.dp)) {
+                            Avatar(accountNumber.ifBlank { accountName }, accountAvatar, url, key, size = 50.dp,
+                                initials = initialsOf(accountName.ifBlank { "My status" }))
                         }
                         Box(
                             Modifier.align(Alignment.BottomEnd).size(22.dp).clip(CircleShape)
@@ -591,14 +584,19 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
 
 @Composable
 fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit, onClose: () -> Unit) {
+    // v1.61 WhatsApp-style status composer: full-screen preview,
+    // caption bar at the bottom, audience chip, round send button.
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     var bg by remember { mutableStateOf(statusColors[0]) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
+    var previewUri by remember { mutableStateOf<Uri?>(null) }
+    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
 
-    fun post(uri: Uri?) {
+    fun post() {
+        val uri = previewUri
         scope.launch {
             busy = true; err = ""
             try {
@@ -623,13 +621,9 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
             }
         }
     }
-
-    var previewUri by remember { mutableStateOf<Uri?>(null) }
-    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        // Preview first: picking a photo must not post it instantly.
+    fun picked(uri: Uri?) {
         if (uri != null) {
-            previewUri = uri; previewBmp = null
+            previewUri = uri; previewBmp = null; err = ""
             scope.launch {
                 try {
                     previewBmp = withContext(Dispatchers.IO) {
@@ -639,52 +633,135 @@ fun PostStatusDialog(url: String, key: String, account: Int, onDone: () -> Unit,
             }
         }
     }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked(it) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) picked(cameraUri)
+    }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onClose() },
-        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("New status") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    text, { text = it }, placeholder = { Text("Type a status, or a caption for a photo") },
-                    minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    statusColors.forEach { c ->
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).background(bgColor(c))
-                                .border(if (c == bg) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                .clickable { bg = c }
-                        )
-                    }
+    Dialog(onDismissRequest = { if (!busy) onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            // Preview area
+            val bmp = previewBmp
+            if (previewUri != null && bmp != null) {
+                Image(bmp.asImageBitmap(), contentDescription = "Status preview",
+                    contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            } else if (previewUri != null) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Filled.DonutLarge, contentDescription = null, tint = Color.White,
+                        modifier = Modifier.size(44.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("Video selected", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Text("Add a caption below, then send.", color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.bodySmall)
                 }
-                if (previewUri != null) {
-                    val bmp = previewBmp
-                    if (bmp != null) Image(bmp.asImageBitmap(), contentDescription = "Status preview",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)))
-                    else Text("Video selected - it will post with your caption above.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = { previewUri = null; previewBmp = null }, enabled = !busy) {
-                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp)); Text("Remove photo/video")
-                    }
+            } else {
+                Box(Modifier.fillMaxSize().background(bgColor(bg)), contentAlignment = Alignment.Center) {
+                    OutlinedTextField(
+                        text, { text = it }, placeholder = {
+                            Text("Type a status", color = Color.White.copy(alpha = 0.7f),
+                                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        },
+                        textStyle = MaterialTheme.typography.headlineMedium.copy(
+                            color = Color.White, textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
+                            cursorColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp)
+                    )
                 }
-                TextButton(
-                    onClick = { try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) } catch (e: Exception) { } },
-                    enabled = !busy
-                ) { Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (previewUri != null) "Choose a different photo or video" else "Add a photo or video instead") }
-                if (busy) Text("Posting...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                Text(
-                    "Your status follows your WhatsApp status privacy (My contacts / except / only share with), and lasts 24 hours.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
-        },
-        confirmButton = { TextButton(onClick = { post(previewUri) }, enabled = !busy && (text.isNotBlank() || previewUri != null)) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Post") } },
-        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Cancel") } }
-    )
+            // Top bar
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { if (!busy) onClose() }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                }
+                Text("New status", color = Color.White, style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (previewUri != null) IconButton(onClick = { previewUri = null; previewBmp = null }, enabled = !busy) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Remove photo or video", tint = Color.White)
+                }
+            }
+            // Bottom: tools, audience, caption + send
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .navigationBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (err.isNotEmpty()) Text(err, color = Color(0xFFFFB4AB), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // Camera / Gallery / Text, WhatsApp-style round tools
+                    @Composable
+                    fun Tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, act: () -> Unit) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(Modifier.size(46.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                                .clickable(enabled = !busy) { act() }, contentAlignment = Alignment.Center) {
+                                Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
+                            Text(label, color = Color.White, fontSize = 11.sp)
+                        }
+                    }
+                    Tool(Icons.Filled.PhotoCamera, "Camera") {
+                        try {
+                            val f = File(File(ctx.cacheDir, "shared").apply { mkdirs() },
+                                "status_" + System.currentTimeMillis() + ".jpg")
+                            val u = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+                            cameraUri = u; camera.launch(u)
+                        } catch (e: Exception) { err = "Camera could not open on this phone." }
+                    }
+                    Tool(Icons.Filled.AddPhotoAlternate, "Gallery") {
+                        try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+                        catch (e: Exception) { err = "Gallery could not open." }
+                    }
+                    Tool(Icons.Filled.DonutLarge, "Text") { previewUri = null; previewBmp = null }
+                    Spacer(Modifier.weight(1f))
+                    if (previewUri == null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            statusColors.forEach { c ->
+                                Box(Modifier.size(28.dp).clip(CircleShape).background(bgColor(c))
+                                    .border(if (c == bg) 2.5.dp else 1.dp,
+                                        if (c == bg) Color.White else Color.White.copy(alpha = 0.4f), CircleShape)
+                                    .clickable { bg = c })
+                            }
+                        }
+                    }
+                }
+                // Audience (follows WhatsApp status privacy, shown tidy)
+                Row(Modifier.align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = WaGreen,
+                        modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Status (My contacts)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (previewUri != null) {
+                        OutlinedTextField(
+                            text, { text = it }, placeholder = { Text("Add a caption…") },
+                            maxLines = 3, shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+                                focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent),
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Text("Visible for 24 hours", color = Color.White.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(bottom = 14.dp))
+                    }
+                    Box(Modifier.size(52.dp).clip(CircleShape)
+                        .background(if (!busy && (text.isNotBlank() || previewUri != null)) WaGreen else Color.White.copy(alpha = 0.35f))
+                        .clickable(enabled = !busy && (text.isNotBlank() || previewUri != null)) { post() },
+                        contentAlignment = Alignment.Center) {
+                        if (busy) androidx.compose.material3.CircularProgressIndicator(
+                            Modifier.size(24.dp), color = Color(0xFF002109), strokeWidth = 2.5.dp)
+                        else Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Post status",
+                            tint = Color(0xFF002109), modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
+    }
 }

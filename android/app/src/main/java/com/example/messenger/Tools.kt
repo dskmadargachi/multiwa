@@ -69,6 +69,11 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -102,6 +107,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import java.util.Locale
@@ -888,50 +894,140 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
         }
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onClose() },
-        icon = { Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text("My profile") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).imePadding(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!loaded && err.isEmpty()) Text("Loading...", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                // Current profile picture preview (picked photo previews
-                // immediately, before WhatsApp confirms the change).
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val prev = pickedPreview
-                    if (prev != null) {
-                        androidx.compose.foundation.Image(prev.asImageBitmap(),
-                            contentDescription = "New profile picture preview",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.size(72.dp).clip(CircleShape))
-                    } else if (number.isNotBlank()) {
-                        Avatar(number, avatarKey, url, key, size = 72.dp,
-                            initials = initialsOf(name.ifBlank { number }))
+    // v1.61 WhatsApp-style profile: full screen, photo circle with
+    // camera badge, Name / About / Phone rows like WhatsApp.
+    var editingName by remember { mutableStateOf(false) }
+    var editingAbout by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = { if (!busy) onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { if (!busy) onClose() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = topBarText())
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(name.ifBlank { "My profile" }, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (number.isNotBlank()) Text("Phone number: +$number",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Text("Profile", color = topBarText(), style = MaterialTheme.typography.titleLarge,
+                        fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 }
-                OutlinedTextField(name, { name = it.take(25) }, label = { Text("Name") }, singleLine = true,
-                    enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(),
-                    supportingText = { Text("${name.length}/25") })
-                Row { TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = { save("profile_name", JSONObject().put("name", name), "Name updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save name") } }
-                OutlinedTextField(about, { about = it.take(139) }, label = { Text("About") },
-                    enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(),
-                    supportingText = { Text("${about.length}/139") })
-                Row { TextButton(enabled = loaded && !busy, onClick = { save("profile_status", JSONObject().put("text", about), "About updated.") }) { Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Save about") } }
-                TextButton(enabled = loaded && !busy, onClick = { try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } catch (e: Exception) { err = "Photo picker could not open." } }) { Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change profile picture") }
-                if (busy) Text("Working...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
+                    Spacer(Modifier.height(22.dp))
+                    Box(Modifier.align(Alignment.CenterHorizontally)) {
+                        val prev = pickedPreview
+                        if (prev != null) {
+                            androidx.compose.foundation.Image(prev.asImageBitmap(),
+                                contentDescription = "New profile picture preview",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.size(150.dp).clip(CircleShape))
+                        } else {
+                            Avatar(number.ifBlank { name }, avatarKey, url, key, size = 150.dp,
+                                initials = initialsOf(name.ifBlank { number.ifBlank { "Me" } }))
+                        }
+                        Box(Modifier.align(Alignment.BottomEnd).size(44.dp).clip(CircleShape)
+                            .background(WaGreen)
+                            .clickable(enabled = loaded && !busy) {
+                                try { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                                catch (e: Exception) { err = "Photo picker could not open." }
+                            }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.PhotoCamera, contentDescription = "Change profile picture",
+                                tint = Color(0xFF002109), modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    if (!loaded && err.isEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterHorizontally))
+                    }
+                    Spacer(Modifier.height(26.dp))
+                    // Name row
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Person, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Name", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (editingName) {
+                                OutlinedTextField(name, { name = it.take(25) }, singleLine = true,
+                                    enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(),
+                                    supportingText = { Text("${name.length}/25") })
+                            } else {
+                                Text(name.ifBlank { "Add your name" }, style = MaterialTheme.typography.bodyLarge)
+                                Text("This is not your username or PIN. This name will be visible to your WhatsApp contacts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        if (editingName) {
+                            TextButton(enabled = loaded && !busy && name.isNotBlank(), onClick = {
+                                editingName = false
+                                save("profile_name", JSONObject().put("name", name), "Name updated.")
+                            }) { Text("Save") }
+                        } else {
+                            IconButton(onClick = { editingName = true }, enabled = loaded && !busy) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit name",
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(start = 60.dp, end = 20.dp))
+                    // About row
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Info, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("About", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (editingAbout) {
+                                OutlinedTextField(about, { about = it.take(139) },
+                                    enabled = loaded && !busy, modifier = Modifier.fillMaxWidth(),
+                                    supportingText = { Text("${about.length}/139") })
+                            } else {
+                                Text(about.ifBlank { "Hey there! I am using WhatsApp." },
+                                    style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                        if (editingAbout) {
+                            TextButton(enabled = loaded && !busy, onClick = {
+                                editingAbout = false
+                                save("profile_status", JSONObject().put("text", about), "About updated.")
+                            }) { Text("Save") }
+                        } else {
+                            IconButton(onClick = { editingAbout = true }, enabled = loaded && !busy) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit about",
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(start = 60.dp, end = 20.dp))
+                    // Phone row
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Phone, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Phone", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (number.isNotBlank()) maskNumber(number) else "—",
+                                style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    if (busy) Text("Working…", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp))
+                    if (msg.isNotEmpty()) Text(msg, color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp))
+                    if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp))
+                }
             }
-        },
-        confirmButton = { TextButton(onClick = onClose, enabled = !busy) { Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Close") } }
-    )
+        }
+    }
 }

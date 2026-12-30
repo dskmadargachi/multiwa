@@ -189,7 +189,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.Calendar
 
-data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true, val linked: Boolean = false, val privacyError: String = "")
+data class Acc(val id: Int, val name: String, val state: String, val qr: String = "", val hideOnline: Boolean = false, val readReceipts: Boolean = true, val hideDoubleTick: Boolean = false, val error: String = "", val number: String = "", val unread: Int = 0, val hideLastSeen: Boolean = false, val keepDeleted: Boolean = true, val keepViewOnce: Boolean = true, val linked: Boolean = false, val privacyError: String = "", val avatar: String = "")
 data class Msg(
     val id: Int, val dir: String, val number: String, val body: String,
     val status: String, val ts: Long, val error: String,
@@ -500,24 +500,25 @@ fun KeptBadge() {
 
 // Account switcher pill shown in headers (design: avatar + name + expand).
 @Composable
-fun AccountPill(name: String, compact: Boolean = false, onClick: () -> Unit) {
+fun AccountPill(name: String, compact: Boolean = false, avatarKey: String = "", url: String = "", key: String = "", number: String = "", onClick: () -> Unit) {
+    // v1.61: real profile photo (initials only if truly none), smaller.
+    // compact (chat header) = photo + chevron only, name gets the room.
     Row(
-        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(999.dp))
+        Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(999.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
             .a11yButton("Switch account. Current account: $name")
-            .clickable { onClick() }.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            .clickable { onClick() }.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(26.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
-            Text(initialsOf(name), color = Color(0xFF002109),
-                fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Avatar(number.ifBlank { name }, avatarKey, url, key, size = 28.dp, initials = initialsOf(name))
+        if (!compact) {
+            Spacer(Modifier.width(6.dp))
+            Text(name, color = topBarText(), style = MaterialTheme.typography.labelLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 96.dp))
         }
-        Spacer(Modifier.width(6.dp))
-        Text(name, color = topBarText(), style = MaterialTheme.typography.labelLarge,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = if (compact) 56.dp else 110.dp))
         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch account",
-            tint = topBarText(), modifier = Modifier.size(18.dp))
+            tint = topBarText(), modifier = Modifier.size(17.dp))
     }
 }
 
@@ -715,21 +716,17 @@ fun DayChip(label: String) {
 @Composable
 fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, modifier: Modifier = Modifier) {
     Column(
-        modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier.padding(horizontal = 32.dp, vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // v1.60: Lottie empty animation + professional icon badge.
-        Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
-            val composition by rememberLottieComposition(LottieCompositionSpec.Asset("lottie/empty-chat.json"))
-            LottieAnimation(composition, iterations = LottieConstants.IterateForever,
-                modifier = Modifier.size(132.dp))
-            Box(Modifier.align(Alignment.BottomEnd).size(38.dp).clip(CircleShape)
-                .background(MaterialTheme.colorScheme.secondaryContainer),
-                contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.primary)
-            }
+        // v1.61: clear WhatsApp-style empty state (green blob removed).
+        Box(Modifier.size(84.dp).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp),
+                tint = MaterialTheme.colorScheme.primary)
         }
+        Spacer(Modifier.height(4.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         Text(subtitle, style = MaterialTheme.typography.bodyMedium,
@@ -1100,34 +1097,22 @@ fun Composer(
             Modifier.navigationBarsPadding().imePadding().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Quick-reply chips row (design: above the composer)
-            if (!showNumber) {
+            // Quick-reply chips only when replies exist (v1.61: the empty
+            // "Add quick reply" chip ate a whole row; bolt icon opens it).
+            if (!showNumber && quickReplies.isNotEmpty()) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     quickReplies.forEach { reply ->
                         Surface(color = inBubble(), shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.heightIn(min = 48.dp).a11yButton("Quick reply: $reply").clickable {
+                            modifier = Modifier.heightIn(min = 36.dp).a11yButton("Quick reply: $reply").clickable {
                                 onText(if (text.isBlank()) reply else text.trimEnd() + " " + reply)
                             }) {
-                            Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                            Box(Modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp),
                                 contentAlignment = Alignment.Center) {
                                 Text(reply, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelLarge,
                                     modifier = Modifier.widthIn(max = 180.dp))
                             }
-                        }
-                    }
-                    Surface(color = inBubble(), shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                            .a11yButton(if (quickReplies.isEmpty()) "Add quick reply" else "Quick replies")
-                            .clickable { showQuick = true }) {
-                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (quickReplies.isEmpty()) "Add quick reply" else "Quick replies",
-                                style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1204,14 +1189,15 @@ fun Composer(
                     placeholder = { Text(if (attachment.isNotEmpty()) "Caption (optional)" else "Message") },
                     leadingIcon = {
                         Row {
-                            IconButton(onClick = { showEmoji = !showEmoji }) {
+                            IconButton(onClick = { showEmoji = !showEmoji }, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Filled.EmojiEmotions, contentDescription = "Emoji",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             // v1.58: View Once lives here (was Quick replies, which
                             // already has its chips row above - duplicate button).
-                            IconButton(onClick = onToggleViewOnce,
-                                modifier = if (viewOnce) Modifier.background(WaGreen, CircleShape) else Modifier) {
+                            IconButton(onClick = onToggleViewOnce, modifier = Modifier.size(38.dp).then(
+                                if (viewOnce) Modifier.background(WaGreen, CircleShape) else Modifier),
+                                ) {
                                 Icon(Icons.Filled.Visibility,
                                     contentDescription = if (viewOnce) "One view on. Tap to turn off" else "One view off. Tap to turn on",
                                     tint = if (viewOnce) Color(0xFF002109) else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1220,11 +1206,15 @@ fun Composer(
                     },
                     trailingIcon = {
                         Row {
-                            IconButton(onClick = onAttach) {
+                            IconButton(onClick = { showQuick = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Filled.Bolt, contentDescription = "Quick replies",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = onAttach, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Filled.AttachFile, contentDescription = "Attach",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = onCamera) {
+                            IconButton(onClick = onCamera, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Filled.PhotoCamera, contentDescription = "Camera",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -1240,7 +1230,7 @@ fun Composer(
                 )
                 if (canRecord || recording) {
                     Box(
-                        Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
+                        Modifier.size(48.dp).shadow(3.dp, CircleShape).clip(CircleShape)
                             .background(if (recording) Color(0xFFD32F2F) else WaGreen)
                             .a11yButton(if (recording) "Stop and send voice message" else "Record voice message")
                             .clickable { onMic() },
@@ -1251,7 +1241,7 @@ fun Composer(
                     }
                 } else
                 Box(
-                    Modifier.size(52.dp).shadow(4.dp, CircleShape).clip(CircleShape)
+                    Modifier.size(48.dp).shadow(3.dp, CircleShape).clip(CircleShape)
                         .background(if (canSend) WaGreen else Color(0xFF9DB2B9))
                         .a11yButton("Send message")
                         .clickable(enabled = canSend) { onSend() },
@@ -1340,7 +1330,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                 (if (c.unread > 0) ", ${c.unread} unread" else "") +
                 ". " + c.body.ifBlank { c.mediaType }, merge = false)
             .combinedClickable(onClick = onClick, onLongClick = onLong)
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box {
@@ -1351,7 +1341,7 @@ fun ConvRow(c: Conv, url: String, key: String, onLong: () -> Unit, onAvatar: () 
                 Box(Modifier.align(Alignment.BottomEnd).size(12.dp).clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surface).padding(2.dp)) { StatusDot("online", 10.dp) }
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1474,7 +1464,7 @@ fun LogDialog(statusText: String, accountName: String = "", onAccount: () -> Uni
 }
 
 @Composable
-fun BackupDialog(url: String, key: String, accountName: String = "", accountNumber: String = "",
+fun BackupDialog(url: String, key: String, accountName: String = "", accountNumber: String = "", accountAvatar: String = "",
     onPrivacy: () -> Unit = {}, onPin: () -> Unit = {}, onProfile: () -> Unit = {},
     onUpdate: () -> Unit = {}, onSwitch: () -> Unit = {}, onLog: () -> Unit = {},
     onClose: () -> Unit = {}) { // Settings screen (Stitch: profile, Privacy, PIN, Server backup, update, footer)
@@ -1678,13 +1668,12 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                         modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().a11yButton("My profile: $accountName", merge = false).clickable { onProfile() }
                         .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(48.dp).clip(CircleShape).background(WaGreen), contentAlignment = Alignment.Center) {
-                            Text(initialsOf(accountName), color = Color(0xFF002109), fontWeight = FontWeight.Bold)
-                        }
+                        Avatar(accountNumber.ifBlank { accountName }, accountAvatar, url, key, size = 48.dp,
+                            initials = initialsOf(accountName))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(accountName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(prettyNumber(accountNumber).ifEmpty { "My profile" },
+                            Text(maskNumber(accountNumber).ifEmpty { "My profile" },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         OutlinedButton(onClick = { onSwitch() }, shape = RoundedCornerShape(999.dp)) {
@@ -2263,7 +2252,8 @@ fun AccountManager(
     onSelect: (Int) -> Unit, onAdd: suspend (String) -> Int, onRename: (Int, String) -> Unit,
     onToggle: (Int, String, Boolean) -> Unit,
     onCommand: (Int, String) -> Unit, onDelete: (Int) -> Unit, onProfile: (Int) -> Unit, onClose: () -> Unit,
-    onPairing: suspend (Int, String) -> String, onRestore: () -> Unit = {}
+    onPairing: suspend (Int, String) -> String, onRestore: () -> Unit = {},
+    url: String = "", key: String = ""
 ) {
     var adding by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -2394,7 +2384,7 @@ fun AccountManager(
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Linked accounts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text("Linked accounts", style = MaterialTheme.typography.titleMedium, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                             Text("Tap an account to switch chats, status, and contacts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2433,21 +2423,17 @@ fun AccountManager(
                             val isActive = a.id == selected
                             Surface(
                                 color = if (isActive) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(if (isActive) 1.5.dp else 1.dp,
                                     if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     Row(Modifier.fillMaxWidth().clickable { onSelect(a.id) },
                                         verticalAlignment = Alignment.CenterVertically) {
                                         Box {
-                                            val (bg, fg) = avatarColors(a.name + a.id)
-                                            Box(Modifier.size(42.dp).clip(CircleShape).background(bg),
-                                                contentAlignment = Alignment.Center) {
-                                                Text(initialsOf(a.name), fontWeight = FontWeight.Bold,
-                                                    color = fg, fontSize = 15.sp)
-                                            }
+                                            Avatar(a.number.ifBlank { a.name }, a.avatar, url, key, size = 44.dp,
+                                                initials = initialsOf(a.name))
                                             Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape)
                                                 .background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
                                                 StatusDot(a.state, 8.dp)
@@ -2474,7 +2460,7 @@ fun AccountManager(
                                                 }
                                             }
                                             Text(
-                                                prettyNumber(a.number).ifEmpty {
+                                                maskNumber(a.number).ifEmpty {
                                                     when (a.state) {
                                                         "online" -> "Online"
                                                         "qr" -> "Scan the QR code to link"
@@ -2975,7 +2961,7 @@ fun MessengerScreen() {
                     JSONObject(call(url, key, "GET", "/api/accounts")).getJSONArray("accounts")
                 }
                 val newAccounts = List(ra.length()) { i ->
-                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true), it.optBoolean("linked", false), it.optString("privacy_error", "")) }
+                    ra.getJSONObject(i).let { Acc(it.getInt("id"), it.getString("name"), it.getString("state"), if (it.isNull("qr")) "" else it.getString("qr"), it.optBoolean("hide_online", false), it.optBoolean("read_receipts", true), it.optBoolean("hide_double_tick", false), it.optString("error", ""), it.optString("number", ""), it.optInt("unread", 0), it.optBoolean("hide_last_seen", false), it.optBoolean("keep_deleted", true), it.optBoolean("keep_view_once", true), it.optBoolean("linked", false), it.optString("privacy_error", ""), if (it.isNull("avatar")) "" else it.optString("avatar", "")) }
                 }.distinctBy { it.id }
                 if (sel != pollSel || openNumber != pollNum) break
                 if (newAccounts != accounts) accounts = newAccounts
@@ -3232,7 +3218,7 @@ fun MessengerScreen() {
                 // account pill, search, more_vert. No call buttons ever.
                 Row(
                     Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
-                        .heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 8.dp),
+                        .heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
@@ -3240,7 +3226,7 @@ fun MessengerScreen() {
                         if (recording) cancelRecording()
                         openNumber = null; newChat = false; attUri = null; attName = ""; msgs = emptyList(); tick++
                     }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats", tint = topBarText()) }
-                    Avatar(openNumber!!, threadAvatar, url, key, 40.dp,
+                    Avatar(openNumber!!, threadAvatar, url, key, 38.dp,
                         initials = if (threadName.isNotBlank()) initialsOf(threadName) else if (isGroup(openNumber!!)) "G" else openNumber!!.takeLast(2),
                         onClick = { if (isGroup(openNumber!!)) showGroupInfo = true
                             else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) })
@@ -3251,7 +3237,7 @@ fun MessengerScreen() {
                         if (isGroup(openNumber!!)) showGroupInfo = true else contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar)
                     }) {
                         Text(convTitle(openNumber!!, threadName), color = topBarText(),
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium, fontSize = 17.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val sub = when {
                             isGroup(openNumber!!) -> "Group"
@@ -3264,22 +3250,20 @@ fun MessengerScreen() {
                         if (sub.isNotEmpty()) Text(sub, color = topBarText().copy(alpha = 0.85f),
                             style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    AccountPill(cur?.name ?: "Account", compact = true) { showAccounts = true }
-                    IconButton(onClick = { showMsgSearch = true }, modifier = Modifier.size(40.dp)) {
+                    AccountPill(cur?.name ?: "Account", compact = true, avatarKey = cur?.avatar ?: "", url = url, key = key, number = cur?.number ?: "") { showAccounts = true }
+                    IconButton(onClick = { showMsgSearch = true }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Filled.Search, contentDescription = "Search messages", tint = topBarText())
                     }
                     Box {
-                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, modifier = Modifier.width(248.dp)) {
                             if (isGroup(openNumber!!)) {
                                 DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },
                                     leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
                             } else {
                                 DropdownMenuItem(text = { Text("Contact info") }, onClick = { menuOpen = false; contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) },
                                     leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                if (blockedState == null) DropdownMenuItem(text = { Text("Block / Unblock…") }, onClick = {}, enabled = false,
-                                    leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null) })
-                                else DropdownMenuItem(text = { Text(if (blockedState == true) "Unblock contact" else "Block contact") }, onClick = {
+                                if (blockedState != null) DropdownMenuItem(text = { Text(if (blockedState == true) "Unblock contact" else "Block contact") }, onClick = {
                                     menuOpen = false
                                     val num = openNumber ?: return@DropdownMenuItem
                                     val accId = sel; val un = blockedState == true
@@ -3296,7 +3280,7 @@ fun MessengerScreen() {
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
                             DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.muted == true) "Unmute notifications" else "Mute notifications") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curM = convs.find { it.number == num }?.muted ?: false
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("muted", !curM)) }; tick++; snack.showSnackbar(if (curM) "Notifications on" else "Muted - no notifications for this chat") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.VolumeOff, contentDescription = null) })
-                            DropdownMenuItem(text = { Text(if ((convs.find { it.number == openNumber }?.disappearing ?: 0) > 0) "Disappearing messages: Off" else "Disappearing messages: 24 hours") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
+                            DropdownMenuItem(text = { Text(if ((convs.find { it.number == openNumber }?.disappearing ?: 0) > 0) "Disappearing: Off" else "Disappearing: 24 hours") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
                                 val secs = if ((convs.find { it.number == num }?.disappearing ?: 0) > 0) 0 else 86400
                                 val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", secs)); snack.showSnackbar(if (secs == 0) "Disappearing off" else "Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
@@ -3318,7 +3302,7 @@ fun MessengerScreen() {
                     Text(if (tab == 1) "Status" else "MultiWA", color = topBarTitle(),
                         style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    AccountPill(cur?.name ?: "Account") { showAccounts = true }
+                    AccountPill(cur?.name ?: "Account", avatarKey = cur?.avatar ?: "", url = url, key = key, number = cur?.number ?: "") { showAccounts = true }
                     Box {
                         IconButton(onClick = { listMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = topBarText()) }
                         DropdownMenu(expanded = listMenu, onDismissRequest = { listMenu = false }) {
@@ -3367,7 +3351,7 @@ fun MessengerScreen() {
                 // No fixed height: 64dp clipped icon+label once the system
                 // navigation inset was added inside the bar (owner screenshot
                 // 2026-12-21). NavigationBar sizes itself + insets.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).clip(RoundedCornerShape(28.dp))) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(24.dp))) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
@@ -3376,7 +3360,7 @@ fun MessengerScreen() {
                                 if (unread > 0) Badge(containerColor = WaGreen, contentColor = Color(0xFF002109)) { Text(if (unread > 99) "99+" else "$unread") }
                             }) { Icon(Icons.Filled.Chat, contentDescription = "Chats") }
                         },
-                        label = { Text("Chats", maxLines = 1, softWrap = false) },
+                        label = { Text("Chats", maxLines = 1, softWrap = false, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -3385,7 +3369,7 @@ fun MessengerScreen() {
                     NavigationBarItem(
                         selected = tab == 1, onClick = { tab = 1 },
                         icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status", modifier = Modifier.graphicsLayer { val sc = if (tab == 1) 1.12f else 1f; scaleX = sc; scaleY = sc }) },
-                        label = { Text("Status", maxLines = 1, softWrap = false) },
+                        label = { Text("Status", maxLines = 1, softWrap = false, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -3394,7 +3378,7 @@ fun MessengerScreen() {
                     NavigationBarItem(
                         selected = tab == 2, onClick = { tab = 2 },
                         icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings", maxLines = 1, softWrap = false) }
+                        label = { Text("Settings", maxLines = 1, softWrap = false, fontSize = 11.sp) }
                     )
                 }
             } else {
@@ -3459,12 +3443,12 @@ fun MessengerScreen() {
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!inThread && tab == 1 && cur != null) {
-                    StatusScreen(url, key, sel, accountName = cur.name,
+                    StatusScreen(url, key, sel, accountName = cur.name, accountAvatar = cur.avatar, accountNumber = cur.number,
                         active = appResumed,
                         onProfile = { num, name, av -> contactInfoTarget = Triple(num, name, av) })
                 } else if (!inThread && tab == 2) {
                     // Settings must work even with no account added.
-                    BackupDialog(url, key, accountName = cur?.name ?: "", accountNumber = cur?.number ?: "",
+                    BackupDialog(url, key, accountName = cur?.name ?: "", accountNumber = cur?.number ?: "", accountAvatar = cur?.avatar ?: "",
                         onPrivacy = { showPrivacy = true },
                         onPin = { showPin = true },
                         onProfile = { if (sel != 0) profileFor = sel },
@@ -3750,7 +3734,7 @@ fun MessengerScreen() {
                 if (cur != null) {
                     Row(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
                         horizontalArrangement = Arrangement.End) {
-                        AccountPill(cur.name) { showAccounts = true }
+                        AccountPill(cur.name, avatarKey = cur.avatar, url = url, key = key, number = cur.number) { showAccounts = true }
                     }
                 }
                 Column(
@@ -3825,7 +3809,7 @@ fun MessengerScreen() {
     if (attachMenu) {
         ModalBottomSheet(onDismissRequest = { attachMenu = false },
             containerColor = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Attach to ${cur?.name ?: "MultiWA"} chat",
                         style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f),
@@ -3951,7 +3935,7 @@ fun MessengerScreen() {
                 }
             },
             onAccount = { showAccounts = true },
-            onBack = { showPrivacy = false })
+            onBack = { showPrivacy = false }, url = url, key = key)
     }
 
     contactInfoTarget?.let { (ciNum, ciName, ciAvatar) ->
@@ -4056,7 +4040,7 @@ fun MessengerScreen() {
 
     if (showAccounts) {
         AccountManager(
-            accounts = accounts, selected = sel,
+            accounts = accounts, selected = sel, url = url, key = key,
             onSelect = { id ->
                 if (id != sel) resetForAccountSwitch()
                 sel = id; prefs.edit().putInt("sel", id).apply(); showAccounts = false
@@ -4155,19 +4139,12 @@ fun MessengerScreen() {
         ModalBottomSheet(onDismissRequest = { actionMsg = null },
             containerColor = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
+                // v1.61 WhatsApp-style: reaction pill first, then ONE
+                // compact action list (no duplicate top icons).
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { actionMsg = null }) {
+                    Text("1 selected", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { actionMsg = null }, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Filled.Close, contentDescription = "Close")
-                    }
-                    Text("1 selected", style = MaterialTheme.typography.titleLarge, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                    if (!m.deleted) IconButton(onClick = { actionMsg = null; editing = null; replyTo = m }) {
-                        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply")
-                    }
-                    IconButton(onClick = { star() }) {
-                        Icon(Icons.Filled.Star, contentDescription = if (m.starred) "Unstar" else "Star")
-                    }
-                    IconButton(onClick = { forwardMsg = m; actionMsg = null }) {
-                        Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward")
                     }
                 }
                 if (!m.deleted) {
@@ -4191,11 +4168,17 @@ fun MessengerScreen() {
                     }
                 }
                 if (mine) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Message info", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Sent: " + istText(if (m.sentAt > 0) m.sentAt else if (m.status in listOf("sent","delivered","read")) m.ts else 0))
-                    Text("Delivered / Received: " + istText(m.deliveredAt))
-                    Text("Read / Seen: " + istText(m.readAtReceipt))
+                    Spacer(Modifier.height(10.dp))
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Message info", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("Sent  " + istText(if (m.sentAt > 0) m.sentAt else if (m.status in listOf("sent","delivered","read")) m.ts else 0), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Delivered  " + istText(m.deliveredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Read  " + istText(m.readAtReceipt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     val receiptRows = remember(m.receipts) {
                         runCatching { val arr = org.json.JSONArray(m.receipts)
                             List(arr.length()) { i -> val o = arr.getJSONObject(i)
@@ -4204,7 +4187,7 @@ fun MessengerScreen() {
                     }
                     receiptRows.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(10.dp))
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()) {
@@ -4213,12 +4196,12 @@ fun MessengerScreen() {
                         fun MenuRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
                                     danger: Boolean = false, act: () -> Unit) {
                             Row(Modifier.fillMaxWidth().clickable { act() }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp),
+                                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp),
                                     tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(14.dp))
-                                Text(label, style = MaterialTheme.typography.bodyLarge,
+                                Spacer(Modifier.width(12.dp))
+                                Text(label, style = MaterialTheme.typography.titleMedium,
                                     color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                             }
                         }

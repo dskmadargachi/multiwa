@@ -71,6 +71,11 @@ fun initialsOf(name: String): String {
     }
 }
 
+fun maskNumber(number: String): String {
+    val d = number.filter { it.isDigit() }
+    return if (d.length >= 7) "+${d.take(2)} ••••• ${d.takeLast(3)}" else ""
+}
+
 fun prettyNumber(number: String): String {
     val d = number.filter { it.isDigit() }
     return if (d.length == 12 && d.startsWith("91")) "+91 " + d.substring(2, 7) + " " + d.substring(7)
@@ -85,11 +90,12 @@ fun DesignHeader(
     onAccount: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     forumIcon: Boolean = false,
+    accountAvatar: String = "", accountUrl: String = "", accountKey: String = "", accountNumber: String = "",
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Row(
         Modifier.fillMaxWidth().background(topBarColor()).statusBarsPadding()
-            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+            .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
@@ -100,18 +106,18 @@ fun DesignHeader(
         }
         if (forumIcon) {
             // Same launcher-icon tile: deep teal + white/mint M.
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF063E36)),
-                contentAlignment = Alignment.Center) { BrandMark(36.dp) }
+            Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF063E36)),
+                contentAlignment = Alignment.Center) { BrandMark(32.dp) }
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = topBarTitle(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+            Text(title, color = topBarTitle(), style = MaterialTheme.typography.titleLarge, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) Text(subtitle, color = topBarText().copy(alpha = 0.85f),
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (accountName.isNotEmpty() && onAccount != null) {
-            AccountPill(accountName, onClick = onAccount)
+            AccountPill(accountName, avatarKey = accountAvatar, url = accountUrl, key = accountKey, number = accountNumber, onClick = onAccount)
             Spacer(Modifier.width(4.dp))
         }
         actions()
@@ -128,12 +134,13 @@ fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String = "
             { IconButton(onClick = { onValue("") }) { Icon(Icons.Filled.Close, contentDescription = "Clear search") } }
         } else null,
         shape = RoundedCornerShape(999.dp),
+        textStyle = MaterialTheme.typography.bodyMedium,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
             focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
         ),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+        modifier = Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 12.dp, vertical = 2.dp)
     )
 }
 
@@ -158,8 +165,8 @@ fun GreenFab(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Strin
         androidx.compose.animation.core.tween(120), label = "fabPress")
     FloatingActionButton(
         onClick = onClick, interactionSource = interaction, containerColor = WaGreen, contentColor = Color(0xFF002109),
-        shape = RoundedCornerShape(20.dp), modifier = modifier.size(60.dp).graphicsLayer { scaleX = scale; scaleY = scale }
-    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(28.dp)) }
+        shape = RoundedCornerShape(16.dp), modifier = modifier.size(52.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+    ) { Icon(icon, contentDescription = label, modifier = Modifier.size(24.dp)) }
 }
 
 // ---------------------------------------------------------------- Privacy
@@ -168,12 +175,13 @@ fun PrivacyScreen(
     account: Acc,
     onToggle: (String, Boolean) -> Unit,
     onAccount: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    url: String = "", key: String = ""
 ) {
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            DesignHeader("Privacy", accountName = account.name, onAccount = onAccount, onBack = onBack)
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+            DesignHeader("Privacy", accountName = account.name, onAccount = onAccount, onBack = onBack, accountAvatar = account.avatar, accountUrl = url, accountKey = key, accountNumber = account.number)
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (account.privacyError.isNotEmpty()) {
                     Surface(color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
@@ -210,23 +218,23 @@ fun PrivacyScreen(
                 var optimistic by remember(account.id) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
                 rows.forEachIndexed { idx, (title, sub, state) ->
                     val shown = optimistic[state.second] ?: state.first
-                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(rowIcons[idx], contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(14.dp))
+                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(title, style = MaterialTheme.typography.bodyLarge)
+                            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(sub, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.width(12.dp))
-                        Switch(checked = shown, onCheckedChange = { v ->
+                        Switch(checked = shown, modifier = Modifier.graphicsLayer { scaleX = 0.85f; scaleY = 0.85f }, onCheckedChange = { v ->
                             optimistic = optimistic + (state.second to v)
                             if (state.second == "hide_read") onToggle("read_receipts", !v)
                             else onToggle(state.second, v)
                         })
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 32.dp))
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Hide read receipts and Hide double tick are linked: hiding read receipts " +

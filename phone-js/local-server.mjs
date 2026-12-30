@@ -336,6 +336,9 @@ async function handle(req, res, url, raw) {
       const meId = localCreds(a)?.me?.id || a.last_me_id || ''
       return { id: a.id, name: a.name, state, qr: state === 'qr' ? a.qr : null, error: a.error || '', linked: localLinked(a),
         number: String(meId).split('@')[0].split(':')[0].replace(/\D/g, ''),
+        avatar: (() => { const n = String(meId).split('@')[0].split(':')[0].replace(/\D/g, '')
+          const av = n && indexes().avatars.get(a.id + ':' + n)
+          return av?.media_key && mediaExists(av.media_key) ? av.media_key : null })(),
         unread: indexes().unreadAcc.get(a.id) || 0,
         hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online,
         read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick,
@@ -1128,14 +1131,24 @@ async function handle(req, res, url, raw) {
   }
   if (req.method === 'POST' && p === '/api/relay/avatar-todo') {
     const seen = new Map()
+    // v1.61: own profile photo FIRST (it was never fetched - own number
+    // has no incoming message), then every chat number both directions.
+    for (const a of db.accounts) {
+      const n = String(localCreds(a)?.me?.id || a.last_me_id || '').split('@')[0].split(':')[0].replace(/\D/g, '')
+      if (n) seen.set(a.id + ':' + n, { account_id: a.id, number: n })
+    }
     for (const m of db.messages) {
-      if (m.direction === 'in' && m.number !== 'status' && !m.number.startsWith('g:')) seen.set(m.account_id + ':' + m.number, { account_id: m.account_id, number: m.number })
+      if (m.number !== 'status' && !m.number.startsWith('g:') && m.number) seen.set(m.account_id + ':' + m.number, { account_id: m.account_id, number: m.number })
       if (m.number === 'status' && m.sender) seen.set(m.account_id + ':' + m.sender, { account_id: m.account_id, number: m.sender })
     }
     const todo = [...seen.values()].filter((x) => accById(x.account_id)).filter((x) => {
       const a = db.avatars.find((v) => v.account_id === x.account_id && v.number === x.number)
-      return !a || (a.media_key && !mediaExists(a.media_key)) || a.checked_at < now - 3 * 24 * 3600 * 1000
-    }).slice(0, 5)
+      // No photo yet: retry hourly, not after 3 days (one failed fetch
+      // used to hide the picture for 3 days). Have photo: refresh 3d.
+      return !a || (a.media_key && !mediaExists(a.media_key)) ||
+        (!a.media_key && a.checked_at < now - 3600 * 1000) ||
+        a.checked_at < now - 3 * 24 * 3600 * 1000
+    }).slice(0, 12)
     return json({ todo })
   }
   if (req.method === 'POST' && p === '/api/relay/avatar') {

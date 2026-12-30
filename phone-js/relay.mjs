@@ -915,6 +915,9 @@ async function startSession(id, name, opts = {}) {
         }
       } catch {}
       applyPresence(id, s)
+      // v1.61: profile photos refresh soon after connect (own photo
+      // first), staggered so accounts do not query together.
+      setTimeout(() => refreshAvatars(true).catch(() => {}), 6000 + (Number(id) % 5) * 3000)
       // v1.55: heavy on-open work (app-state resync + group fetch for
       // EVERY account at once) ran immediately on connect and starved
       // keepalive / flooded WhatsApp in the first minute - exactly
@@ -1535,8 +1538,8 @@ async function fetchAvatar(sock, number) {
 }
 
 let avatarBusy = false, avatarLastRun = 0
-async function refreshAvatars() {
-  if (avatarBusy || Date.now() - avatarLastRun < 300000) return // v1.55: avatar/status queries every 60s forever competed with keepalive
+async function refreshAvatars(force = false) {
+  if (avatarBusy || Date.now() - avatarLastRun < (force ? 60000 : 300000)) return // v1.55 throttle; v1.61 force on connect (60s floor)
   avatarBusy = true; avatarLastRun = Date.now()
   try { await refreshAvatarsInner() } finally { avatarBusy = false }
 }
@@ -1551,7 +1554,7 @@ async function refreshAvatarsInner() {
       about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
       if (typeof about !== 'string') about = '' } catch { /* about hidden */ }
     await relayQueued('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about })
-    await sleep(2500)
+    await sleep(1200)
   }
 }
 
