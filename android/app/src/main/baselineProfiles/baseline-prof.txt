@@ -1,2 +1,0 @@
-HSPLcom/example/messenger/MainActivity;-><init>()V
-HSPLcom/example/messenger/MainActivity;->onCreate(Landroid/os/Bundle;)V
