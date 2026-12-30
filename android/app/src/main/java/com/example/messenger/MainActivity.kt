@@ -178,6 +178,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.LottieConstants
+import com.airbnb.lottie.compose.rememberLottieComposition
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -716,7 +720,9 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
     ) {
         // v1.60: Lottie empty animation + professional icon badge.
         Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
+            val composition by rememberLottieComposition(LottieCompositionSpec.Asset("lottie/empty-chat.json"))
+            LottieAnimation(composition, iterations = LottieConstants.IterateForever,
+                modifier = Modifier.size(132.dp))
             Box(Modifier.align(Alignment.BottomEnd).size(38.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.secondaryContainer),
                 contentAlignment = Alignment.Center) {
