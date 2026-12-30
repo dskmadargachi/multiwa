@@ -1491,6 +1491,8 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
     var filePassword by remember { mutableStateOf("") }
     var restorePasswordFor by remember { mutableStateOf<android.net.Uri?>(null) }
     var restorePasswordText by remember { mutableStateOf("") }
+    var driveRestoreText by remember { mutableStateOf<String?>(null) }
+    var driveSetupNeeded by remember { mutableStateOf("") }
     var lastBackupLine by remember { mutableStateOf("") }
     fun fmtIst(ms: Long): String {
         if (ms <= 0) return "No backup yet"
@@ -1639,6 +1641,81 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                 }
             } catch (e: Exception) { status = e.message ?: "Restore from file failed" }
             busy = false; busyKind = ""
+        }
+    }
+
+    // Google Drive appDataFolder backup (real Drive, not the file picker).
+    var drivePendingAction by remember { mutableStateOf("") } // backup | restore
+    fun driveDo(token: String, action: String) {
+        scope.launch {
+            busy = true; busyKind = action
+            try {
+                if (action == "backup") {
+                    val bytes = withContext(Dispatchers.IO) {
+                        call(url, key, "POST", "/api/backup/export",
+                            JSONObject().apply { if (filePassword.isNotBlank()) put("password", filePassword) })
+                            .toByteArray(Charsets.UTF_8)
+                    }
+                    val msg = withContext(Dispatchers.IO) { DriveBackup.upload(token, bytes) }
+                    driveSetupNeeded = ""
+                    status = msg + if (filePassword.isNotBlank())
+                        " Encrypted with your backup password - remember it."
+                    else " Warning: no password set above, so this Drive backup is not encrypted."
+                } else {
+                    val text = withContext(Dispatchers.IO) { DriveBackup.download(token) }
+                    val parsed = JSONObject(text)
+                    driveSetupNeeded = ""
+                    if (parsed.optString("kind") == "multiwa-local-backup-encrypted") {
+                        driveRestoreText = text; restorePasswordText = ""
+                        status = "This Drive backup is encrypted. Enter its password."
+                    } else {
+                        val j = withContext(Dispatchers.IO) {
+                            JSONObject(call(url, key, "POST", "/api/backup/import", parsed))
+                        }
+                        status = "Restore from Google Drive done: ${j.optInt("contacts")} contacts, ${j.optInt("messages")} messages"
+                        refresh()
+                    }
+                }
+            } catch (e: Exception) { status = e.message ?: "Google Drive backup failed" }
+            busy = false; busyKind = ""
+        }
+    }
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val token = DriveBackup.tokenFromConsent(settingsCtx, res.data)
+        if (token.isNullOrBlank()) {
+            status = "Google Drive permission was not given. Tap the Drive button again and allow access."
+            busy = false; busyKind = ""
+        } else driveDo(token, drivePendingAction.ifBlank { "backup" })
+    }
+    fun driveStart(action: String) {
+        drivePendingAction = action
+        scope.launch {
+            busy = true; busyKind = action
+            try {
+                when (val auth = withContext(Dispatchers.IO) { DriveBackup.authorize(settingsCtx) }) {
+                    is DriveBackup.Auth.Token -> driveDo(auth.accessToken, action)
+                    is DriveBackup.Auth.NeedsConsent -> {
+                        status = "Choose your Google account and allow Drive backup access."
+                        try {
+                            driveConsentLauncher.launch(
+                                androidx.activity.result.IntentSenderRequest.Builder(auth.pendingIntent.intentSender).build())
+                        } catch (e: Exception) {
+                            status = "Google account chooser could not open: ${e.message}"
+                            busy = false; busyKind = ""
+                        }
+                    }
+                    is DriveBackup.Auth.SetupNeeded -> {
+                        driveSetupNeeded = auth.detail; status = auth.detail
+                        busy = false; busyKind = ""
+                    }
+                    is DriveBackup.Auth.Failed -> {
+                        status = auth.detail; busy = false; busyKind = ""
+                    }
+                }
+            } catch (e: Exception) {
+                status = e.message ?: "Google Drive failed"; busy = false; busyKind = ""
+            }
         }
     }
     var settingsMenu by remember { mutableStateOf(false) }
@@ -1943,19 +2020,54 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     Spacer(Modifier.width(8.dp)); Text("Restore from file", maxLines = 1, softWrap = false)
                 }
                 Text("Google Drive backup", fontWeight = FontWeight.SemiBold)
-                Text("Save the backup file to Google Drive, or restore from a backup file in Drive. The file picker opens - choose Google Drive there. No extra login inside MultiWA.",
+                Text("Back up to your own Google Drive (hidden app folder, like WhatsApp). First time, Google asks you to choose your account and allow access. Set a backup password above so the Drive file is encrypted.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
+                if (driveSetupNeeded.isNotEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Google Drive setup needed (one time)", fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer)
+                            Text(driveSetupNeeded, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer)
+                            val sha1 = remember { DriveBackup.signingSha1(settingsCtx) }
+                            Text("Package: com.multiwa.messenger", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer)
+                            if (sha1.isNotEmpty()) {
+                                Text("SHA-1: $sha1", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer)
+                                OutlinedButton(onClick = {
+                                    val cm = settingsCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("SHA-1", sha1))
+                                    status = "SHA-1 copied."
+                                }) { Text("Copy SHA-1") }
+                            }
+                            Text("Until setup is done, use Save backup file above and choose Google Drive in the file picker.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                }
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(999.dp),
-                    onClick = { try { saveFileLauncher.launch("multiwa-backup.json") } catch (e: Exception) { status = "File picker could not open." } }) {
+                    onClick = { driveStart("backup") }) {
                     Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp)); Text("Save backup to Google Drive", maxLines = 1, softWrap = false)
+                    Spacer(Modifier.width(8.dp)); Text("Back up to Google Drive", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(999.dp),
-                    onClick = { try { restoreFileLauncher.launch(arrayOf("application/json", "*/*")) } catch (e: Exception) { status = "File picker could not open." } }) {
-                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    onClick = { driveStart("restore") }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp)); Text("Restore from Google Drive", maxLines = 1, softWrap = false)
+                }
+                Text("Fallback: save/restore the backup file through the file picker (choose Google Drive there).",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = { try { saveFileLauncher.launch("multiwa-backup.json") } catch (e: Exception) { status = "File picker could not open." } }) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp)); Text("Save file via picker (Drive)", maxLines = 1, softWrap = false)
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -2029,9 +2141,10 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    restorePasswordFor?.let { uri ->
+    if (restorePasswordFor != null || driveRestoreText != null) {
+        val uri = restorePasswordFor
         AlertDialog(
-            onDismissRequest = { restorePasswordFor = null },
+            onDismissRequest = { restorePasswordFor = null; driveRestoreText = null },
             icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Backup file password") },
             text = {
@@ -2043,11 +2156,12 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
             confirmButton = {
                 TextButton(enabled = restorePasswordText.isNotEmpty() && !busy, onClick = {
                     val pw = restorePasswordText
-                    restorePasswordFor = null; busy = true; busyKind = "restore"
+                    val driveText = driveRestoreText
+                    restorePasswordFor = null; driveRestoreText = null; busy = true; busyKind = "restore"
                     scope.launch {
                         try {
-                            val text = withContext(Dispatchers.IO) {
-                                settingsCtx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                            val text = driveText ?: withContext(Dispatchers.IO) {
+                                settingsCtx.contentResolver.openInputStream(uri!!)?.bufferedReader()?.readText()
                                     ?: throw Exception("Could not open that file")
                             }
                             val payload = JSONObject(text).put("password", pw)
@@ -2061,7 +2175,7 @@ fun BackupDialog(url: String, key: String, accountName: String = "", accountNumb
                     }
                 }) { Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Restore") }
             },
-            dismissButton = { TextButton(onClick = { restorePasswordFor = null }) {
+            dismissButton = { TextButton(onClick = { restorePasswordFor = null; driveRestoreText = null }) {
                 Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp)); Text("Cancel") } }
         )

@@ -54,6 +54,9 @@ dependencies {
     // Lottie (Airbnb, Apache-2.0) empty/loading animation; ProfileInstaller
     // (AndroidX, Apache-2.0) applies the shipped baseline profile.
     implementation("com.airbnb.android:lottie-compose:6.5.2")
+    // Play Services Auth: Google Drive appDataFolder authorization
+    // (AuthorizationClient, drive.appdata scope). No client secret in app.
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     // Baseline profile ships in src/main/baselineProfiles (AGP packages it); no extra runtime dep.
 }
 
