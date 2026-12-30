@@ -54,7 +54,7 @@ dependencies {
     implementation("androidx.work:work-runtime:2.9.0")
     // Lottie (Airbnb, Apache-2.0) empty/loading animation; ProfileInstaller
     // (AndroidX, Apache-2.0) applies the shipped baseline profile.
-    implementation("com.airbnb.android:lottie-compose:6.5.2")
+    // implementation("com.airbnb.android:lottie-compose:6.5.2")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }
 
