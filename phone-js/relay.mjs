@@ -271,6 +271,7 @@ const incomingDone = new Map() // account:wa_id -> at, completed (media saved or
 
 
 const subscribed = new Map() // presence subscriptions we already made
+let presenceEvents = 0, presenceOnline = 0, presenceLogAt = 0 // v1.63 diagnostics
 const waExistsCache = new Map() // account:number -> { at, exists, jid }
 const MAX_MEDIA = 25 * 1024 * 1024
 const MEDIA_KINDS = {
@@ -1113,6 +1114,7 @@ async function startSession(id, name, opts = {}) {
       if ((!number || number.length < 10) && jid.includes('@s.whatsapp.net'))
         number = jid.split('@')[0].split(':')[0]
       if (!number || number.length < 10) continue
+      presenceEvents++; if (p.lastKnownPresence === 'available') presenceOnline++
       relay('/api/relay/presence', { account: Number(id), number, state: p.lastKnownPresence, last_seen: p.lastSeen || undefined }).catch(() => {})
     }
   })
@@ -1819,6 +1821,9 @@ async function doCommand(c) {
     case 'profile_picture': {
       if (!p.media_key) throw new Error('no picture')
       await sock.updateProfilePicture(meJid, await downloadFromWorker(p.media_key))
+      // Refresh own avatar cache so the new photo shows everywhere.
+      const mk = await fetchAvatar(sock, meNum, true).catch(() => null)
+      if (mk) await relayQueued('/api/relay/avatar', { account: Number(id), number: meNum, media_key: mk })
       return {}
     }
     case 'community_create': { const r = await sock.communityCreate(String(p.name || 'Community').slice(0, 100), String(p.description || '').slice(0, 500)); return { id: r?.id || r?.jid || '' } }
@@ -2257,6 +2262,8 @@ while (true) {
       subBudget--; const kk=k; subscribed.set(kk,Date.now()); s.sock.presenceSubscribe(toJid(w.number)).catch(() => { subscribed.set(kk, Date.now() - 240000) })
     }
 
+    if (Date.now() - presenceLogAt > 300000) { presenceLogAt = Date.now()
+      console.log(`[relay] presence: watching ${(watch || []).length}, subscribed ${subscribed.size}, events ${presenceEvents}, online-seen ${presenceOnline}`) }
     refreshAvatars().catch((e) => logOnce('avatar-error', 'avatar error: ' + e.message, 300000))
 
     // Claimed actions/commands queue inside the relay (like jobs): a

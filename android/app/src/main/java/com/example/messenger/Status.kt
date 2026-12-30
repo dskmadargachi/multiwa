@@ -391,7 +391,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
             }
 
             val none = remember { MutableInteractionSource() }
-            Row(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().fillMaxHeight(0.78f)) {
                 Box(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = none, indication = null) { prev() })
                 Box(Modifier.weight(2f).fillMaxHeight().clickable(interactionSource = none, indication = null) { next() })
             }
@@ -515,10 +515,11 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
     Box(Modifier.fillMaxSize()) {
         when {
             item.mediaKey.isEmpty() -> {
-                Text(
-                    item.body, color = Color.White, fontSize = 26.sp, textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(32.dp)
-                )
+                Box(Modifier.align(Alignment.Center).padding(32.dp)) {
+                    LinkifiedText(item.body, onOpenChat = {}, textColor = Color.White,
+                        fontSize = 26.sp, textAlign = TextAlign.Center,
+                        linkColorOverride = Color(0xFF8FE3B0))
+                }
             }
             item.mediaType == "video" -> {
                 var file by remember(item.mediaKey) { mutableStateOf<File?>(null) }
@@ -572,10 +573,12 @@ private fun StatusContent(item: StatusItem, url: String, key: String, onDone: ()
             }
         }
         if (item.mediaKey.isNotEmpty() && item.body.isNotBlank()) {
-            Text(
-                item.body, color = Color.White, textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.5f)).padding(16.dp)
-            )
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.5f)).padding(16.dp),
+                contentAlignment = Alignment.Center) {
+                LinkifiedText(item.body, onOpenChat = {}, textColor = Color.White,
+                    textAlign = TextAlign.Center, linkColorOverride = Color(0xFF8FE3B0))
+            }
         }
     }
 }

@@ -881,7 +881,21 @@ fun ProfileDialog(url: String, key: String, account: Int, onClose: () -> Unit) {
                 try {
                     val bytes = readUriCapped(ctx, uri, 5L * 1024 * 1024)
                     pickedPreview = decodeScaled(bytes, 320)
-                    val mkey = withContext(Dispatchers.IO) { uploadBytes(url, key, "profile.jpg", ctx.contentResolver.getType(uri) ?: "image/jpeg", bytes) }
+                    // v1.63 ROOT CAUSE: raw PNG/large/EXIF photos were
+                    // rejected by WhatsApp silently. Send a square
+                    // 640x640 JPEG exactly like WhatsApp does.
+                    val jpeg = withContext(Dispatchers.Default) {
+                        val bmp = decodeScaled(bytes, 1280)
+                            ?: throw Exception("Could not read that photo")
+                        val side = minOf(bmp.width, bmp.height)
+                        val square = android.graphics.Bitmap.createBitmap(bmp,
+                            (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(square, 640, 640, true)
+                        val out = java.io.ByteArrayOutputStream()
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                        out.toByteArray()
+                    }
+                    val mkey = withContext(Dispatchers.IO) { uploadBytes(url, key, "profile.jpg", "image/jpeg", jpeg) }
                     runCommand(url, key, account, "profile_picture", JSONObject().put("media_key", mkey))
                     msg = "Profile picture updated."
                 } catch (e: CancellationException) {

@@ -127,7 +127,7 @@ fun SelectContactScreen(
     onPick: (number: String, name: String) -> Unit,
     onProfile: (number: String, name: String, avatar: String) -> Unit = { _, _, _ -> },
     onNewGroup: () -> Unit, onBroadcast: () -> Unit,
-    onMessageNumber: (String) -> Unit, checking: Boolean = false
+    onMessageNumber: (String) -> Unit, checking: Boolean = false, hideOnline: Boolean = false
 ) {
     var contacts by remember(sel) { mutableStateOf<List<SyncedContact>?>(null) }
     var filter by remember { mutableStateOf("") }
@@ -208,6 +208,15 @@ fun SelectContactScreen(
                 subtitle = if (contacts == null) "Loading…" else "${list.size} contacts" +
                     if (accountName.isNotBlank()) " · $accountName" else "",
                 accountName = accountName, onAccount = onAccount, onBack = onBack) {
+                androidx.compose.material3.IconButton(enabled = !refreshing, onClick = {
+                    refreshing = true
+                    dlScope.launch {
+                        try { runCommand(url, key, sel, "contacts_resync", JSONObject()) } catch (_: Exception) {}
+                        kotlinx.coroutines.delay(4000); refreshTick++; refreshing = false
+                    }
+                }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh contacts", tint = topBarText())
+                }
                 if (list.isNotEmpty()) {
                     androidx.compose.material3.IconButton(onClick = {
                         dlFormat = "vcf"
@@ -221,7 +230,7 @@ fun SelectContactScreen(
                 }
             }
             if (list.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.material3.OutlinedButton(
                         onClick = {
@@ -231,7 +240,7 @@ fun SelectContactScreen(
                             catch (e: Exception) { }
                         },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -245,7 +254,7 @@ fun SelectContactScreen(
                             catch (e: Exception) { }
                         },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
                         Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -273,7 +282,7 @@ fun SelectContactScreen(
                             }
                         },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 38.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
                         Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -282,24 +291,18 @@ fun SelectContactScreen(
                 }
             }
             SearchPill(filter, { filter = it })
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (contacts == null) "Loading contacts…" else "${list.size} contacts (WhatsApp synced)", Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                androidx.compose.material3.OutlinedButton(enabled = !refreshing, onClick = {
-                    refreshing = true
-                    dlScope.launch {
-                        try { runCommand(url, key, sel, "contacts_resync", JSONObject()) } catch (_: Exception) {}
-                        kotlinx.coroutines.delay(4000); refreshTick++; refreshing = false
-                    }
-                }, shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp)); Text(if (refreshing) "Syncing…" else "Refresh contacts", maxLines = 1, softWrap = false)
+            if (hideOnline && onlineCount == 0) {
+                // v1.63: warning only when hide-online/last-seen is ON
+                // and nobody shows online (WhatsApp reciprocity).
+                Surface(color = MaterialTheme.colorScheme.errorContainer,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text("Your online/last-seen is hidden, so WhatsApp may show 0 people online. Turn off Hide online / Hide last-seen in Privacy to see who is online.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
                 }
             }
-            Text("Online contacts come first with a green dot. If your own last-seen/online is hidden, WhatsApp may not show other people's online status.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             LazyColumn(Modifier.weight(1f)) {
                 item {
                     @Composable
@@ -307,11 +310,11 @@ fun SelectContactScreen(
                                   sub: String = "", act: () -> Unit) {
                         Row(
                             Modifier.fillMaxWidth().a11yButton(label).clickable { act() }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
-                                Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                                Modifier.size(44.dp).clip(androidx.compose.foundation.shape.CircleShape)
                                     .background(WaGreen),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -386,7 +389,7 @@ fun SelectContactScreen(
                     Row(
                         Modifier.fillMaxWidth().a11yButton("Chat with " + c.name)
                             .clickable { onPick(c.number, c.name) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Avatar(c.number, c.avatar, url, key, size = 48.dp, initials = initialsOf(c.name), onClick = { onProfile(c.number, c.name, c.avatar) })

@@ -400,7 +400,7 @@ async function handle(req, res, url, raw) {
       if (body.hide_online !== undefined) a.hide_online = !!body.hide_online
       if (body.read_receipts !== undefined) a.read_receipts = !!body.read_receipts
       if (body.hide_double_tick !== undefined) a.hide_double_tick = !!body.hide_double_tick
-      if (body.hide_last_seen !== undefined) { a.hide_last_seen = !!body.hide_last_seen; if (a.hide_last_seen) { a.hide_online = true; db.presence = db.presence.filter((x) => x.account_id !== a.id) } }
+      if (body.hide_last_seen !== undefined) { a.hide_last_seen = !!body.hide_last_seen; if (a.hide_last_seen) a.hide_online = true } // v1.63: do not wipe known presence
       if (body.keep_deleted !== undefined) a.keep_deleted = !!body.keep_deleted
       if (body.keep_view_once !== undefined) a.keep_view_once = !!body.keep_view_once
       save(); return json({ ok: true, hide_online: !!a.hide_online, hide_last_seen: a.hide_last_seen !== undefined ? !!a.hide_last_seen : !!a.hide_online, read_receipts: a.read_receipts !== false, hide_double_tick: !!a.hide_double_tick, keep_deleted: a.keep_deleted !== false, keep_view_once: a.keep_view_once !== false })

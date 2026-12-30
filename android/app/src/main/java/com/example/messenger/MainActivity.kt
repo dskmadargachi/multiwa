@@ -728,10 +728,12 @@ fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: Str
 
 
 @Composable
-fun LinkifiedText(body: String, onOpenChat: (String) -> Unit, onLong: () -> Unit = {}) {
+fun LinkifiedText(body: String, onOpenChat: (String) -> Unit, onLong: () -> Unit = {},
+    textColor: Color? = null, fontSize: androidx.compose.ui.unit.TextUnit? = null,
+    textAlign: androidx.compose.ui.text.style.TextAlign? = null, linkColorOverride: Color? = null) {
     val ctx = LocalContext.current
     var phoneChoice by remember { mutableStateOf<String?>(null) }
-    val linkColor = MaterialTheme.colorScheme.primary
+    val linkColor = linkColorOverride ?: MaterialTheme.colorScheme.primary
     val annotated = remember(body, linkColor) {
         buildAnnotatedString {
             val regex = Regex("""(https?://[^\s]+|www\.[^\s]+)|((?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|\+\d{1,3}[\s-]?\d{6,14})""")
@@ -756,7 +758,8 @@ fun LinkifiedText(body: String, onOpenChat: (String) -> Unit, onLong: () -> Unit
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = annotated,
-        style = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+        style = MaterialTheme.typography.bodyLarge.copy(color = textColor ?: MaterialTheme.colorScheme.onSurface,
+            fontSize = fontSize ?: MaterialTheme.typography.bodyLarge.fontSize, textAlign = textAlign),
         onTextLayout = { layout = it },
         modifier = Modifier.pointerInput(annotated) {
             detectTapGestures(
@@ -4142,7 +4145,7 @@ fun MessengerScreen() {
         }) { showMsgSearch = false }
 
     if (showContacts || newChat) {
-        SelectContactScreen(url, key, sel, cur?.name ?: "",
+        SelectContactScreen(url, key, sel, cur?.name ?: "", hideOnline = cur?.hideOnline == true || cur?.hideLastSeen == true,
             onAccount = { showAccounts = true },
             onBack = { showContacts = false; newChat = false },
             onPick = { num, name ->
