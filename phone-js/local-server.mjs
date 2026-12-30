@@ -1151,7 +1151,7 @@ async function handle(req, res, url, raw) {
     // has no incoming message), then every chat number both directions.
     for (const a of db.accounts) {
       const n = String(localCreds(a)?.me?.id || a.last_me_id || '').split('@')[0].split(':')[0].replace(/\D/g, '')
-      if (n) seen.set(a.id + ':' + n, { account_id: a.id, number: n })
+      if (n) seen.set(a.id + ':' + n, { account_id: a.id, number: n, own: true })
     }
     for (const m of db.messages) {
       if (m.number !== 'status' && !m.number.startsWith('g:') && m.number) seen.set(m.account_id + ':' + m.number, { account_id: m.account_id, number: m.number })
@@ -1166,10 +1166,12 @@ async function handle(req, res, url, raw) {
       const a = db.avatars.find((v) => v.account_id === x.account_id && v.number === x.number)
       // No photo yet: retry hourly, not after 3 days (one failed fetch
       // used to hide the picture for 3 days). Have photo: refresh 3d.
+      // v1.63: own photo retries every 10 min until it arrives (one
+      // account stayed on initials); contacts hourly as before.
       return !a || (a.media_key && !mediaExists(a.media_key)) ||
-        (!a.media_key && a.checked_at < now - 3600 * 1000) ||
+        (!a.media_key && a.checked_at < now - (x.own ? 600 : 3600) * 1000) ||
         a.checked_at < now - 3 * 24 * 3600 * 1000
-    }).slice(0, 24)
+    }).sort((x, y) => (y.own ? 1 : 0) - (x.own ? 1 : 0)).slice(0, 24)
     return json({ todo })
   }
   if (req.method === 'POST' && p === '/api/relay/avatar') {

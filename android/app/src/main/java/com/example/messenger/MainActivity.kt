@@ -2490,9 +2490,10 @@ fun AccountManager(
             // ---- Accounts home (design) ----
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
-                    DesignHeader("MultiWA", subtitle = "${accounts.size} accounts on this phone",
-                        accountName = cur?.name ?: "", onAccount = onClose, forumIcon = true)
-                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                    // v1.63 (Rajesh): no top header/name/profile icon on
+                    // this page - title + Add + account cards only.
+                    Spacer(Modifier.statusBarsPadding().height(14.dp))
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Linked accounts", style = MaterialTheme.typography.titleMedium, fontSize = 19.sp, fontWeight = FontWeight.Bold)
@@ -2509,7 +2510,36 @@ fun AccountManager(
                             Spacer(Modifier.width(4.dp)); Text("Add", maxLines = 1, softWrap = false)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(12.dp))
+                    if (accounts.isNotEmpty()) {
+                        val onlineCount = accounts.count { it.state == "online" }
+                        val unreadTotal = accounts.sumOf { it.unread }
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("${accounts.size}", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                    Text("Accounts", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("$onlineCount", fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                                        color = stateColor("online"))
+                                    Text("Online", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("$unreadTotal", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                    Text("Unread", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
                     LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)) {

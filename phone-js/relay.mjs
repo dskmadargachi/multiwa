@@ -1524,8 +1524,14 @@ async function startSession(id, name, opts = {}) {
 // Fresh profile picture: full 'image' first, 'preview' thumbnail as
 // fallback (privacy may hide the full one), download retried. WhatsApp
 // picture URLs expire, so never store the URL - download the bytes now.
-async function fetchAvatar(sock, number) {
+async function fetchAvatar(sock, number, own = false) {
   const jids = [toJid(number)]
+  // v1.63: own photo also via the socket's own id/LID jids - the plain
+  // number jid can return nothing for the account itself.
+  if (own) for (const j of [sock.user?.id, sock.user?.lid]) {
+    const clean = j && String(j).split(':')[0] + '@' + String(j).split('@')[1]
+    if (clean && clean.includes('@') && !jids.includes(clean)) jids.push(clean)
+  }
   try { const lid = await sock.signalRepository?.lidMapping?.getLIDForPN?.(toJid(number))
     if (lid && !jids.includes(lid)) jids.push(lid) } catch { /* no LID mapping */ }
   for (const jid of jids) for (const kind of ['image', 'preview']) {
@@ -1555,7 +1561,7 @@ async function refreshAvatarsInner() {
   for (const t of todo || []) {
     const s = sessions.get(String(t.account_id))
     if (!s || s.status !== 'online') { skipped++; continue }
-    const mediaKey = await fetchAvatar(s.sock, t.number).catch(() => null)
+    const mediaKey = await fetchAvatar(s.sock, t.number, !!t.own).catch(() => null)
     if (mediaKey) ok++; else none++
     let about = ''
     try { const st = await s.sock.fetchStatus(toJid(t.number))
@@ -1757,7 +1763,7 @@ async function doCommand(c) {
         if (typeof about !== 'string') about = ''
       } catch { /* about text not available */ }
       // Current profile picture for the My profile preview.
-      const avatar = await fetchAvatar(sock, meNum).catch(() => null)
+      const avatar = await fetchAvatar(sock, meNum, true).catch(() => null)
       return { number: meNum, name: sock.user?.name || '', about, avatar: avatar || '' }
     }
     case 'avatar_fetch': {
