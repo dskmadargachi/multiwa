@@ -593,7 +593,13 @@ async function handle(req, res, url, raw) {
     const old = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && m.created_at < now - 24 * 3600 * 1000)
     old.forEach((m) => delMedia(m.media_key))
     if (old.length) { const ids = new Set(old.map((m) => m.id)); db.messages = db.messages.filter((m) => !ids.has(m.id)); save() }
-    const rows = db.messages.filter((m) => m.account_id === acc && m.number === 'status').sort((a, b) => a.id - b.id)
+    const seenStatus = new Set()
+    const rows = db.messages.filter((m) => m.account_id === acc && m.number === 'status' && !m.deleted &&
+      m.body !== 'Message could not be loaded yet (waiting for WhatsApp to re-send it)')
+      .sort((a, b) => a.id - b.id)
+      .filter((m) => { // v1.58: one status once (echo/retry duplicates)
+        const k = m.wa_id ? 'w:' + m.wa_id : [m.direction, m.sender || '', m.created_at, m.body || '', m.media_key || ''].join('|')
+        if (seenStatus.has(k)) return false; seenStatus.add(k); return true })
       .map((m) => ({ ...pubMsg(m),
         name: displayName(acc, m.sender),
         avatar: db.avatars.find((a) => a.account_id === acc && a.number === m.sender)?.media_key || null }))
@@ -611,6 +617,10 @@ async function handle(req, res, url, raw) {
       mtype = body.media_type === 'video' ? 'video' : 'image'
       mname = body.media_name ? String(body.media_name).slice(0, 120) : null
     } else mname = /^#[0-9a-fA-F]{6}$/.test(body.bg || '') ? body.bg : '#075E54'
+    const dupPost = db.messages.find((x) => x.account_id === acc.id && x.number === 'status' && x.direction === 'out' &&
+      !x.deleted && x.body === text && (x.media_key || null) === mkey && now - x.created_at < 90000 &&
+      ['pending', 'sending', 'sent'].includes(x.status))
+    if (dupPost) return json({ ok: true, id: dupPost.id, duplicate: true }) // v1.58 double-tap guard
     const m = { id: nextId('messages'), account_id: acc.id, direction: 'out', number: 'status', body: text, status: 'pending',
       created_at: now, updated_at: now, media_key: mkey, media_type: mtype, media_name: mname,
       media_mime: body.media_mime ? String(body.media_mime).slice(0, 100) : null }

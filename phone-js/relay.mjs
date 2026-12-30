@@ -1252,7 +1252,7 @@ async function startSession(id, name, opts = {}) {
             ts: Number(m.messageTimestamp || 0) * 1000 || undefined, view_once: true,
             body: 'View-once media (WhatsApp did not send it to this link - open WhatsApp, or Log out and re-link in MultiWA to receive one-view here)' })
         }
-        else if (!m.key.fromMe && m.key.remoteJid && m.key.id) {
+        else if (!m.key.fromMe && m.key.remoteJid && m.key.remoteJid !== 'status@broadcast' && m.key.id) { // v1.58: no false status placeholder
           // v1.56: empty envelope (decrypt pending/failed, placeholder
           // stub). Dropping it made the conversation silently miss a
           // message. Show an upgradeable placeholder; if WhatsApp

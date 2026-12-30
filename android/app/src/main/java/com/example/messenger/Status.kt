@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.height
@@ -47,7 +46,6 @@ import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -133,6 +131,10 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                     JSONObject(call(url, key, "GET", "/api/statuses?account=$account")).getJSONArray("statuses")
                 }
                 items = List(arr.length()) { parseStatus(arr.getJSONObject(it)) }
+                    // v1.58: never show the same status twice, and never
+                    // show placeholder/false rows as a status.
+                    .filter { it.state != "deleted" && it.body != "Message could not be loaded yet (waiting for WhatsApp to re-send it)" }
+                    .distinctBy { listOf(it.mine, it.sender, it.ts, it.body, it.mediaKey).joinToString("|") }
                 error = ""
             } catch (e: CancellationException) {
                 throw e
@@ -250,16 +252,10 @@ fun StatusScreen(url: String, key: String, account: Int, accountName: String = "
                 }
             }
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FloatingActionButton(
-                onClick = { posting = true },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = CircleShape, modifier = Modifier.size(48.dp)
-            ) { Icon(Icons.Filled.Edit, contentDescription = "Write status", modifier = Modifier.size(22.dp)) }
-            GreenFab(Icons.Filled.PhotoCamera, "Add status photo", onClick = { posting = true })
+        // v1.58: ONE status button (edit + camera both opened the same
+        // dialog - duplicate). The dialog itself offers text and photo.
+        Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            GreenFab(Icons.Filled.Add, "Add status", onClick = { posting = true })
         }
     }
 
@@ -461,7 +457,7 @@ fun StatusViewerDialog(groups: List<List<StatusItem>>, startGroup: Int = 0, url:
                 val scope = rememberCoroutineScope()
                 Row(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .navigationBarsPadding().imePadding().padding(12.dp),
+                        .navigationBarsPadding().padding(12.dp), // v1.58: no imePadding - dialog resize already lifts it (was jumping up double)
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

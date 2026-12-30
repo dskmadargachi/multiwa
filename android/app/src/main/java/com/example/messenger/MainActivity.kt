@@ -1123,20 +1123,11 @@ fun Composer(
                     }
                 }
             }
-            if (!showNumber) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(
-                        onClick = onToggleViewOnce,
-                        leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        label = { Text(if (viewOnce) "One view: ON" else "One view") },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = if (viewOnce) WaGreen else inBubble(),
-                            labelColor = if (viewOnce) Color(0xFF002109) else MaterialTheme.colorScheme.onSurface)
-                    )
-                    if (viewOnce) Text("Photo, video or voice only - WhatsApp has no one-view text",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                }
+            if (!showNumber && viewOnce) {
+                Text("One view: ON - photo, video or voice only (WhatsApp has no one-view text)",
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 4.dp))
             }
             if (attachment.isNotEmpty()) {
                 AssistChip(
@@ -1173,9 +1164,13 @@ fun Composer(
                                 Icon(Icons.Filled.EmojiEmotions, contentDescription = "Emoji",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = { showQuick = true }) {
-                                Icon(Icons.Filled.Bolt, contentDescription = "Quick replies",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            // v1.58: View Once lives here (was Quick replies, which
+                            // already has its chips row above - duplicate button).
+                            IconButton(onClick = onToggleViewOnce,
+                                modifier = if (viewOnce) Modifier.background(WaGreen, CircleShape) else Modifier) {
+                                Icon(Icons.Filled.Visibility,
+                                    contentDescription = if (viewOnce) "One view on. Tap to turn off" else "One view off. Tap to turn on",
+                                    tint = if (viewOnce) Color(0xFF002109) else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     },
@@ -3527,6 +3522,7 @@ fun MessengerScreen() {
                         modifier = Modifier.align(Alignment.Center))
                 } else {
                     // newest message at the bottom
+                    Box(Modifier.fillMaxSize()) {
                     LazyColumn(
                         Modifier.fillMaxSize(),
                         state = threadListState,
@@ -3625,6 +3621,22 @@ fun MessengerScreen() {
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             }
                         }
+                    }
+                    // v1.58: scroll-to-bottom button, only when scrolled up
+                    val showScrollDown by remember { derivedStateOf { threadListState.firstVisibleItemIndex > 2 } }
+                    if (showScrollDown) {
+                        Box(
+                            Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 14.dp)
+                                .size(48.dp).shadow(4.dp, CircleShape).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .a11yButton("Go to latest message")
+                                .clickable { scope.launch { try { threadListState.animateScrollToItem(0) } catch (e: Exception) { } } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Go to latest message",
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                        }
+                    }
                     }
                 }
             }
