@@ -3404,19 +3404,6 @@ fun MessengerScreen() {
                             if (isGroup(openNumber!!)) {
                                 DropdownMenuItem(text = { Text("Group info") }, onClick = { menuOpen = false; showGroupInfo = true },
                                     leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null) })
-                            } else {
-                                DropdownMenuItem(text = { Text("Contact info") }, onClick = { menuOpen = false; contactInfoTarget = Triple(openNumber!!, threadName, threadAvatar) },
-                                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) })
-                                if (blockedState != null) DropdownMenuItem(text = { Text(if (blockedState == true) "Unblock contact" else "Block contact") }, onClick = {
-                                    menuOpen = false
-                                    val num = openNumber ?: return@DropdownMenuItem
-                                    val accId = sel; val un = blockedState == true
-                                    scope.launch {
-                                        try { runCommand(url, key, accId, if (un) "unblock" else "block", JSONObject().put("number", num)); snack.showSnackbar(if (un) "+$num unblocked" else "+$num blocked") }
-                                        catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { error = e.message ?: "Failed" }
-                                    }
-                                }, leadingIcon = { Icon(if (blockedState == true) Icons.Filled.Check else Icons.Filled.Block, contentDescription = null) })
                             }
                             DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.pinned == true) "Unpin chat" else "Pin chat") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curP = convs.find { it.number == num }?.pinned ?: false
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("pinned", !curP)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) })
@@ -3424,7 +3411,7 @@ fun MessengerScreen() {
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("archived", !curA)) }; tick++ } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) })
                             DropdownMenuItem(text = { Text(if (convs.find { it.number == openNumber }?.muted == true) "Unmute notifications" else "Mute notifications") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem; val curM = convs.find { it.number == num }?.muted ?: false
                                 val accId = sel; scope.launch { try { withContext(Dispatchers.IO) { call(url, key, "POST", "/api/chat/meta", JSONObject().put("account", accId).put("number", num).put("muted", !curM)) }; tick++; snack.showSnackbar(if (curM) "Notifications on" else "Muted - no notifications for this chat") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.VolumeOff, contentDescription = null) })
-                            DropdownMenuItem(text = { Text(if ((convs.find { it.number == openNumber }?.disappearing ?: 0) > 0) "Disappearing: Off" else "Disappearing: 24 hours") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
+                            DropdownMenuItem(text = { Text(if ((convs.find { it.number == openNumber }?.disappearing ?: 0) > 0) "Disappearing messages: On (tap to turn off)" else "Disappearing messages: Off (tap for 24 hours)") }, onClick = { menuOpen = false; val num = openNumber ?: return@DropdownMenuItem
                                 val secs = if ((convs.find { it.number == num }?.disappearing ?: 0) > 0) 0 else 86400
                                 val accId = sel; scope.launch { try { runCommand(url, key, accId, "disappearing", JSONObject().put("number", num).put("seconds", secs)); snack.showSnackbar(if (secs == 0) "Disappearing off" else "Disappearing on (24h)") } catch (e: Exception) { error = e.message ?: "Failed" } } }, leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) })
                             DropdownMenuItem(text = { Text("Search messages") }, onClick = { menuOpen = false; showMsgSearch = true },
@@ -3495,7 +3482,7 @@ fun MessengerScreen() {
                 // No fixed height: 64dp clipped icon+label once the system
                 // navigation inset was added inside the bar (owner screenshot
                 // 2026-12-21). NavigationBar sizes itself + insets.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp, windowInsets = WindowInsets(0.dp), modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp).height(62.dp).clip(RoundedCornerShape(22.dp))) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp, windowInsets = WindowInsets(0.dp), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).height(68.dp).clip(RoundedCornerShape(24.dp))) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
