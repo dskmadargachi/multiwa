@@ -59,7 +59,7 @@ function loadReconnect(s, id) {
   const r = reconnectState[String(id)] || {}
   s.attempts = r.attempts || 0; s.consecutiveFail = r.consecutiveFail || 0
   s.lastCloseCode = r.lastCloseCode; s.lastCloseAt = r.lastCloseAt || 0
-  s.breakerUntil = r.breakerUntil || 0; s.breakerLevel = r.breakerLevel || 0
+  s.breakerUntil = Math.min(r.breakerUntil || 0, Date.now() + 120000); // v1.59 cap persisted breaker s.breakerLevel = r.breakerLevel || 0
   s.shortLives = r.shortLives || 0; s.lastGroupSync = r.lastGroupSync || 0
 }
 function persistReconnect(s, id) {
@@ -649,7 +649,7 @@ async function versionForConnect() {
 // 800ms/3s forever just because the first one was harmless.
 function reconnectDelay(s, code) {
   if (s.forceDelay) { const d = s.forceDelay; s.forceDelay = 0; return d }
-  const att = Math.min(s.attempts || 0, 8)
+  const att = Math.min(s.attempts || 0, 4)
   const jitter = (base) => Math.round(base * (0.75 + Math.random() * 0.5))
   if (s.manualRestart) { s.manualRestart = false; return 1000 }
   if (code === DisconnectReason.restartRequired && att < 2) return 800 // normal after QR scan
@@ -662,9 +662,9 @@ function reconnectDelay(s, code) {
   // again is exactly the churn that earns restrictions; start at 15s
   // and grow to 5 minutes. Messages are not lost meanwhile: WhatsApp
   // re-delivers offline messages on the next connect.
-  if (code === 428) return jitter(Math.min(15 * 60 * 1000, 45000 * 2 ** att)) // v1.54: don't hammer after termination
-  if (code === 408) return jitter(Math.min(10 * 60 * 1000, 20000 * 2 ** att)) // simultaneous 408 = network/freeze, back off
-  return jitter(Math.min(10 * 60 * 1000, 10000 * 2 ** Math.min(att, 6)))
+  if (code === 428) return jitter(Math.min(180000, 30000 * 2 ** att)) // v1.59 cap 3m // v1.54: don't hammer after termination
+  if (code === 408) return jitter(Math.min(90000, 10000 * 2 ** att)) // v1.59 cap 90s: freeze/network, recover fast // simultaneous 408 = network/freeze, back off
+  return jitter(Math.min(120000, 8000 * 2 ** att))
 }
 let closeClusterAt = 0, closeClusterIdx = 0
 function scheduleReconnect(id, s, code, opts = {}) {
@@ -682,10 +682,10 @@ function scheduleReconnect(id, s, code, opts = {}) {
   if (s.reconnectTimer && !opts.force) return false
   if (s.reconnectTimer) clearTimeout(s.reconnectTimer)
   let clusterExtra = 0
-  if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 20000; else { closeClusterAt = now; closeClusterIdx = 0 } } // v1.55 spread 20s
-  let delay = reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 6000 + clusterExtra
+  if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 8000; else { closeClusterAt = now; closeClusterIdx = 0 } } // v1.55 spread 20s
+  let delay = Math.min(180000, reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 3000 + clusterExtra)
   if (s.breakerUntil && s.breakerUntil > Date.now() && !opts.probe)
-    delay = Math.max(delay, s.breakerUntil - Date.now() + ((Number(id) * 13) % 5) * 15000)
+    delay = Math.max(delay, Math.min(120000, s.breakerUntil - Date.now()) + ((Number(id) * 13) % 5) * 5000)
   if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
   s.status = 'waiting'; persistReconnect(s, id)
   s.error = (s.error ? s.error.replace(/ - auto-reconnect in \d+s$/, '') + ' - ' : '') +
@@ -868,7 +868,7 @@ async function startSession(id, name, opts = {}) {
       for (const k of [...subscribed.keys()]) if (k.startsWith(id + ':')) subscribed.delete(k) // new socket = old subscriptions gone; resubscribe now, not after 2min
       s.status = 'online'; s.qr = null; s.qrCount = 0; s.qrSince = 0; s.loggingOut = false // consecutive428 resets only after a stable >5min connection (below), not on a flap-open
       s.meId = sock.user?.id || s.meId || ''
-      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this web link. Menu: Log out and re-link by QR to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); console.log(`[${id}] connected`)
+      s.error = s.androidIdentity ? '' : 'One-view media is withheld from this web link. Menu: Log out and re-link by QR to receive one-view.'; s.logoutCount = 0; s.logoutNotice = false; s.onlineSince = Date.now(); s.attempts = 0; persistReconnect(s, id); console.log(`[${id}] connected`)
       // Do NOT reset the trial 428-close counter on open: a socket that
       // opens then 428s before the 90s commit is exactly the rejection
       // the 2x428 fallback exists for; resetting here looped it forever.
@@ -995,7 +995,7 @@ async function startSession(id, name, opts = {}) {
       if (livedMs > 0 && livedMs < 120000) s.shortLives = (s.shortLives || 0) + 1; else if (livedMs >= 180000) s.shortLives = 0
       if ((s.consecutiveFail || 0) >= 4 || (s.shortLives || 0) >= 3) {
         s.breakerLevel = Math.min((s.breakerLevel || 0) + 1, 4)
-        const cool = Math.min(60 * 60000, 10 * 60000 * 2 ** (s.breakerLevel - 1))
+        const cool = Math.min(300000, 120000 * 2 ** (s.breakerLevel - 1)) // v1.59 breaker max 5m, was 60m
         s.breakerUntil = Date.now() + cool; s.consecutiveFail = 0; s.shortLives = 0
         console.log(`[${id}] circuit breaker open ${Math.round(cool/60000)}m (repeated short-lived 408/428)`)
       }
@@ -1576,7 +1576,8 @@ async function stopSession(id) {
 }
 
 async function doCommand(c) {
-  const s = sessions.get(String(c.account_id))
+  const id = String(c.account_id) // v1.59: was only defined in pairing block (contact_about id not defined)
+  const s = sessions.get(id)
   if (c.kind === 'pairing_code') {
     // Pairing-code login runs while the account is still unlinked
     // (status qr/connecting), so it must not require 'online'.
@@ -1595,7 +1596,6 @@ async function doCommand(c) {
     // Android companion + pairing code = WhatsApp 400 (see startSession).
     // Switch this unregistered account to web identity and restart its
     // socket, then wait for the QR event (socket ready) before asking.
-    const id = String(c.account_id)
     if (s.paused) throw new Error('Account is paused (restore or duplicate copy). Wait for it to finish, then try again.')
     // QR-pause (5-min reconnect timer, no socket) must not strand pairing:
     // cancel the pause and start a fresh socket below.
@@ -2025,7 +2025,7 @@ while (true) {
             s.lastForegroundForceAt = Date.now()
             // v1.55: app-open must not bypass 408/428 backoff or reset
             // attempts (Log: app opened 3s after 408, reconnect churn).
-            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, (s.breakerUntil || 0) - Date.now())
+            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, Math.min(90000, (s.breakerUntil || 0) - Date.now()))
             const waited = Date.now() - (s.lastCloseAt || 0)
             s.forceDelay = Math.max((idx++) * 7000, floor - waited, 1)
             console.log(`[${id}] app opened - reconnecting now`)
@@ -2058,7 +2058,7 @@ while (true) {
             // the 428/408 backoff entirely - Log showed reconnect in 1s
             // right after a termination. Respect the last close code:
             // after 428/408 wait at least 30s/15s from that close.
-            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, (s.breakerUntil || 0) - Date.now())
+            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, Math.min(90000, (s.breakerUntil || 0) - Date.now()))
             const waited = Date.now() - (s.lastCloseAt || 0)
             if (floor && waited < floor) {
               s.forceDelay = floor - waited
