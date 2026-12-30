@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -126,22 +128,39 @@ fun DesignHeader(
 
 @Composable
 fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String = "Search") {
-    OutlinedTextField(
-        value, onValue, singleLine = true,
-        placeholder = { Text(placeholder) },
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-        trailingIcon = if (value.isNotEmpty()) {
-            { IconButton(onClick = { onValue("") }) { Icon(Icons.Filled.Close, contentDescription = "Clear search") } }
-        } else null,
-        shape = RoundedCornerShape(999.dp),
-        textStyle = MaterialTheme.typography.bodyMedium,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-            focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent
-        ),
-        modifier = Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 12.dp, vertical = 2.dp)
-    )
+    // v1.62: custom pill. The old 46dp OutlinedTextField clipped the
+    // placeholder/text vertically (owner screenshot). Fixed 48dp row,
+    // text vertically centred with full line height, nothing clipped.
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .height(48.dp).clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(start = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Filled.Search, contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) Text(placeholder,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            BasicTextField(
+                value = value, onValueChange = onValue, singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp, lineHeight = 20.sp),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (value.isNotEmpty()) IconButton(onClick = { onValue("") },
+            modifier = Modifier.size(38.dp)) {
+            Icon(Icons.Filled.Close, contentDescription = "Clear search",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(19.dp))
+        }
+    }
 }
 
 @Composable

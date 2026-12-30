@@ -501,24 +501,16 @@ fun KeptBadge() {
 // Account switcher pill shown in headers (design: avatar + name + expand).
 @Composable
 fun AccountPill(name: String, compact: Boolean = false, avatarKey: String = "", url: String = "", key: String = "", number: String = "", onClick: () -> Unit) {
-    // v1.61: real profile photo (initials only if truly none), smaller.
-    // compact (chat header) = photo + chevron only, name gets the room.
-    Row(
-        Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(999.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
+    // v1.62 (owner order): profile photo/icon ONLY beside the three-dot
+    // menu — no name, no chevron, no pill text. Tap opens the account
+    // switcher list (showAccounts / AccountManager).
+    Box(
+        Modifier.size(40.dp).clip(CircleShape)
             .a11yButton("Switch account. Current account: $name")
-            .clickable { onClick() }.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
     ) {
-        Avatar(number.ifBlank { name }, avatarKey, url, key, size = 28.dp, initials = initialsOf(name))
-        if (!compact) {
-            Spacer(Modifier.width(6.dp))
-            Text(name, color = topBarText(), style = MaterialTheme.typography.labelLarge,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 96.dp))
-        }
-        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Switch account",
-            tint = topBarText(), modifier = Modifier.size(17.dp))
+        Avatar(number.ifBlank { name }, avatarKey, url, key, size = 34.dp, initials = initialsOf(name))
     }
 }
 
@@ -3465,16 +3457,16 @@ fun MessengerScreen() {
                 // No fixed height: 64dp clipped icon+label once the system
                 // navigation inset was added inside the bar (owner screenshot
                 // 2026-12-21). NavigationBar sizes itself + insets.
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(24.dp))) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp, windowInsets = WindowInsets(0.dp), modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp).height(62.dp).clip(RoundedCornerShape(22.dp))) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0 },
                         icon = {
                             BadgedBox(badge = {
                                 val unread = convs.sumOf { it.unread }
                                 if (unread > 0) Badge(containerColor = WaGreen, contentColor = Color(0xFF002109)) { Text(if (unread > 99) "99+" else "$unread") }
-                            }) { Icon(Icons.Filled.Chat, contentDescription = "Chats") }
+                            }) { Icon(Icons.Filled.Chat, contentDescription = "Chats", modifier = Modifier.size(21.dp)) }
                         },
-                        label = { Text("Chats", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                        label = { Text("Chats", maxLines = 1, softWrap = false, fontSize = 10.sp, lineHeight = 12.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -3482,8 +3474,8 @@ fun MessengerScreen() {
                     )
                     NavigationBarItem(
                         selected = tab == 1, onClick = { tab = 1 },
-                        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status", modifier = Modifier.graphicsLayer { val sc = if (tab == 1) 1.12f else 1f; scaleX = sc; scaleY = sc }) },
-                        label = { Text("Status", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                        icon = { Icon(Icons.Filled.DonutLarge, contentDescription = "Status", modifier = Modifier.size(21.dp).graphicsLayer { val sc = if (tab == 1) 1.12f else 1f; scaleX = sc; scaleY = sc }) },
+                        label = { Text("Status", maxLines = 1, softWrap = false, fontSize = 10.sp, lineHeight = 12.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -3491,8 +3483,8 @@ fun MessengerScreen() {
                     )
                     NavigationBarItem(
                         selected = tab == 2, onClick = { tab = 2 },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                        label = { Text("Settings", maxLines = 1, softWrap = false, fontSize = 11.sp) }
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings", modifier = Modifier.size(21.dp)) },
+                        label = { Text("Settings", maxLines = 1, softWrap = false, fontSize = 10.sp, lineHeight = 12.sp) }
                     )
                 }
             } else {
