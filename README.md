@@ -18,14 +18,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dskmadargachi/multiwa/releases/download/v1.63/multiwa.apk"><strong>Download MultiWA v1.63 APK</strong></a>
+  <a href="https://github.com/dskmadargachi/multiwa/releases/download/v1.64/multiwa.apk"><strong>Download MultiWA v1.64 APK</strong></a>
   ·
   <a href="https://github.com/dskmadargachi/multiwa/releases/latest">All releases</a>
   ·
   <a href="https://rajeshshop.in">rajeshshop.in</a>
 </p>
 
-> **Current version: v1.63** · Package: `com.multiwa.messenger` · Runs on the phone itself — no computer needed.
+> **Current version: v1.64** · Package: `com.multiwa.messenger` · Runs on the phone itself — no computer needed.
 
 ---
 
@@ -107,7 +107,7 @@ MultiWA keeps several WhatsApp accounts together in one Android app, with a clea
 
 ## Install
 
-1. Download the latest APK: **[multiwa.apk](https://github.com/dskmadargachi/multiwa/releases/download/v1.63/multiwa.apk)**.
+1. Download the latest APK: **[multiwa.apk](https://github.com/dskmadargachi/multiwa/releases/download/v1.64/multiwa.apk)**.
 2. Open it on your Android phone and allow installation if Android asks.
 3. Open MultiWA, tap **Add account**, and link by QR code or pairing code.
 4. For reliable background delivery, set MultiWA battery usage to **Unrestricted** and allow auto-launch if your phone offers it.

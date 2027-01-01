@@ -49,6 +49,18 @@ public class RevivalWorker extends Worker {
       boolean freshStarting = age >= 0 && age < 120000
           && ("extracting".equals(state) || "starting".equals(state));
       if (freshStarting) return ListenableWorker.Result.success();
+      // v1.64: fresh heartbeat = Node alive but busy/frozen briefly;
+      // restarting it causes the disconnect. Only stale = dead.
+      if (age >= 0 && age < 90000) return ListenableWorker.Result.success();
+      // v1.64 dedupe: two revival lines/restarts in the same second.
+      try {
+        java.io.File mark = new java.io.File(c.getFilesDir(), "node-bridge/revival-at.txt");
+        long last = 0;
+        try { last = Long.parseLong(new String(java.nio.file.Files.readAllBytes(mark.toPath()), "UTF-8").trim()); } catch (Throwable ignored2) {}
+        if (System.currentTimeMillis() - last < 300000) return ListenableWorker.Result.success();
+        mark.getParentFile().mkdirs();
+        java.nio.file.Files.write(mark.toPath(), String.valueOf(System.currentTimeMillis()).getBytes("UTF-8"));
+      } catch (Throwable ignored) {}
       boolean batteryOk = false;
       try { batteryOk = ((android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE))
           .isIgnoringBatteryOptimizations(c.getPackageName()); } catch (Throwable ignored) {}

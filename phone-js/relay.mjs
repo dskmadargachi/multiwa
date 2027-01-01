@@ -59,7 +59,8 @@ function loadReconnect(s, id) {
   const r = reconnectState[String(id)] || {}
   s.attempts = r.attempts || 0; s.consecutiveFail = r.consecutiveFail || 0
   s.lastCloseCode = r.lastCloseCode; s.lastCloseAt = r.lastCloseAt || 0
-  s.breakerUntil = Math.min(r.breakerUntil || 0, Date.now() + 120000); // v1.59 cap persisted breaker s.breakerLevel = r.breakerLevel || 0
+  s.breakerUntil = Math.min(r.breakerUntil || 0, Date.now() + 120000) // v1.59 cap persisted breaker
+  s.breakerLevel = r.breakerLevel || 0 // v1.64: was inside the comment above, never loaded
   s.shortLives = r.shortLives || 0; s.lastGroupSync = r.lastGroupSync || 0
 }
 function persistReconnect(s, id) {
@@ -685,7 +686,7 @@ function scheduleReconnect(id, s, code, opts = {}) {
   let clusterExtra = 0
   if (code === 408 || code === 428) { const now = Date.now(); if (now - closeClusterAt < 3000) clusterExtra = (++closeClusterIdx) * 8000; else { closeClusterAt = now; closeClusterIdx = 0 } } // v1.55 spread 20s
   let delay = Math.min(180000, reconnectDelay(s, code) + ((Number(id) * 7) % 5) * 3000 + clusterExtra)
-  if (s.breakerUntil && s.breakerUntil > Date.now() && !opts.probe)
+  if (s.breakerUntil && s.breakerUntil > Date.now() && !opts.probe && !opts.bypassBreaker) // v1.64 app-open/manual bypass
     delay = Math.max(delay, Math.min(120000, s.breakerUntil - Date.now()) + ((Number(id) * 13) % 5) * 5000)
   if (!opts.noAttempt) s.attempts = (s.attempts || 0) + 1
   s.status = 'waiting'; persistReconnect(s, id)
@@ -1167,7 +1168,7 @@ async function startSession(id, name, opts = {}) {
     // a minute: every push used to sequentially retry every pending LID.
     const pendingDue = Date.now() - (s.pendingLidLastTry || 0) > 60000
     if (pendingDue && s.pendingLidContacts.size) s.pendingLidLastTry = Date.now()
-    for (const [lidJid, names] of pendingDue ? [...s.pendingLidContacts] : []) {
+    for (const [lidJid, names] of pendingDue ? [...s.pendingLidContacts].slice(0, 100) : []) { // v1.64 cap LID retries/min
       const num = lidToPn.get(lidJid) || await pnOf(sock, lidJid).catch(() => '')
       if (/^\d{11,15}$/.test(num)) {
         s.pendingLidContacts.delete(lidJid)
@@ -1177,6 +1178,11 @@ async function startSession(id, name, opts = {}) {
       }
     }
     const out = [...byNum.values()]
+    // v1.64: identical contact bursts re-posted every reconnect flap
+    // (563 rows, full DB merge each time). Skip unchanged within 10m.
+    const sig = out.map((c) => c.number + ':' + (c.saved_name || '') + ':' + (c.notify_name || '')).sort().join('|')
+    if (sig && sig === s.contactsSig && Date.now() - (s.contactsSigAt || 0) < 600000) return
+    s.contactsSig = sig; s.contactsSigAt = Date.now()
     let total = 0
     for (let i = 0; i < out.length; i += 500) {
       const r = await relay('/api/relay/contacts', { account: Number(id), contacts: out.slice(i, i + 500) })
@@ -1553,11 +1559,15 @@ async function fetchAvatar(sock, number, own = false) {
 
 let avatarBusy = false, avatarLastRun = 0
 async function refreshAvatars(force = false) {
-  if (avatarBusy || Date.now() - avatarLastRun < (force ? 30000 : 120000)) return // v1.55 throttle; v1.61 force on connect (60s floor)
+  if (avatarBusy || Date.now() - avatarLastRun < (force ? 300000 : 600000)) return // v1.64: was 30s/2m - 24-photo cycles forever fed PowerGenie CPU kill + 408s
   avatarBusy = true; avatarLastRun = Date.now()
   try { await refreshAvatarsInner() } finally { avatarBusy = false }
 }
 async function refreshAvatarsInner() {
+  // v1.64: no avatar queries while accounts are flapping/recently
+  // dropped - extra WhatsApp queries in that window earn 428s.
+  const stable = [...sessions.values()].some((s) => s.status === 'online' && s.onlineSince && Date.now() - s.onlineSince > 120000)
+  if (!stable) return
   const { todo } = await relay('/api/relay/avatar-todo')
   let ok = 0, none = 0, skipped = 0
   for (const t of todo || []) {
@@ -1570,7 +1580,7 @@ async function refreshAvatarsInner() {
       about = (Array.isArray(st) ? st[0]?.status?.status || st[0]?.status : st?.status?.status || st?.status) || ''
       if (typeof about !== 'string') about = '' } catch { /* about hidden */ }
     await relayQueued('/api/relay/avatar', { account: t.account_id, number: t.number, media_key: mediaKey, about })
-    await sleep(600)
+    await sleep(1500) // v1.64 pace queries, yield loop
   }
   if ((todo || []).length) console.log(`[relay] profile photos: ${ok} fetched, ${none} none/hidden, ${skipped} skipped (account offline) of ${(todo || []).length}`)
 }
@@ -2046,13 +2056,14 @@ while (true) {
             if (s.stopped || s.paused || s.sock || s.starting) continue // v1.54: only accounts truly waiting (no socket); connecting socket left alone
             if (Date.now() - (s.lastForegroundForceAt || 0) < 60000) continue
             s.lastForegroundForceAt = Date.now()
-            // v1.55: app-open must not bypass 408/428 backoff or reset
-            // attempts (Log: app opened 3s after 408, reconnect churn).
-            const floor = Math.max(s.lastCloseCode === 428 ? 60000 : s.lastCloseCode === 408 ? 30000 : 0, Math.min(90000, (s.breakerUntil || 0) - Date.now()))
-            const waited = Date.now() - (s.lastCloseAt || 0)
-            s.forceDelay = Math.max((idx++) * 7000, floor - waited, 1)
+            // v1.64 owner Log: "app opened - reconnecting now" then
+            // "reconnect in 135s" - app-open must bypass breaker/backoff
+            // at once (still 1/min/account + 5s stagger, attempts kept
+            // so a fresh drop backs off again).
+            s.breakerUntil = 0
+            s.forceDelay = (idx++) * 5000 + 500
             console.log(`[${id}] app opened - reconnecting now`)
-            scheduleReconnect(id, s, undefined, { force: true, noAttempt: true })
+            scheduleReconnect(id, s, undefined, { force: true, noAttempt: true, bypassBreaker: true })
           }
         }
       }
@@ -2249,7 +2260,7 @@ while (true) {
     // the current presence, which keeps "online" fresh and honest).
     // Subscribing never changes OUR visibility: hide-online / hide-last-
     // seen privacy is applied separately and stays exactly as set.
-    let subBudget = 12
+    let subBudget = 6 // v1.64 CPU: was 12/4s
     const watchSorted = [...(watch || [])].sort((a, b) =>
       ((b.priority || 1) - (a.priority || 1)) ||
       (subscribed.get(a.account_id + ':' + a.number) || 0) -
@@ -2258,7 +2269,7 @@ while (true) {
       if (subBudget <= 0) break
       const s = sessions.get(String(w.account_id))
       const k = w.account_id + ':' + w.number
-      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < ((w.priority||1) >= 2 ? 60000 : 120000)) continue // v1.55 resubscribe 5m
+      if (!s || s.status !== 'online' || Date.now() - (subscribed.get(k) || 0) < ((w.priority||1) >= 2 ? 90000 : 180000)) continue // v1.55 resubscribe 5m
       subBudget--; const kk=k; subscribed.set(kk,Date.now()); s.sock.presenceSubscribe(toJid(w.number)).catch(() => { subscribed.set(kk, Date.now() - 240000) })
     }
 
@@ -2387,5 +2398,5 @@ while (true) {
   // If the local server is unreachable, polling it every 3s forever
   // only burns battery and fills the Log; back off to 15s. Jobs wait
   // safely in the local DB meanwhile.
-  await sleep(syncFails ? Math.min(20000, 4000 * 2 ** Math.min(syncFails, 3)) : Date.now() - relayStartedAt < 60000 ? 1500 : 4000) // v1.54 CPU: 700ms/3s sync loop starved event loop (PowerGenie kill)
+  await sleep(syncFails ? Math.min(20000, 4000 * 2 ** Math.min(syncFails, 3)) : Date.now() - relayStartedAt < 60000 ? 1500 : 6000) // v1.64 CPU; v1.54 CPU: 700ms/3s sync loop starved event loop (PowerGenie kill)
 }

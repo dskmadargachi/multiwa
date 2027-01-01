@@ -89,7 +89,7 @@ async function writeDb() {
 function save() {
   _idx = null // v1.60 index invalidate on any mutation
   clearTimeout(saveTimer)
-  const wait = Math.max(150, lastSaveWrite + 4000 - Date.now()) // v1.55 full-DB stringify max 1/4s
+  const wait = Math.max(150, lastSaveWrite + 8000 - Date.now()) // v1.64 full-DB stringify max 1/8s (CPU)
   saveTimer = setTimeout(() => { writeDb() }, wait)
 }
 // Immediate flush for incoming messages (async write starts now, does
@@ -1153,7 +1153,7 @@ async function handle(req, res, url, raw) {
       const n = String(localCreds(a)?.me?.id || a.last_me_id || '').split('@')[0].split(':')[0].replace(/\D/g, '')
       if (n) seen.set(a.id + ':' + n, { account_id: a.id, number: n, own: true })
     }
-    for (const m of db.messages) {
+    for (const m of db.messages.slice(-2000)) { // v1.64: was full history scan
       if (m.number !== 'status' && !m.number.startsWith('g:') && m.number) seen.set(m.account_id + ':' + m.number, { account_id: m.account_id, number: m.number })
       if (m.number === 'status' && m.sender) seen.set(m.account_id + ':' + m.sender, { account_id: m.account_id, number: m.sender })
     }
@@ -1162,16 +1162,17 @@ async function handle(req, res, url, raw) {
     for (const c of db.contacts) if (c.number) seen.set(c.account_id + ':' + c.number, { account_id: c.account_id, number: c.number })
     for (const c of db.chat_meta) if (c.number && !c.number.startsWith('g:') && c.number !== 'status')
       seen.set(c.account_id + ':' + c.number, { account_id: c.account_id, number: c.number })
+    const avatarByKey = new Map(db.avatars.map((v) => [v.account_id + ':' + v.number, v])) // v1.64 O(n) not O(n^2)
     const todo = [...seen.values()].filter((x) => accById(x.account_id)).filter((x) => {
-      const a = db.avatars.find((v) => v.account_id === x.account_id && v.number === x.number)
+      const a = avatarByKey.get(x.account_id + ':' + x.number)
       // No photo yet: retry hourly, not after 3 days (one failed fetch
       // used to hide the picture for 3 days). Have photo: refresh 3d.
       // v1.63: own photo retries every 10 min until it arrives (one
       // account stayed on initials); contacts hourly as before.
       return !a || (a.media_key && !mediaExists(a.media_key)) ||
-        (!a.media_key && a.checked_at < now - (x.own ? 600 : 3600) * 1000) ||
-        a.checked_at < now - 3 * 24 * 3600 * 1000
-    }).sort((x, y) => (y.own ? 1 : 0) - (x.own ? 1 : 0)).slice(0, 24)
+        (!a.media_key && a.checked_at < now - (x.own ? 1800 : 21600) * 1000) || // v1.64 negative cache 30m own / 6h contacts
+        a.checked_at < now - 7 * 24 * 3600 * 1000
+    }).sort((x, y) => (y.own ? 1 : 0) - (x.own ? 1 : 0)).slice(0, 6) // v1.64 was 24/run forever
     return json({ todo })
   }
   if (req.method === 'POST' && p === '/api/relay/avatar') {
@@ -2274,7 +2275,7 @@ async function syncBackup(manual = false) {
     return { ok: true, pushed, pulled, sessions_restored: sessionsRestored }
   } finally { backupBusy = false }
 }
-setInterval(() => { const b = db.backup; if (b?.enabled && b.key && !db.accounts.some((a)=>a.status==='connecting')) syncBackup().catch(() => {}) }, 180000) // v1.54 CPU // v1.50: backup crypto/JSON during reconnect flap starved keepalive
+setInterval(() => { const b = db.backup; if (b?.enabled && b.key && !db.accounts.some((a)=>a.status==='connecting')) syncBackup().catch(() => {}) }, 600000) // v1.64 backup crypto 10m not 3m // v1.50: backup crypto/JSON during reconnect flap starved keepalive
 // ---------- MultiWA Web outbox (web -> Worker -> this phone -> Baileys) ----------
 let webOutboxBusy=false
 let webOutboxFails=0, webOutboxNextAt=0
@@ -2443,7 +2444,7 @@ async function pollWebOutbox(){
       ' (retry in '+Math.round((webOutboxNextAt-Date.now())/1000)+'s)')
   } finally{webOutboxBusy=false}
 }
-setInterval(pollWebOutbox,20000) // v1.54 CPU
+setInterval(pollWebOutbox,60000) // v1.64 CPU // v1.54 CPU
 
 
 export function startLocalServer(port) {

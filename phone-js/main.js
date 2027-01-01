@@ -138,14 +138,19 @@ function installNode18Polyfills(){
   log('MultiWA phone Node starting', process.version, 'data', DATA, 'tmp', TMP_DIR);
   const srv = await import('./local-server.mjs');
   await srv.startLocalServer(18765);
-  state = 'starting'; writeStatus(); log('local server ready 127.0.0.1:18765');
-  for (let attempt = 1; ; attempt++) {
-    try { await import('./relay.mjs'); break; }
-    catch (e) {
-      if (attempt >= 3) throw e;
-      log('relay import failed (attempt ' + attempt + '), retrying:', e && e.message || e);
-      await new Promise(r => setTimeout(r, 5000 * attempt));
+  log('local server ready 127.0.0.1:18765');
+  // v1.64 ROOT CAUSE status stuck "starting": relay.mjs top level is a
+  // while(true) sync loop, so await import() NEVER resolves and state
+  // never became ready. Mark ready and run relay without awaiting it.
+  state = 'ready'; writeStatus(); log('relay starting (multi-account)');
+  (async () => {
+    for (let attempt = 1; ; attempt++) {
+      try { await import('./relay.mjs'); break; }
+      catch (e) {
+        if (attempt >= 3) { state = 'error'; lastErr = String(e && e.message || e); writeStatus(); log('relay import failed:', lastErr); break; }
+        log('relay import failed (attempt ' + attempt + '), retrying:', e && e.message || e);
+        await new Promise(r => setTimeout(r, 5000 * attempt));
+      }
     }
-  }
-  state = 'ready'; writeStatus(); log('relay started (multi-account)');
+  })();
 })().catch(e=>{ state='error'; lastErr=String(e&&e.stack||e); log('fatal:',lastErr); writeStatus(); });
